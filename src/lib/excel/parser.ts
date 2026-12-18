@@ -1,6 +1,6 @@
 import * as XLSX from 'xlsx';
 import type { TemplateRecord } from '@/src/types/template';
-import { normalizeVariableKey } from '@/src/lib/variables/parser';
+import { getActiveVariableKeys, normalizeVariableKey } from '@/src/lib/variables/parser';
 import { formatCounter } from '@/src/lib/variables/counter';
 
 export interface ParsedWorkbookInfo {
@@ -72,7 +72,10 @@ export function autoMatchColumns(
     norm: normalizeVariableKey(h),
   }));
 
-  const recipientVars = Object.values(template.variables).filter((v) => v.scope === 'recipient');
+  const activeKeys = getActiveVariableKeys(template);
+  const recipientVars = Object.values(template.variables).filter(
+    (v) => activeKeys.has(v.key) && v.scope === 'recipient'
+  );
 
   for (const v of recipientVars) {
     const labelNorm = normalizeVariableKey(v.displayLabel);
@@ -100,7 +103,10 @@ export function autoMatchColumns(
  * Menghasilkan file .xlsx template otomatis berdasarkan variabel Per Penerima + 1 baris contoh.
  */
 export function downloadExcelTemplate(template: TemplateRecord): void {
-  const recipientVars = Object.values(template.variables).filter((v) => v.scope === 'recipient');
+  const activeKeys = getActiveVariableKeys(template);
+  const recipientVars = Object.values(template.variables).filter(
+    (v) => activeKeys.has(v.key) && v.scope === 'recipient'
+  );
   const headers = recipientVars.map((v) => v.displayLabel || v.key);
   const sampleRow = recipientVars.map((v) => {
     if (v.type === 'counter' && v.counterConfig) {

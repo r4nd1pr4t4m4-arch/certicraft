@@ -10,6 +10,7 @@ export interface SessionRecord {
   singlePhotoAssets: Record<string, Blob>; // variableKey -> Blob
   bulkRows: BulkRow[];
   bulkPhotoMap: Record<string, Blob>; // filename lowercase -> Blob
+  bulkPhotoNames?: Record<string, string>; // filename lowercase -> original display filename
   columnMapping: Record<string, string>; // variableKey -> excel column header
   updatedAt: string;
 }

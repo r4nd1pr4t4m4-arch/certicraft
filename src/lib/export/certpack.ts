@@ -4,6 +4,32 @@ import { storageRepo } from '@/src/lib/storage';
 import { collectTemplateFontFamilies } from './render-pipeline';
 import { registerCustomFontFace } from '@/src/lib/fonts/font-registry';
 import { sanitizeFilename } from './filename';
+import { createId } from '@/src/lib/utils/id';
+
+const ALLOWED_ASSET_MIMES = new Set([
+  'image/png',
+  'image/jpeg',
+  'image/webp',
+  'image/svg+xml',
+]);
+const MAX_CERTPACK_ASSETS = 200;
+const MAX_CERTPACK_FONTS = 50;
+const MAX_CERTPACK_ENTRY_BYTES = 50 * 1024 * 1024;
+
+function parseSafeJson<T>(raw: string): T {
+  return JSON.parse(raw, (key, value) => {
+    if (key === '__proto__' || key === 'constructor' || key === 'prototype') {
+      return undefined;
+    }
+    return value;
+  }) as T;
+}
+
+function isSafeArchivePath(filePath: unknown, requiredPrefix: string): filePath is string {
+  if (typeof filePath !== 'string' || !filePath.startsWith(requiredPrefix)) return false;
+  if (filePath.includes('..') || filePath.includes('\\') || filePath.startsWith('/')) return false;
+  return true;
+}
 
 interface CertpackManifest {
   format: 'certicraft-pack';
@@ -129,30 +155,51 @@ export async function inspectCertpackFile(file: File): Promise<InspectedCertpack
     throw new Error('File .certpack tidak valid (manifest.json atau template.json tidak ditemukan).');
   }
 
-  const manifest = JSON.parse(await manifestFile.async('string')) as CertpackManifest;
-  if (manifest.format !== 'certicraft-pack') {
+  const manifest = parseSafeJson<CertpackManifest>(await manifestFile.async('string'));
+  if (!manifest || manifest.format !== 'certicraft-pack') {
     throw new Error('Format arsip tidak dikenali sebagai paket CertiCraft (.certpack).');
   }
 
-  const template = JSON.parse(await templateFile.async('string')) as TemplateRecord;
-  if (!template.id || !Array.isArray(template.pages)) {
+  const template = parseSafeJson<TemplateRecord>(await templateFile.async('string'));
+  if (
+    !template ||
+    typeof template.id !== 'string' ||
+    !template.id.trim() ||
+    !Array.isArray(template.pages) ||
+    template.pages.length === 0 ||
+    !template.paper ||
+    !Number.isFinite(template.paper.logicalWidth) ||
+    !Number.isFinite(template.paper.logicalHeight) ||
+    template.paper.logicalWidth <= 0 ||
+    template.paper.logicalHeight <= 0
+  ) {
     throw new Error('Struktur template.json rusak atau tidak lengkap.');
   }
 
+  const rawAssets = Array.isArray(manifest.assets) ? manifest.assets.slice(0, MAX_CERTPACK_ASSETS) : [];
   const assets: InspectedCertpack['assets'] = [];
-  for (const meta of manifest.assets ?? []) {
+  for (const meta of rawAssets) {
+    if (!meta || !isSafeArchivePath(meta.filePath, 'assets/')) continue;
     const f = zip.file(meta.filePath);
     if (f) {
       const ab = await f.async('arraybuffer');
-      assets.push({ meta, blob: new Blob([ab], { type: meta.mimeType }) });
+      if (ab.byteLength === 0 || ab.byteLength > MAX_CERTPACK_ENTRY_BYTES) continue;
+      const safeMime = ALLOWED_ASSET_MIMES.has(meta.mimeType) ? meta.mimeType : 'image/png';
+      assets.push({
+        meta: { ...meta, mimeType: safeMime },
+        blob: new Blob([ab], { type: safeMime }),
+      });
     }
   }
 
+  const rawFonts = Array.isArray(manifest.fonts) ? manifest.fonts.slice(0, MAX_CERTPACK_FONTS) : [];
   const fonts: InspectedCertpack['fonts'] = [];
-  for (const meta of manifest.fonts ?? []) {
+  for (const meta of rawFonts) {
+    if (!meta || !isSafeArchivePath(meta.filePath, 'fonts/')) continue;
     const f = zip.file(meta.filePath);
     if (f) {
       const ab = await f.async('arraybuffer');
+      if (ab.byteLength === 0 || ab.byteLength > MAX_CERTPACK_ENTRY_BYTES) continue;
       fonts.push({ meta, blob: new Blob([ab]) });
     }
   }
@@ -179,8 +226,9 @@ export async function commitCertpackImport(
   const now = new Date().toISOString();
   const isCopy = strategy === 'copy';
 
-  const nextTemplateId = isCopy ? crypto.randomUUID() : pack.template.id;
+  const nextTemplateId = isCopy ? createId() : pack.template.id;
   const assetIdMap = new Map<string, string>();
+  const keptAssetIds = new Set<string>();
 
   // 1. Simpan custom fonts (reuse jika familyName sudah ada di browser)
   for (const fItem of pack.fonts) {
@@ -200,8 +248,9 @@ export async function commitCertpackImport(
 
   // 2. Simpan assets
   for (const aItem of pack.assets) {
-    const newAssetId = isCopy ? crypto.randomUUID() : aItem.meta.id;
+    const newAssetId = isCopy ? createId() : aItem.meta.id;
     assetIdMap.set(aItem.meta.id, newAssetId);
+    keptAssetIds.add(newAssetId);
     const assetRec: AssetRecord = {
       id: newAssetId,
       templateId: nextTemplateId,
@@ -214,6 +263,16 @@ export async function commitCertpackImport(
       createdAt: now,
     };
     await storageRepo.saveAsset(assetRec);
+  }
+
+  // Bersihkan aset yatim saat menimpa template lama agar IndexedDB tidak membengkak
+  if (!isCopy && pack.existingTemplate) {
+    const previousAssets = await storageRepo.getAssetsByTemplate(nextTemplateId);
+    for (const oldAsset of previousAssets) {
+      if (!keptAssetIds.has(oldAsset.id)) {
+        await storageRepo.deleteAsset(oldAsset.id);
+      }
+    }
   }
 
   const remap = (oldId?: string | null): string | null => {
@@ -231,16 +290,16 @@ export async function commitCertpackImport(
     createdAt: isCopy ? now : pack.template.createdAt,
     pages: pack.template.pages.map((page) => ({
       ...page,
-      id: isCopy ? crypto.randomUUID() : page.id,
+      id: isCopy ? createId() : page.id,
       background:
         page.background.type === 'asset'
           ? { ...page.background, assetId: remap(page.background.assetId) || page.background.assetId }
           : page.background,
       elements: page.elements.map((el) => {
         if (el.type === 'image' && el.assetId) {
-          return { ...el, id: isCopy ? crypto.randomUUID() : el.id, assetId: remap(el.assetId) };
+          return { ...el, id: isCopy ? createId() : el.id, assetId: remap(el.assetId) };
         }
-        return { ...el, id: isCopy ? crypto.randomUUID() : el.id };
+        return { ...el, id: isCopy ? createId() : el.id };
       }),
     })),
   };

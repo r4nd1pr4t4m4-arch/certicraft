@@ -1,5 +1,6 @@
 import type { TemplateRecord } from '@/src/types/template';
 import type { BulkRow } from '@/src/types/session';
+import { getActiveVariableKeys } from '@/src/lib/variables/parser';
 
 export interface EmptyCellIssue {
   rowIndex: number;
@@ -13,7 +14,39 @@ export interface MissingPhotoIssue {
   rowId: string;
   recipientLabel: string;
   variableKey: string;
+  variableLabel: string;
   expectedFilename: string;
+}
+
+export interface EmptyPhotoCellSlot {
+  rowIndex: number;
+  rowId: string;
+  recipientLabel: string;
+  variableKey: string;
+  variableLabel: string;
+}
+
+export interface MatchedPhotoSlot {
+  rowIndex: number;
+  rowId: string;
+  recipientLabel: string;
+  variableKey: string;
+  variableLabel: string;
+  filename: string;
+  normalizedKey: string;
+}
+
+export interface PhotoMatchSummary {
+  totalSlots: number;
+  matched: MatchedPhotoSlot[];
+  missing: MissingPhotoIssue[];
+  emptyCells: EmptyPhotoCellSlot[];
+  usedPhotoKeys: Set<string>;
+  unusedPhotoKeys: string[];
+}
+
+export function normalizePhotoKey(filename: string | undefined): string {
+  return (filename ?? '').trim().toLowerCase();
 }
 
 /**
@@ -24,8 +57,14 @@ export function findEmptyCellIssues(
   rows: BulkRow[]
 ): EmptyCellIssue[] {
   const issues: EmptyCellIssue[] = [];
+  const activeKeys = getActiveVariableKeys(template);
   const requiredRecipientVars = Object.values(template.variables).filter(
-    (v) => v.scope === 'recipient' && v.required && v.type !== 'counter' && v.type !== 'image'
+    (v) =>
+      activeKeys.has(v.key) &&
+      v.scope === 'recipient' &&
+      v.required &&
+      v.type !== 'counter' &&
+      v.type !== 'image'
   );
 
   rows.forEach((row, rowIndex) => {
@@ -46,60 +85,111 @@ export function findEmptyCellIssues(
 }
 
 /**
- * Mencocokkan file foto yang diunggah massal dengan nama file di kolom Excel (case-insensitive).
+ * Menganalisis status pencocokan foto massal secara eksak (case-insensitive, nama + ekstensi sama persis).
  */
-export function findMissingPhotos(
+export function getPhotoMatchSummary(
   template: TemplateRecord,
   rows: BulkRow[],
   bulkPhotoMap: Record<string, Blob>
-): MissingPhotoIssue[] {
-  const issues: MissingPhotoIssue[] = [];
+): PhotoMatchSummary {
+  const activeKeys = getActiveVariableKeys(template);
   const imageVars = Object.values(template.variables).filter(
-    (v) => v.scope === 'recipient' && v.type === 'image'
+    (v) => activeKeys.has(v.key) && v.scope === 'recipient' && v.type === 'image'
   );
-  if (imageVars.length === 0) return issues;
+  const matched: MatchedPhotoSlot[] = [];
+  const missing: MissingPhotoIssue[] = [];
+  const emptyCells: EmptyPhotoCellSlot[] = [];
+  const usedPhotoKeys = new Set<string>();
 
+  if (imageVars.length === 0) {
+    return {
+      totalSlots: 0,
+      matched,
+      missing,
+      emptyCells,
+      usedPhotoKeys,
+      unusedPhotoKeys: Object.keys(bulkPhotoMap),
+    };
+  }
+
+  const activeVarKeys = Object.keys(template.variables).filter((k) => activeKeys.has(k));
   const nameVarKey =
-    Object.keys(template.variables).find((k) => k.includes('nama')) ??
-    Object.keys(template.variables)[0];
+    activeVarKeys.find((k) => k.includes('nama')) ??
+    activeVarKeys.find((k) => template.variables[k]?.type !== 'image') ??
+    activeVarKeys[0];
 
   rows.forEach((row, rowIndex) => {
     const recipientLabel =
-      (nameVarKey ? row.values[nameVarKey] : '') || `Baris #${rowIndex + 1}`;
+      (nameVarKey ? row.values[nameVarKey]?.trim() : '') || `Peserta #${rowIndex + 1}`;
     for (const v of imageVars) {
       const filename = (row.values[v.key] ?? '').trim();
-      if (!filename) continue;
-      const lower = filename.toLowerCase();
-      const baseNoExt = lower.replace(/\.[^.]+$/, '');
-      const matched =
-        Boolean(bulkPhotoMap[lower]) ||
-        Object.keys(bulkPhotoMap).some((k) => k.replace(/\.[^.]+$/, '') === baseNoExt);
-      if (!matched) {
-        issues.push({
+      if (!filename) {
+        emptyCells.push({
           rowIndex,
           rowId: row.rowId,
           recipientLabel,
           variableKey: v.key,
+          variableLabel: v.displayLabel,
+        });
+        continue;
+      }
+      const lower = filename.toLowerCase();
+      if (bulkPhotoMap[lower]) {
+        usedPhotoKeys.add(lower);
+        matched.push({
+          rowIndex,
+          rowId: row.rowId,
+          recipientLabel,
+          variableKey: v.key,
+          variableLabel: v.displayLabel,
+          filename,
+          normalizedKey: lower,
+        });
+      } else {
+        missing.push({
+          rowIndex,
+          rowId: row.rowId,
+          recipientLabel,
+          variableKey: v.key,
+          variableLabel: v.displayLabel,
           expectedFilename: filename,
         });
       }
     }
   });
 
-  return issues;
+  const unusedPhotoKeys = Object.keys(bulkPhotoMap).filter((k) => !usedPhotoKeys.has(k));
+
+  return {
+    totalSlots: rows.length * imageVars.length,
+    matched,
+    missing,
+    emptyCells,
+    usedPhotoKeys,
+    unusedPhotoKeys,
+  };
 }
 
+/**
+ * Mencocokkan file foto yang diunggah massal dengan nama file di kolom Excel / tabel
+ * secara eksak (case-insensitive: nama file + ekstensi harus sama persis).
+ */
+export function findMissingPhotos(
+  template: TemplateRecord,
+  rows: BulkRow[],
+  bulkPhotoMap: Record<string, Blob>
+): MissingPhotoIssue[] {
+  return getPhotoMatchSummary(template, rows, bulkPhotoMap).missing;
+}
+
+/**
+ * Mengambil Blob foto peserta berdasarkan kecocokan eksak case-insensitive (nama + ekstensi).
+ */
 export function resolveBulkPhotoBlob(
   filename: string | undefined,
   bulkPhotoMap: Record<string, Blob>
 ): Blob | undefined {
-  if (!filename) return undefined;
-  const lower = filename.trim().toLowerCase();
+  const lower = normalizePhotoKey(filename);
   if (!lower) return undefined;
-  if (bulkPhotoMap[lower]) return bulkPhotoMap[lower];
-  const baseNoExt = lower.replace(/\.[^.]+$/, '');
-  const matchedKey = Object.keys(bulkPhotoMap).find(
-    (k) => k.replace(/\.[^.]+$/, '') === baseNoExt
-  );
-  return matchedKey ? bulkPhotoMap[matchedKey] : undefined;
+  return bulkPhotoMap[lower];
 }

@@ -1,4 +1,4 @@
-import React, { useRef, useState } from 'react';
+import React, { useEffect, useRef, useState } from 'react';
 import {
   Type,
   Image as ImageIcon,
@@ -39,16 +39,19 @@ import {
   type PdfInspectionResult,
 } from '@/src/lib/canvas/image-optimizer';
 import { storageRepo } from '@/src/lib/storage';
+import { createId } from '@/src/lib/utils/id';
 import { Modal } from '@/src/components/ui/Modal';
 
 interface LeftToolPanelProps {
   onOpenFontManager: () => void;
   defaultSubTab?: 'elements' | 'background' | 'layers';
+  onActionDone?: () => void;
 }
 
 export function LeftToolPanel({
   onOpenFontManager,
   defaultSubTab = 'elements',
+  onActionDone,
 }: LeftToolPanelProps) {
   const {
     template,
@@ -61,7 +64,7 @@ export function LeftToolPanel({
     reorderElement,
     updatePaper,
     updatePageBackground,
-    addSecondPage,
+    applyDuplexBackgrounds,
     setRichTextSheetElementId,
   } = useEditorStore();
   const { toast } = useUiStore();
@@ -71,6 +74,13 @@ export function LeftToolPanel({
   const [pdfModal, setPdfModal] = useState<PdfInspectionResult | null>(null);
   const [customMmW, setCustomMmW] = useState(template?.paper.widthMm ?? 297);
   const [customMmH, setCustomMmH] = useState(template?.paper.heightMm ?? 210);
+
+  useEffect(() => {
+    if (template) {
+      setCustomMmW(template.paper.widthMm);
+      setCustomMmH(template.paper.heightMm);
+    }
+  }, [template?.paper.widthMm, template?.paper.heightMm]);
 
   const bgInputRef = useRef<HTMLInputElement>(null);
   const staticImgInputRef = useRef<HTMLInputElement>(null);
@@ -84,7 +94,7 @@ export function LeftToolPanel({
 
   const addText = () => {
     const el: CanvasElement = {
-      id: crypto.randomUUID(),
+      id: createId(),
       name: 'Teks Baru',
       type: 'text',
       x: Math.max(40, cx - 260),
@@ -104,12 +114,13 @@ export function LeftToolPanel({
       runs: [{ text: 'Teks {{variabel}} Baru', color: '#0F172A', fontSize: 28 }],
     };
     addElement(el);
+    onActionDone?.();
     setRichTextSheetElementId(el.id);
   };
 
   const addDynamicPhoto = () => {
     addElement({
-      id: crypto.randomUUID(),
+      id: createId(),
       name: 'Pas Foto 3×4',
       type: 'image',
       mode: 'dynamic',
@@ -128,6 +139,7 @@ export function LeftToolPanel({
       locked: false,
       visible: true,
     });
+    onActionDone?.();
   };
 
   const handleUploadStaticImage = async (e: React.ChangeEvent<HTMLInputElement>) => {
@@ -136,7 +148,7 @@ export function LeftToolPanel({
     if (!file) return;
     try {
       const opt = await optimizeUploadedImage(file, 2000);
-      const assetId = crypto.randomUUID();
+      const assetId = createId();
       const asset: AssetRecord = {
         id: assetId,
         templateId: template.id,
@@ -153,7 +165,7 @@ export function LeftToolPanel({
       const w = Math.min(260, Math.round(template.paper.logicalWidth * 0.25));
       const h = Math.round(w / ratio);
       addElement({
-        id: crypto.randomUUID(),
+        id: createId(),
         name: file.name.replace(/\.[^.]+$/, '').slice(0, 24) || 'Gambar Statis',
         type: 'image',
         mode: 'static',
@@ -172,6 +184,7 @@ export function LeftToolPanel({
         visible: true,
       });
       toast('Gambar statis berhasil ditambahkan.', 'success');
+      onActionDone?.();
     } catch (err) {
       toast(err instanceof Error ? err.message : 'Gagal memuat gambar', 'error');
     }
@@ -179,7 +192,7 @@ export function LeftToolPanel({
 
   const addQr = () => {
     addElement({
-      id: crypto.randomUUID(),
+      id: createId(),
       name: 'QR Verifikasi',
       type: 'qr',
       content: 'https://verifikasi.certicraft.id/?id={{nomor_sertifikat}}',
@@ -194,11 +207,12 @@ export function LeftToolPanel({
       locked: false,
       visible: true,
     });
+    onActionDone?.();
   };
 
   const addTable = () => {
     addElement({
-      id: crypto.randomUUID(),
+      id: createId(),
       name: 'Tabel Kompetensi',
       type: 'table',
       rows: 4,
@@ -230,11 +244,12 @@ export function LeftToolPanel({
       locked: false,
       visible: true,
     });
+    onActionDone?.();
   };
 
   const addShape = (shapeType: 'line' | 'rect' | 'circle') => {
     addElement({
-      id: crypto.randomUUID(),
+      id: createId(),
       name: shapeType === 'line' ? 'Garis Pembatas' : shapeType === 'rect' ? 'Persegi' : 'Lingkaran',
       type: 'shape',
       shapeType,
@@ -251,6 +266,7 @@ export function LeftToolPanel({
       locked: false,
       visible: true,
     });
+    onActionDone?.();
   };
 
   const addOrnament = (ornamentId: string) => {
@@ -259,7 +275,7 @@ export function LeftToolPanel({
     const inheritedColor =
       page.background.type === 'frame' ? page.background.accentColor : def.defaultColor;
     addElement({
-      id: crypto.randomUUID(),
+      id: createId(),
       name: def.name,
       type: 'shape',
       shapeType: 'ornament',
@@ -277,6 +293,7 @@ export function LeftToolPanel({
       locked: false,
       visible: true,
     });
+    onActionDone?.();
   };
 
   const handleUploadBackground = async (e: React.ChangeEvent<HTMLInputElement>) => {
@@ -295,7 +312,7 @@ export function LeftToolPanel({
         }
       } else {
         const opt = await optimizeUploadedImage(file);
-        const assetId = crypto.randomUUID();
+        const assetId = createId();
         await storageRepo.saveAsset({
           id: assetId,
           templateId: template.id,
@@ -342,7 +359,7 @@ export function LeftToolPanel({
     setUploadingBg(true);
     try {
       const rendered = await rasterizePdfPage(info.rawData, pageNumber);
-      const assetId = crypto.randomUUID();
+      const assetId = createId();
       await storageRepo.saveAsset({
         id: assetId,
         templateId: template.id,
@@ -390,8 +407,8 @@ export function LeftToolPanel({
         rasterizePdfPage(info.rawData, 2),
       ]);
 
-      const asset1Id = crypto.randomUUID();
-      const asset2Id = crypto.randomUUID();
+      const asset1Id = createId();
+      const asset2Id = createId();
       await Promise.all([
         storageRepo.saveAsset({
           id: asset1Id,
@@ -423,11 +440,11 @@ export function LeftToolPanel({
         p1.widthMm,
         p1.heightMm
       );
-      if (template.pages.length < 2) {
-        addSecondPage();
-      }
-      updatePageBackground(0, { type: 'asset', assetId: asset1Id, fit: 'cover' }, pdfPaper);
-      updatePageBackground(1, { type: 'asset', assetId: asset2Id, fit: 'cover' });
+      applyDuplexBackgrounds(
+        { type: 'asset', assetId: asset1Id, fit: 'cover' },
+        { type: 'asset', assetId: asset2Id, fit: 'cover' },
+        pdfPaper
+      );
       setPdfModal(null);
       toast(`PDF 2 halaman otomatis dipasang ke Depan & Belakang (${p1.widthMm}×${p1.heightMm} mm).`, 'success');
     } catch (err) {
@@ -445,7 +462,7 @@ export function LeftToolPanel({
   };
 
   return (
-    <aside className="flex h-full w-full flex-col border-r border-zinc-200 bg-white lg:w-72 dark:border-zinc-800 dark:bg-zinc-950">
+    <aside className="flex h-full w-full flex-col bg-white lg:w-72 lg:border-r lg:border-zinc-200 dark:bg-zinc-950 lg:dark:border-zinc-800">
       {/* Sub-tab Switcher */}
       <div className="grid grid-cols-3 border-b border-zinc-200 p-1.5 text-xs font-medium dark:border-zinc-800">
         <button

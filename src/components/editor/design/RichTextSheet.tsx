@@ -1,4 +1,4 @@
-import { useRef, useState } from 'react';
+import { useEffect, useRef, useState } from 'react';
 import {
   Bold,
   Italic,
@@ -69,6 +69,17 @@ export function RichTextSheet({ element, onClose }: RichTextSheetProps) {
   const [activeRunIdx, setActiveRunIdx] = useState(0);
   const [newVarName, setNewVarName] = useState('');
   const textareaRef = useRef<HTMLTextAreaElement>(null);
+
+  useEffect(() => {
+    const onKeyDown = (e: KeyboardEvent) => {
+      if (e.key === 'Escape') {
+        e.preventDefault();
+        onClose();
+      }
+    };
+    window.addEventListener('keydown', onKeyDown);
+    return () => window.removeEventListener('keydown', onKeyDown);
+  }, [onClose]);
 
   const runs =
     element.runs.length > 0 ? element.runs : [{ text: '', fontSize: 22, color: '#0F172A' }];
@@ -152,9 +163,29 @@ export function RichTextSheet({ element, onClose }: RichTextSheetProps) {
   const insertVariableTag = (key: string) => {
     const norm = normalizeVariableKey(key);
     if (!norm) return;
+    const tag = `{{${norm}}}`;
     const currentText = activeRun.text || '';
+    const ta = textareaRef.current;
+
+    if (ta && typeof ta.selectionStart === 'number' && typeof ta.selectionEnd === 'number') {
+      const start = ta.selectionStart;
+      const end = ta.selectionEnd;
+      const before = currentText.slice(0, start);
+      const after = currentText.slice(end);
+      const needsLeadSpace = before.length > 0 && !before.endsWith(' ') && !before.endsWith('\n');
+      const insertion = `${needsLeadSpace ? ' ' : ''}${tag}`;
+      const nextText = `${before}${insertion}${after}`;
+      updateRun(safeIdx, { text: nextText });
+      const nextCursor = before.length + insertion.length;
+      requestAnimationFrame(() => {
+        ta.focus();
+        ta.setSelectionRange(nextCursor, nextCursor);
+      });
+      return;
+    }
+
     const sep = currentText && !currentText.endsWith(' ') && !currentText.endsWith('\n') ? ' ' : '';
-    updateRun(safeIdx, { text: `${currentText}${sep}{{${norm}}}` });
+    updateRun(safeIdx, { text: `${currentText}${sep}${tag}` });
   };
 
   const handleInsertCustomVar = () => {
@@ -166,12 +197,15 @@ export function RichTextSheet({ element, onClose }: RichTextSheetProps) {
 
   return (
     <div
+      role="dialog"
+      aria-modal="true"
+      aria-label={`Editor Teks Mixed-Style — ${element.name}`}
       className="fixed inset-0 z-50 flex items-end justify-center bg-black/45 sm:items-center sm:p-4"
       onMouseDown={(e) => {
         if (e.target === e.currentTarget) onClose();
       }}
     >
-      <div className="flex max-h-[90vh] w-full flex-col overflow-hidden rounded-t-2xl border border-zinc-200 bg-white shadow-2xl sm:max-w-2xl sm:rounded-2xl dark:border-zinc-800 dark:bg-zinc-900">
+      <div className="flex max-h-[92dvh] w-full flex-col overflow-hidden rounded-t-2xl border border-zinc-200 bg-white shadow-2xl sm:max-w-2xl sm:rounded-2xl dark:border-zinc-800 dark:bg-zinc-900">
         {/* Header */}
         <div className="flex items-center justify-between border-b border-zinc-200 px-4 py-3.5 dark:border-zinc-800">
           <div>
@@ -350,7 +384,7 @@ export function RichTextSheet({ element, onClose }: RichTextSheetProps) {
               type="button"
               onClick={splitSelectedPhraseIntoRun}
               title="Sorot kata di kotak teks di bawah, lalu klik untuk memformat kata tersebut terpisah"
-              className="ml-auto inline-flex h-9 items-center gap-1.5 rounded-md border border-zinc-200 bg-white px-2.5 text-xs font-medium text-zinc-700 hover:border-indigo-500 hover:text-indigo-700 dark:border-zinc-700 dark:bg-zinc-900 dark:text-zinc-200"
+              className="inline-flex h-9 items-center gap-1.5 rounded-md border border-zinc-200 bg-white px-2.5 text-xs font-medium text-zinc-700 hover:border-indigo-500 hover:text-indigo-700 whitespace-nowrap sm:ml-auto dark:border-zinc-700 dark:bg-zinc-900 dark:text-zinc-200"
             >
               <Scissors className="h-3.5 w-3.5" />
               <span>Pisah Kata Terpilih</span>

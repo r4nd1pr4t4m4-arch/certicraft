@@ -36,6 +36,7 @@ import { storageRepo } from '@/src/lib/storage';
 import { optimizeUploadedImage } from '@/src/lib/canvas/image-optimizer';
 import { normalizeVariableKey } from '@/src/lib/variables/parser';
 import { VECTOR_ORNAMENTS, ornamentSvgToDataUrl } from '@/src/lib/frames/ornaments';
+import { createId } from '@/src/lib/utils/id';
 
 interface PropertyInspectorProps {
   onOpenFontManager: () => void;
@@ -52,23 +53,30 @@ export function PropertyInspector({ onOpenFontManager }: PropertyInspectorProps)
     alignSelected,
     setRichTextSheetElementId,
   } = useEditorStore();
-  const { toast } = useUiStore();
+  const { toast, fontLibraryVersion } = useUiStore();
   const [customFonts, setCustomFonts] = useState<CustomFontRecord[]>([]);
+  const [photoVarDraft, setPhotoVarDraft] = useState('');
   const replaceImgRef = useRef<HTMLInputElement>(null);
 
   useEffect(() => {
     storageRepo.listFonts().then(setCustomFonts);
-  }, [selectedIds]);
+  }, [selectedIds, fontLibraryVersion]);
 
-  if (!template) return null;
-  const page = template.pages[activePageIndex];
-  if (!page) return null;
+  const page = template?.pages[activePageIndex];
+  const selectedElements = page ? page.elements.filter((e) => selectedIds.includes(e.id)) : [];
+  const primarySingleEl = selectedElements.length === 1 ? selectedElements[0] : null;
+  const primaryPhotoVarKey =
+    primarySingleEl?.type === 'image' ? primarySingleEl.variableKey ?? '' : '';
 
-  const selectedElements = page.elements.filter((e) => selectedIds.includes(e.id));
+  useEffect(() => {
+    setPhotoVarDraft(primaryPhotoVarKey);
+  }, [primarySingleEl?.id, primaryPhotoVarKey]);
+
+  if (!template || !page) return null;
 
   if (selectedElements.length === 0) {
     return (
-      <aside className="flex h-full w-full flex-col border-l border-zinc-200 bg-white p-4 lg:w-80 dark:border-zinc-800 dark:bg-zinc-950">
+      <aside className="flex h-full w-full flex-col bg-white p-4 lg:w-80 lg:border-l lg:border-zinc-200 dark:bg-zinc-950 lg:dark:border-zinc-800">
         <h3 className="text-xs font-semibold text-zinc-500 dark:text-zinc-400">Inspektor Properti</h3>
         <div className="mt-8 rounded-xl border border-dashed border-zinc-200 p-5 text-center text-xs leading-relaxed text-zinc-500 dark:border-zinc-800 dark:text-zinc-400">
           Klik elemen di kanvas untuk mengatur posisi, tipografi, bingkai foto, tabel, atau QR Code.
@@ -84,7 +92,7 @@ export function PropertyInspector({ onOpenFontManager }: PropertyInspectorProps)
   // Multi-select view
   if (selectedElements.length > 1) {
     return (
-      <aside className="flex h-full w-full flex-col gap-4 overflow-y-auto border-l border-zinc-200 bg-white p-4 lg:w-80 dark:border-zinc-800 dark:bg-zinc-950">
+      <aside className="flex h-full w-full flex-col gap-4 overflow-y-auto bg-white p-4 lg:w-80 lg:border-l lg:border-zinc-200 dark:bg-zinc-950 lg:dark:border-zinc-800">
         <div>
           <h3 className="text-xs font-semibold text-zinc-900 dark:text-zinc-100">
             {selectedElements.length} Elemen Terpilih
@@ -126,7 +134,7 @@ export function PropertyInspector({ onOpenFontManager }: PropertyInspectorProps)
     if (!file || el.type !== 'image') return;
     try {
       const opt = await optimizeUploadedImage(file, 2000);
-      const assetId = crypto.randomUUID();
+      const assetId = createId();
       const asset: AssetRecord = {
         id: assetId,
         templateId: template.id,
@@ -175,7 +183,7 @@ export function PropertyInspector({ onOpenFontManager }: PropertyInspectorProps)
   );
 
   return (
-    <aside className="flex h-full w-full flex-col overflow-y-auto border-l border-zinc-200 bg-white lg:w-80 dark:border-zinc-800 dark:bg-zinc-950">
+    <aside className="flex h-full w-full flex-col overflow-y-auto bg-white lg:w-80 lg:border-l lg:border-zinc-200 dark:bg-zinc-950 lg:dark:border-zinc-800">
       <div className="space-y-4 p-4">
         {/* Header: Name + Quick Actions */}
         <div className="flex items-center gap-1.5">
@@ -350,9 +358,14 @@ export function PropertyInspector({ onOpenFontManager }: PropertyInspectorProps)
                   min={0.8}
                   max={3}
                   value={el.lineHeight}
-                  onChange={(e) =>
-                    updateElement(el.id, { lineHeight: Number(e.target.value) } as Partial<TextElement>)
-                  }
+                  onChange={(e) => {
+                    const n = Number(e.target.value);
+                    if (Number.isFinite(n)) {
+                      updateElement(el.id, {
+                        lineHeight: Math.max(0.8, Math.min(3, n)),
+                      } as Partial<TextElement>);
+                    }
+                  }}
                   className="h-8 rounded-md border border-zinc-200 bg-white px-2 text-xs font-mono tabular-nums dark:border-zinc-700 dark:bg-zinc-900"
                 />
               </label>
@@ -364,11 +377,14 @@ export function PropertyInspector({ onOpenFontManager }: PropertyInspectorProps)
                   min={-100}
                   max={600}
                   value={el.letterSpacing}
-                  onChange={(e) =>
-                    updateElement(el.id, {
-                      letterSpacing: Number(e.target.value),
-                    } as Partial<TextElement>)
-                  }
+                  onChange={(e) => {
+                    const n = Number(e.target.value);
+                    if (Number.isFinite(n)) {
+                      updateElement(el.id, {
+                        letterSpacing: Math.max(-100, Math.min(600, n)),
+                      } as Partial<TextElement>);
+                    }
+                  }}
                   className="h-8 rounded-md border border-zinc-200 bg-white px-2 text-xs font-mono tabular-nums dark:border-zinc-700 dark:bg-zinc-900"
                 />
               </label>
@@ -471,12 +487,21 @@ export function PropertyInspector({ onOpenFontManager }: PropertyInspectorProps)
                 </label>
                 <input
                   type="text"
-                  value={el.variableKey || ''}
-                  onChange={(e) =>
-                    updateElement(el.id, {
-                      variableKey: normalizeVariableKey(e.target.value) || 'foto_peserta',
-                    } as Partial<ImageElement>)
-                  }
+                  value={photoVarDraft}
+                  placeholder="foto_peserta"
+                  onChange={(e) => setPhotoVarDraft(e.target.value)}
+                  onBlur={() => {
+                    const normalized = normalizeVariableKey(photoVarDraft) || 'foto_peserta';
+                    setPhotoVarDraft(normalized);
+                    if (normalized !== el.variableKey) {
+                      updateElement(el.id, { variableKey: normalized } as Partial<ImageElement>);
+                    }
+                  }}
+                  onKeyDown={(e) => {
+                    if (e.key === 'Enter') {
+                      e.currentTarget.blur();
+                    }
+                  }}
                   className="mt-1 h-8 w-full rounded-md border border-zinc-200 bg-white px-2.5 font-mono text-xs dark:border-zinc-700 dark:bg-zinc-900"
                 />
               </div>
@@ -710,14 +735,25 @@ export function PropertyInspector({ onOpenFontManager }: PropertyInspectorProps)
               />
             </label>
 
-            <div className="grid grid-cols-3 gap-1.5 text-[11px] text-zinc-500">
+            <div className="grid grid-cols-2 gap-2 text-[11px] text-zinc-500">
               <label className="flex flex-col gap-1">
-                <span>Header</span>
+                <span>Latar Header</span>
                 <input
                   type="color"
                   value={el.headerBg}
                   onChange={(e) =>
                     updateElement(el.id, { headerBg: e.target.value } as Partial<TableElement>)
+                  }
+                  className="h-7 w-full cursor-pointer rounded border border-zinc-200"
+                />
+              </label>
+              <label className="flex flex-col gap-1">
+                <span>Teks Header</span>
+                <input
+                  type="color"
+                  value={el.headerTextColor}
+                  onChange={(e) =>
+                    updateElement(el.id, { headerTextColor: e.target.value } as Partial<TableElement>)
                   }
                   className="h-7 w-full cursor-pointer rounded border border-zinc-200"
                 />
@@ -744,6 +780,35 @@ export function PropertyInspector({ onOpenFontManager }: PropertyInspectorProps)
                   className="h-7 w-full cursor-pointer rounded border border-zinc-200"
                 />
               </label>
+            </div>
+
+            <div>
+              <span className="block text-[11px] font-medium text-zinc-500 dark:text-zinc-400">
+                Perataan Teks Sel
+              </span>
+              <div className="mt-1 grid grid-cols-3 gap-1 rounded-lg bg-zinc-100 p-1 dark:bg-zinc-900">
+                {(
+                  [
+                    ['left', AlignLeft, 'Rata Kiri'],
+                    ['center', AlignCenter, 'Rata Tengah'],
+                    ['right', AlignRight, 'Rata Kanan'],
+                  ] as const
+                ).map(([align, Icon, label]) => (
+                  <button
+                    key={align}
+                    type="button"
+                    title={label}
+                    onClick={() => updateElement(el.id, { textAlign: align } as Partial<TableElement>)}
+                    className={`flex h-7 items-center justify-center rounded-md ${
+                      el.textAlign === align
+                        ? 'bg-white text-indigo-600 shadow-sm dark:bg-zinc-800 dark:text-indigo-400'
+                        : 'text-zinc-500 hover:text-zinc-900 dark:text-zinc-400'
+                    }`}
+                  >
+                    <Icon className="h-3.5 w-3.5" />
+                  </button>
+                ))}
+              </div>
             </div>
 
             <div className="grid grid-cols-2 gap-2">
@@ -1017,7 +1082,11 @@ function NumField({
         value={Math.round(value)}
         onChange={(e) => {
           const n = Number(e.target.value);
-          if (!Number.isNaN(n)) onChange(n);
+          if (!Number.isFinite(n)) return;
+          let clamped = n;
+          if (min !== undefined) clamped = Math.max(min, clamped);
+          if (max !== undefined) clamped = Math.min(max, clamped);
+          onChange(clamped);
         }}
         className="h-8 rounded-md border border-zinc-200 bg-white px-2 font-mono text-xs tabular-nums text-zinc-900 focus:border-indigo-500 focus:outline-none dark:border-zinc-700 dark:bg-zinc-900 dark:text-zinc-100"
       />

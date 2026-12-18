@@ -105,10 +105,10 @@ export function CanvasViewport() {
   const computeFitZoom = () => {
     if (!containerRef.current || !template) return 0.7;
     const rect = containerRef.current.getBoundingClientRect();
-    const padX = window.innerWidth < 768 ? 24 : 72;
-    const padY = window.innerWidth < 768 ? 104 : 112;
-    const availW = Math.max(200, rect.width - padX);
-    const availH = Math.max(200, rect.height - padY);
+    const padX = window.innerWidth < 1024 ? 24 : 72;
+    const padY = window.innerWidth < 1024 ? 36 : 84;
+    const availW = Math.max(180, rect.width - padX);
+    const availH = Math.max(180, rect.height - padY);
     const ratio = Math.min(
       availW / template.paper.logicalWidth,
       availH / template.paper.logicalHeight,
@@ -118,14 +118,15 @@ export function CanvasViewport() {
   };
 
   useEffect(() => {
-    const updateFit = () => {
-      const z = computeFitZoom();
-      setFitZoom(z);
-      setZoom(z);
+    const initialZoom = computeFitZoom();
+    setFitZoom(initialZoom);
+    setZoom(initialZoom);
+
+    const handleResize = () => {
+      setFitZoom(computeFitZoom());
     };
-    updateFit();
-    window.addEventListener('resize', updateFit);
-    return () => window.removeEventListener('resize', updateFit);
+    window.addEventListener('resize', handleResize);
+    return () => window.removeEventListener('resize', handleResize);
     // eslint-disable-next-line react-hooks/exhaustive-deps
   }, [template?.id, template?.paper.logicalWidth, template?.paper.logicalHeight]);
 
@@ -150,11 +151,19 @@ export function CanvasViewport() {
         return;
       }
 
+      // Abaikan pintasan kanvas jika ada dialog/modal atau editor teks kaya terbuka
+      if (
+        useEditorStore.getState().richTextSheetElementId ||
+        document.querySelector('[role="dialog"]')
+      ) {
+        return;
+      }
+
       const mod = e.ctrlKey || e.metaKey;
       if (mod && e.key.toLowerCase() === 'z' && !e.shiftKey) {
         e.preventDefault();
         if (useEditorStore.temporal.getState().pastStates.length > 0) {
-          useEditorStore.temporal.getState().undo();
+          useEditorStore.getState().undoTemplate();
           toast('Perubahan diurungkan (Undo).', 'info');
         }
         return;
@@ -162,7 +171,7 @@ export function CanvasViewport() {
       if ((mod && e.key.toLowerCase() === 'y') || (mod && e.shiftKey && e.key.toLowerCase() === 'z')) {
         e.preventDefault();
         if (useEditorStore.temporal.getState().futureStates.length > 0) {
-          useEditorStore.temporal.getState().redo();
+          useEditorStore.getState().redoTemplate();
           toast('Perubahan diulangi (Redo).', 'info');
         }
         return;
@@ -269,9 +278,11 @@ export function CanvasViewport() {
       const centerY = top + bh / 2;
 
       const movingId = (obj as FabricObject & { data?: { elementId?: string } }).data?.elementId;
+      const excludedIds = new Set<string>(st.selectedIds);
+      if (movingId) excludedIds.add(movingId);
       const page = st.template.pages[st.activePageIndex];
       const siblings = (page?.elements ?? []).filter(
-        (el) => el.visible && el.id !== movingId
+        (el) => el.visible && !excludedIds.has(el.id)
       );
 
       // Kumpulkan kandidat snap X dan Y
@@ -364,12 +375,13 @@ export function CanvasViewport() {
         objs.forEach((o) => {
           const elId = (o as FabricObject & { data?: { elementId?: string } }).data?.elementId;
           if (!elId) return;
-          const rect = o.getBoundingRect();
+          o.setCoords();
+          const tl = o.getCoords()[0];
           updates.push({
             id: elId,
             patch: {
-              x: Math.round(rect.left),
-              y: Math.round(rect.top),
+              x: Math.round(tl.x),
+              y: Math.round(tl.y),
             },
           });
         });
@@ -577,17 +589,17 @@ export function CanvasViewport() {
   );
 
   return (
-    <div className="relative flex flex-1 flex-col overflow-hidden">
-      {/* Main Scrollable Studio Canvas Area */}
+    <div className="relative flex min-h-0 min-w-0 flex-1 flex-col overflow-hidden">
+      {/* Main Scrollable Studio Canvas Area (m-auto keeps centered when fit AND scrollable to all 4 edges when zoomed) */}
       <div
         ref={containerRef}
         onTouchStart={handleTouchStart}
         onTouchMove={handleTouchMove}
         onTouchEnd={handleTouchEnd}
-        className="studio-canvas-bg relative flex flex-1 items-center justify-center overflow-auto p-6 pb-20 sm:p-10 lg:pb-10"
+        className="studio-canvas-bg relative flex min-h-0 flex-1 overflow-auto p-4 sm:p-8"
       >
         <div
-          className="relative shrink-0 rounded-sm bg-white shadow-[0_8px_30px_rgba(0,0,0,0.12)] ring-1 ring-black/10 dark:shadow-[0_12px_40px_rgba(0,0,0,0.45)]"
+          className="relative m-auto shrink-0 rounded-sm bg-white shadow-[0_8px_30px_rgba(0,0,0,0.12)] ring-1 ring-black/10 dark:shadow-[0_12px_40px_rgba(0,0,0,0.45)]"
           style={{ width: scaledW, height: scaledH }}
         >
           <div
@@ -630,73 +642,78 @@ export function CanvasViewport() {
           )}
         </div>
 
-        {/* Mobile Floating Quick-Action Bar + Toggleable D-Pad */}
-        {selectedIds.length > 0 && (
-          <div className="fixed right-3 bottom-16 left-3 z-30 flex flex-col items-end gap-2 lg:hidden">
-            {showMobileDPad && <MobileDPad />}
+      </div>
 
-            <div className="mx-auto flex items-center gap-1 rounded-xl border border-zinc-200 bg-white/95 px-2 py-1.5 shadow-lg backdrop-blur dark:border-zinc-700 dark:bg-zinc-900/95">
-              {primaryEl?.type === 'text' && (
-                <button
-                  type="button"
-                  onClick={() => setRichTextSheetElementId(primaryEl.id)}
-                  className="inline-flex h-9 items-center gap-1.5 rounded-lg bg-indigo-600 px-3 text-xs font-semibold text-white whitespace-nowrap"
-                >
-                  <PencilLine className="h-3.5 w-3.5" />
-                  <span>Edit Teks</span>
-                </button>
-              )}
+      {/* Mobile Floating Quick-Action Bar + Toggleable D-Pad (sits cleanly ABOVE the h-11 Bottom Canvas Bar with zero overlap) */}
+      {selectedIds.length > 0 && (
+        <div className="pointer-events-none absolute right-2.5 bottom-13 left-2.5 z-20 flex flex-col items-end gap-2 lg:hidden">
+          {showMobileDPad && (
+            <div className="pointer-events-auto">
+              <MobileDPad />
+            </div>
+          )}
+
+          <div className="no-scrollbar pointer-events-auto mx-auto flex max-w-full items-center gap-1 overflow-x-auto rounded-xl border border-zinc-200 bg-white/95 px-2 py-1.5 shadow-lg backdrop-blur dark:border-zinc-700 dark:bg-zinc-900/95">
+            {primaryEl?.type === 'text' && (
               <button
                 type="button"
-                onClick={() => setShowMobileDPad((v) => !v)}
-                className={`inline-flex h-9 items-center gap-1 rounded-lg px-2.5 text-xs font-medium whitespace-nowrap ${
-                  showMobileDPad
-                    ? 'bg-zinc-900 text-white dark:bg-zinc-100 dark:text-zinc-900'
+                onClick={() => setRichTextSheetElementId(primaryEl.id)}
+                className="inline-flex h-9 shrink-0 items-center gap-1.5 rounded-lg bg-indigo-600 px-3 text-xs font-semibold text-white whitespace-nowrap"
+              >
+                <PencilLine className="h-3.5 w-3.5" />
+                <span>Edit Teks</span>
+              </button>
+            )}
+            <button
+              type="button"
+              onClick={() => setShowMobileDPad((v) => !v)}
+              className={`inline-flex h-9 shrink-0 items-center gap-1 rounded-lg px-2.5 text-xs font-medium whitespace-nowrap ${
+                showMobileDPad
+                  ? 'bg-zinc-900 text-white dark:bg-zinc-100 dark:text-zinc-900'
+                  : 'text-zinc-700 hover:bg-zinc-100 dark:text-zinc-200 dark:hover:bg-zinc-800'
+              }`}
+            >
+              <Move className="h-3.5 w-3.5" />
+              <span>Geser</span>
+            </button>
+            <button
+              type="button"
+              onClick={() => duplicateElements(selectedIds)}
+              aria-label="Duplikat"
+              className="flex h-9 w-9 shrink-0 items-center justify-center rounded-lg text-zinc-700 hover:bg-zinc-100 dark:text-zinc-200 dark:hover:bg-zinc-800"
+            >
+              <Copy className="h-4 w-4" />
+            </button>
+            {primaryEl && (
+              <button
+                type="button"
+                onClick={() => updateElement(primaryEl.id, { locked: !primaryEl.locked })}
+                aria-label={primaryEl.locked ? 'Buka kunci' : 'Kunci'}
+                className={`flex h-9 w-9 shrink-0 items-center justify-center rounded-lg ${
+                  primaryEl.locked
+                    ? 'bg-amber-100 text-amber-700 dark:bg-amber-950/60 dark:text-amber-300'
                     : 'text-zinc-700 hover:bg-zinc-100 dark:text-zinc-200 dark:hover:bg-zinc-800'
                 }`}
               >
-                <Move className="h-3.5 w-3.5" />
-                <span>Geser</span>
+                {primaryEl.locked ? <Lock className="h-4 w-4" /> : <Unlock className="h-4 w-4" />}
               </button>
-              <button
-                type="button"
-                onClick={() => duplicateElements(selectedIds)}
-                aria-label="Duplikat"
-                className="flex h-9 w-9 items-center justify-center rounded-lg text-zinc-700 hover:bg-zinc-100 dark:text-zinc-200 dark:hover:bg-zinc-800"
-              >
-                <Copy className="h-4 w-4" />
-              </button>
-              {primaryEl && (
-                <button
-                  type="button"
-                  onClick={() => updateElement(primaryEl.id, { locked: !primaryEl.locked })}
-                  aria-label={primaryEl.locked ? 'Buka kunci' : 'Kunci'}
-                  className={`flex h-9 w-9 items-center justify-center rounded-lg ${
-                    primaryEl.locked
-                      ? 'bg-amber-100 text-amber-700 dark:bg-amber-950/60 dark:text-amber-300'
-                      : 'text-zinc-700 hover:bg-zinc-100 dark:text-zinc-200 dark:hover:bg-zinc-800'
-                  }`}
-                >
-                  {primaryEl.locked ? <Lock className="h-4 w-4" /> : <Unlock className="h-4 w-4" />}
-                </button>
-              )}
-              <button
-                type="button"
-                onClick={() => deleteElements(selectedIds)}
-                aria-label="Hapus"
-                className="flex h-9 w-9 items-center justify-center rounded-lg text-red-600 hover:bg-red-50 dark:text-red-400 dark:hover:bg-red-950/40"
-              >
-                <Trash2 className="h-4 w-4" />
-              </button>
-            </div>
+            )}
+            <button
+              type="button"
+              onClick={() => deleteElements(selectedIds)}
+              aria-label="Hapus"
+              className="flex h-9 w-9 shrink-0 items-center justify-center rounded-lg text-red-600 hover:bg-red-50 dark:text-red-400 dark:hover:bg-red-950/40"
+            >
+              <Trash2 className="h-4 w-4" />
+            </button>
           </div>
-        )}
-      </div>
+        </div>
+      )}
 
       {/* Bottom Canvas Bar: Page 1/2 Duplex Switcher + Precision Toggles + Zoom */}
-      <div className="mb-13 flex h-11 shrink-0 items-center justify-between gap-2 border-t border-zinc-200 bg-white px-3 text-xs lg:mb-0 dark:border-zinc-800 dark:bg-zinc-950">
+      <div className="no-scrollbar flex h-11 shrink-0 items-center justify-between gap-2 overflow-x-auto border-t border-zinc-200 bg-white px-2.5 text-xs sm:px-3 dark:border-zinc-800 dark:bg-zinc-950">
         {/* Pages */}
-        <div className="flex items-center gap-1.5 overflow-x-auto">
+        <div className="flex shrink-0 items-center gap-1.5">
           <button
             type="button"
             onClick={() => setActivePageIndex(0)}
@@ -745,7 +762,7 @@ export function CanvasViewport() {
         </div>
 
         {/* Center Studio Precision Toggles: Safe Margin + Grid + Long-Name Data Preview */}
-        <div className="flex items-center gap-1 overflow-x-auto">
+        <div className="flex shrink-0 items-center gap-1">
           <button
             type="button"
             onClick={toggleSafeMargin}

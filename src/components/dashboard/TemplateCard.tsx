@@ -3,6 +3,7 @@ import { Copy, Download, Trash2, ArrowUpRight, RotateCw } from 'lucide-react';
 import type { TemplateRecord } from '@/src/types/template';
 import { renderTemplateThumbnailBlob } from '@/src/lib/export/render-pipeline';
 import { frameSvgToDataUrl } from '@/src/lib/frames/built-in-frames';
+import { getActiveVariableKeys } from '@/src/lib/variables/parser';
 
 interface TemplateCardProps {
   template: TemplateRecord;
@@ -23,11 +24,19 @@ export function TemplateCard({
   const [thumbUrl, setThumbUrl] = useState<string | null>(null);
   const hasTwoPages = template.pages.length >= 2;
 
+  const safePageIdx: 0 | 1 = hasTwoPages ? previewPageIdx : 0;
+
+  useEffect(() => {
+    if (!hasTwoPages && previewPageIdx !== 0) {
+      setPreviewPageIdx(0);
+    }
+  }, [hasTwoPages, previewPageIdx]);
+
   useEffect(() => {
     let active = true;
     let createdUrl: string | null = null;
 
-    renderTemplateThumbnailBlob(template, previewPageIdx).then((blob) => {
+    renderTemplateThumbnailBlob(template, safePageIdx).then((blob) => {
       if (!active || !blob) return;
       createdUrl = URL.createObjectURL(blob);
       setThumbUrl(createdUrl);
@@ -37,9 +46,9 @@ export function TemplateCard({
       active = false;
       if (createdUrl) URL.revokeObjectURL(createdUrl);
     };
-  }, [template, previewPageIdx]);
+  }, [template, safePageIdx]);
 
-  const activePage = template.pages[previewPageIdx] ?? template.pages[0];
+  const activePage = template.pages[safePageIdx] ?? template.pages[0];
   const fallbackFrameUrl =
     activePage?.background.type === 'frame'
       ? frameSvgToDataUrl(
@@ -51,12 +60,15 @@ export function TemplateCard({
         )
       : null;
 
-  const varCount = Object.keys(template.variables).length;
-  const updatedLabel = new Intl.DateTimeFormat('id-ID', {
-    day: 'numeric',
-    month: 'short',
-    year: 'numeric',
-  }).format(new Date(template.updatedAt));
+  const varCount = getActiveVariableKeys(template).size;
+  const parsedUpdated = new Date(template.updatedAt);
+  const updatedLabel = Number.isNaN(parsedUpdated.getTime())
+    ? 'Baru saja'
+    : new Intl.DateTimeFormat('id-ID', {
+        day: 'numeric',
+        month: 'short',
+        year: 'numeric',
+      }).format(parsedUpdated);
 
   return (
     <article className="group flex flex-col overflow-hidden rounded-xl border border-zinc-200 bg-white transition-colors hover:border-zinc-300 dark:border-zinc-800 dark:bg-zinc-900 dark:hover:border-zinc-700">

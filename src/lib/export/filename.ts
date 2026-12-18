@@ -21,16 +21,38 @@ export function buildRecipientBaseFilename(
 }
 
 export class UniqueFilenameAllocator {
-  private counts = new Map<string, number>();
+  private usedBases = new Set<string>();
+  private usedFiles = new Set<string>();
+
+  allocateBase(baseName: string): string {
+    const cleanBase = baseName || 'Sertifikat';
+    if (!this.usedBases.has(cleanBase.toLowerCase())) {
+      this.usedBases.add(cleanBase.toLowerCase());
+      return cleanBase;
+    }
+    let counter = 2;
+    let candidate = `${cleanBase}_(${counter})`;
+    while (this.usedBases.has(candidate.toLowerCase())) {
+      counter += 1;
+      candidate = `${cleanBase}_(${counter})`;
+    }
+    this.usedBases.add(candidate.toLowerCase());
+    return candidate;
+  }
 
   allocate(baseName: string, extension: string, pageSuffix = ''): string {
-    const key = `${baseName.toLowerCase()}${pageSuffix.toLowerCase()}.${extension.toLowerCase()}`;
-    const current = this.counts.get(key) ?? 0;
-    this.counts.set(key, current + 1);
-    if (current === 0) {
-      return `${baseName}${pageSuffix}.${extension}`;
+    const cleanBase = baseName || 'Sertifikat';
+    const makeName = (suffixNum?: number) =>
+      suffixNum ? `${cleanBase}_(${suffixNum})${pageSuffix}.${extension}` : `${cleanBase}${pageSuffix}.${extension}`;
+
+    let candidate = makeName();
+    let counter = 2;
+    while (this.usedFiles.has(candidate.toLowerCase())) {
+      candidate = makeName(counter);
+      counter += 1;
     }
-    return `${baseName}_(${current + 1})${pageSuffix}.${extension}`;
+    this.usedFiles.add(candidate.toLowerCase());
+    return candidate;
   }
 }
 

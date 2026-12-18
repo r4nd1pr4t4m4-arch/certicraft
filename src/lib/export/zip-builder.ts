@@ -18,7 +18,6 @@ export async function buildPngZipBlob(
 
   // Map recipientIndex -> allocated baseName so Page 1 and Page 2 share identical base + dedup number
   const recipientBaseMap = new Map<number, string>();
-  const baseCounts = new Map<string, number>();
 
   for (const sheet of renderedPages) {
     let baseName = recipientBaseMap.get(sheet.recipientIndex);
@@ -28,16 +27,12 @@ export async function buildPngZipBlob(
         sheet.resolvedValues,
         sheet.recipientIndex
       );
-      const count = baseCounts.get(rawBase.toLowerCase()) ?? 0;
-      baseCounts.set(rawBase.toLowerCase(), count + 1);
-      baseName = count === 0 ? rawBase : `${rawBase}_(${count + 1})`;
+      baseName = allocator.allocateBase(rawBase);
       recipientBaseMap.set(sheet.recipientIndex, baseName);
     }
 
     const pageSuffix = isTwoPage ? `_Halaman${sheet.pageIndex + 1}` : '';
-    const finalName = isTwoPage
-      ? `${baseName}${pageSuffix}.png`
-      : allocator.allocate(baseName, 'png');
+    const finalName = allocator.allocate(baseName, 'png', pageSuffix);
 
     zip.file(finalName, sheet.pngBytes);
   }

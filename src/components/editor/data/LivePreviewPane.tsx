@@ -22,8 +22,11 @@ import {
 import { buildDuplexPdfBlob } from '@/src/lib/export/pdf-builder';
 import { buildRecipientBaseFilename, triggerBlobDownload } from '@/src/lib/export/filename';
 import { getActiveVariableKeys, resolveCertificateValues } from '@/src/lib/variables/parser';
+import { toIsoDateInputValue } from '@/src/lib/variables/date-id';
 import { resolveBulkPhotoBlob } from '@/src/lib/excel/validator';
 import { Modal } from '@/src/components/ui/Modal';
+
+const EMPTY_VALUES: Record<string, string> = {};
 
 export function LivePreviewPane() {
   const { template, incrementCountersAfterSingleDownload } = useEditorStore();
@@ -50,7 +53,7 @@ export function LivePreviewPane() {
   const renderSeqRef = useRef(0);
 
   const activeRow = mode === 'bulk' ? bulkRows[previewIndex] : null;
-  const activeValues = mode === 'bulk' ? activeRow?.values ?? {} : singleValues;
+  const activeValues = mode === 'bulk' ? activeRow?.values ?? EMPTY_VALUES : singleValues;
   const effectiveRowIndex = mode === 'bulk' ? previewIndex : 0;
   const hasTwoPages = (template?.pages.length ?? 0) >= 2;
 
@@ -211,9 +214,9 @@ export function LivePreviewPane() {
   const singleShownUrl = viewMode === 'page1' ? previewUrls.p1 : previewUrls.p0;
 
   return (
-    <div className="flex h-full flex-col overflow-hidden">
+    <div className="flex min-h-0 flex-1 flex-col overflow-hidden">
       {/* Top Preview Bar */}
-      <div className="flex flex-wrap items-center justify-between gap-2 border-b border-zinc-200 bg-white px-4 py-2.5 dark:border-zinc-800 dark:bg-zinc-950">
+      <div className="flex shrink-0 flex-wrap items-center justify-between gap-2 border-b border-zinc-200 bg-white px-3 py-2 sm:px-4 sm:py-2.5 dark:border-zinc-800 dark:bg-zinc-950">
         {/* Page switcher + Duplex Side-by-Side mode */}
         <div className="flex items-center gap-1">
           <button
@@ -244,13 +247,14 @@ export function LivePreviewPane() {
                 type="button"
                 onClick={() => setViewMode('duplex')}
                 title="Bandingkan Halaman Depan & Belakang berdampingan (Duplex Check)"
-                className={`inline-flex h-8 items-center gap-1 rounded-md px-2.5 text-xs font-semibold transition-colors whitespace-nowrap ${
+                className={`inline-flex h-8 items-center gap-1 rounded-md px-2 text-xs font-semibold transition-colors whitespace-nowrap sm:px-2.5 ${
                   viewMode === 'duplex'
                     ? 'bg-indigo-600 text-white'
                     : 'bg-zinc-100 text-zinc-600 hover:bg-zinc-200 dark:bg-zinc-800 dark:text-zinc-300'
                 }`}
               >
                 <Columns2 className="h-3.5 w-3.5" />
+                <span className="sm:hidden">Duplex</span>
                 <span className="hidden sm:inline">Depan &amp; Belakang</span>
               </button>
             </>
@@ -259,22 +263,24 @@ export function LivePreviewPane() {
 
         {/* Bulk Recipient Navigator (← 1/45 →) + Quick Typo Edit */}
         {mode === 'bulk' && bulkRows.length > 0 && (
-          <div className="flex items-center gap-1.5">
+          <div className="flex items-center gap-1 sm:gap-1.5">
             <button
               type="button"
               disabled={previewIndex <= 0}
               onClick={() => setPreviewIndex(previewIndex - 1)}
+              aria-label="Peserta sebelumnya"
               className="flex h-8 w-8 items-center justify-center rounded-md border border-zinc-200 text-zinc-700 hover:bg-zinc-100 disabled:opacity-35 dark:border-zinc-700 dark:text-zinc-200 dark:hover:bg-zinc-800"
             >
               <ChevronLeft className="h-4 w-4" />
             </button>
-            <span className="min-w-[68px] text-center font-mono text-xs font-semibold tabular-nums text-zinc-900 dark:text-zinc-100">
-              {previewIndex + 1} / {bulkRows.length}
+            <span className="min-w-[54px] text-center font-mono text-xs font-semibold tabular-nums text-zinc-900 sm:min-w-[68px] dark:text-zinc-100">
+              {previewIndex + 1}/{bulkRows.length}
             </span>
             <button
               type="button"
               disabled={previewIndex >= bulkRows.length - 1}
               onClick={() => setPreviewIndex(previewIndex + 1)}
+              aria-label="Peserta berikutnya"
               className="flex h-8 w-8 items-center justify-center rounded-md border border-zinc-200 text-zinc-700 hover:bg-zinc-100 disabled:opacity-35 dark:border-zinc-700 dark:text-zinc-200 dark:hover:bg-zinc-800"
             >
               <ChevronRight className="h-4 w-4" />
@@ -282,10 +288,11 @@ export function LivePreviewPane() {
             <button
               type="button"
               onClick={() => setQuickEditOpen(true)}
-              className="ml-1 inline-flex h-8 items-center gap-1 rounded-md border border-zinc-200 bg-white px-2.5 text-xs font-medium text-zinc-700 hover:bg-zinc-50 dark:border-zinc-700 dark:bg-zinc-900 dark:text-zinc-200"
+              className="ml-0.5 inline-flex h-8 items-center gap-1 rounded-md border border-zinc-200 bg-white px-2 text-xs font-medium text-zinc-700 hover:bg-zinc-50 whitespace-nowrap sm:ml-1 sm:px-2.5 dark:border-zinc-700 dark:bg-zinc-900 dark:text-zinc-200"
             >
               <Pencil className="h-3.5 w-3.5" />
-              <span>Edit Typo</span>
+              <span className="hidden sm:inline">Edit Typo</span>
+              <span className="sm:hidden">Edit</span>
             </button>
           </div>
         )}
@@ -295,22 +302,23 @@ export function LivePreviewPane() {
           type="button"
           disabled={downloadingOne || (mode === 'bulk' && bulkRows.length === 0)}
           onClick={handleDownloadSingleSheet}
-          className="inline-flex h-8 items-center gap-1.5 rounded-lg bg-indigo-600 px-3 text-xs font-semibold text-white transition-colors hover:bg-indigo-700 disabled:opacity-45 whitespace-nowrap"
+          className="inline-flex h-8 items-center gap-1.5 rounded-lg bg-indigo-600 px-2.5 text-xs font-semibold text-white transition-colors hover:bg-indigo-700 disabled:opacity-45 whitespace-nowrap sm:px-3"
         >
           {downloadingOne ? (
             <Loader2 className="h-3.5 w-3.5 animate-spin" />
           ) : (
             <Download className="h-3.5 w-3.5" />
           )}
-          <span>Unduh Lembar Ini Saja</span>
+          <span className="sm:hidden">Unduh PDF</span>
+          <span className="hidden sm:inline">Unduh Lembar Ini Saja</span>
         </button>
       </div>
 
       {/* Rendered High-Fidelity Preview Stage */}
-      <div className="studio-canvas-bg relative flex flex-1 items-center justify-center overflow-auto p-6">
+      <div className="studio-canvas-bg pb-safe relative flex min-h-0 flex-1 overflow-auto p-3 sm:p-6">
         {viewMode === 'duplex' && hasTwoPages ? (
           previewUrls.p0 && previewUrls.p1 ? (
-            <div className="grid w-full max-w-5xl grid-cols-1 gap-5 xl:grid-cols-2">
+            <div className="m-auto grid w-full max-w-5xl grid-cols-1 gap-4 xl:grid-cols-2">
               <div className="flex flex-col items-center gap-2">
                 <span className="text-xs font-semibold text-zinc-600 dark:text-zinc-400">
                   Halaman 1 — Sisi Depan
@@ -319,7 +327,7 @@ export function LivePreviewPane() {
                   src={previewUrls.p0}
                   alt="Pratinjau Halaman 1 Depan"
                   referrerPolicy="no-referrer"
-                  className="max-h-[66vh] w-auto max-w-full rounded-sm bg-white shadow-lg ring-1 ring-black/10"
+                  className="max-h-[62dvh] w-auto max-w-full rounded-sm bg-white shadow-lg ring-1 ring-black/10"
                 />
               </div>
               <div className="flex flex-col items-center gap-2">
@@ -330,33 +338,33 @@ export function LivePreviewPane() {
                   src={previewUrls.p1}
                   alt="Pratinjau Halaman 2 Belakang"
                   referrerPolicy="no-referrer"
-                  className="max-h-[66vh] w-auto max-w-full rounded-sm bg-white shadow-lg ring-1 ring-black/10"
+                  className="max-h-[62dvh] w-auto max-w-full rounded-sm bg-white shadow-lg ring-1 ring-black/10"
                 />
               </div>
             </div>
           ) : (
-            <div className="flex items-center gap-2 text-xs text-zinc-500">
+            <div className="m-auto flex items-center gap-2 text-xs text-zinc-500">
               <Loader2 className="h-4 w-4 animate-spin" />
               <span>Merender pratinjau bolak-balik...</span>
             </div>
           )
         ) : singleShownUrl ? (
-          <div className="relative max-h-full max-w-full">
+          <div className="relative m-auto max-w-full">
             <img
               src={singleShownUrl}
               alt={`Pratinjau Sertifikat ${viewMode === 'page1' ? 'Halaman 2' : 'Halaman 1'}`}
               referrerPolicy="no-referrer"
-              className="max-h-[74vh] w-auto max-w-full rounded-sm bg-white shadow-xl ring-1 ring-black/10"
+              className="max-h-[70dvh] w-auto max-w-full rounded-sm bg-white shadow-xl ring-1 ring-black/10"
             />
             {rendering && (
-              <div className="absolute right-3 bottom-3 flex items-center gap-1.5 rounded-md bg-zinc-900/80 px-2.5 py-1 text-[11px] font-medium text-white">
+              <div className="absolute right-2.5 bottom-2.5 flex items-center gap-1.5 rounded-md bg-zinc-900/80 px-2.5 py-1 text-[11px] font-medium text-white">
                 <Loader2 className="h-3 w-3 animate-spin" />
                 <span>Memperbarui...</span>
               </div>
             )}
           </div>
         ) : (
-          <div className="flex items-center gap-2 text-xs text-zinc-500">
+          <div className="m-auto flex items-center gap-2 text-xs text-zinc-500">
             <Loader2 className="h-4 w-4 animate-spin" />
             <span>Menyiapkan pratinjau langsung...</span>
           </div>
@@ -388,7 +396,11 @@ export function LivePreviewPane() {
                 </span>
                 <input
                   type={v.type === 'date' ? 'date' : 'text'}
-                  value={activeRow.values[v.key] ?? ''}
+                  value={
+                    v.type === 'date'
+                      ? toIsoDateInputValue(activeRow.values[v.key])
+                      : (activeRow.values[v.key] ?? '')
+                  }
                   onChange={(e) => updateBulkCell(activeRow.rowId, v.key, e.target.value)}
                   className="mt-1 h-9 w-full rounded-lg border border-zinc-200 bg-white px-3 text-sm text-zinc-900 focus:border-indigo-500 focus:outline-none dark:border-zinc-700 dark:bg-zinc-950 dark:text-zinc-100"
                 />

@@ -1,4 +1,5 @@
 import { create } from 'zustand';
+import { createId } from '@/src/lib/utils/id';
 
 interface ToastItem {
   id: string;
@@ -9,15 +10,18 @@ interface ToastItem {
 interface UiState {
   theme: 'light' | 'dark';
   toasts: ToastItem[];
+  fontLibraryVersion: number;
   initTheme: () => void;
   toggleTheme: () => void;
   toast: (message: string, tone?: ToastItem['tone']) => void;
   dismissToast: (id: string) => void;
+  bumpFontLibraryVersion: () => void;
 }
 
 export const useUiStore = create<UiState>((set, get) => ({
   theme: 'light',
   toasts: [],
+  fontLibraryVersion: 0,
 
   initTheme: () => {
     const saved = localStorage.getItem('certicraft-theme') as 'light' | 'dark' | null;
@@ -34,7 +38,7 @@ export const useUiStore = create<UiState>((set, get) => ({
   },
 
   toast: (message, tone = 'info') => {
-    const id = crypto.randomUUID();
+    const id = createId();
     set((s) => ({ toasts: [...s.toasts.slice(-3), { id, message, tone }] }));
     setTimeout(() => {
       get().dismissToast(id);
@@ -43,5 +47,9 @@ export const useUiStore = create<UiState>((set, get) => ({
 
   dismissToast: (id) => {
     set((s) => ({ toasts: s.toasts.filter((t) => t.id !== id) }));
+  },
+
+  bumpFontLibraryVersion: () => {
+    set((s) => ({ fontLibraryVersion: s.fontLibraryVersion + 1 }));
   },
 }));

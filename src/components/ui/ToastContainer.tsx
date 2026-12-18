@@ -6,11 +6,11 @@ export function ToastContainer() {
   if (toasts.length === 0) return null;
 
   return (
-    <div className="pointer-events-none fixed right-4 bottom-4 z-[60] flex max-w-sm flex-col gap-2">
+    <div className="pointer-events-none fixed top-3 right-3 left-3 z-[60] flex flex-col gap-2 sm:top-auto sm:right-4 sm:bottom-4 sm:left-auto sm:max-w-sm">
       {toasts.map((t) => (
         <div
           key={t.id}
-          className={`pointer-events-auto flex items-center gap-2.5 rounded-lg border px-3.5 py-2.5 text-sm shadow-lg transition-all ${
+          className={`pointer-events-auto flex items-center gap-2.5 rounded-xl border px-3.5 py-2.5 text-xs shadow-lg transition-all sm:rounded-lg sm:text-sm ${
             t.tone === 'success'
               ? 'border-emerald-200 bg-white text-zinc-900 dark:border-emerald-900/60 dark:bg-zinc-900 dark:text-zinc-100'
               : t.tone === 'error'

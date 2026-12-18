@@ -1,4 +1,4 @@
-import React, { useRef, useState } from 'react';
+import React, { useMemo, useRef, useState } from 'react';
 import {
   FileSpreadsheet,
   Upload,
@@ -7,6 +7,10 @@ import {
   CheckCircle2,
   Trash2,
   ImagePlus,
+  FileArchive,
+  SlidersHorizontal,
+  UserPlus,
+  Loader2,
 } from 'lucide-react';
 import type { BulkRow } from '@/src/types/session';
 import { useEditorStore } from '@/src/store/useEditorStore';
@@ -21,11 +25,17 @@ import {
 } from '@/src/lib/excel/parser';
 import {
   findEmptyCellIssues,
-  findMissingPhotos,
-  type EmptyCellIssue,
+  getPhotoMatchSummary,
 } from '@/src/lib/excel/validator';
+import {
+  extractPhotosFromZip,
+  optimizeParticipantPhotoBlob,
+  type ZipDuplicateWarning,
+} from '@/src/lib/excel/photo-zip';
 import { getActiveVariableKeys } from '@/src/lib/variables/parser';
+import { createId } from '@/src/lib/utils/id';
 import { Modal } from '@/src/components/ui/Modal';
+import { PhotoMapperModal, type ZipSkippedSummary } from './PhotoMapperModal';
 
 export function ExcelUploadWizard() {
   const { template } = useEditorStore();
@@ -33,16 +43,19 @@ export function ExcelUploadWizard() {
     bulkRows,
     bulkPhotoMap,
     setBulkData,
+    addBulkRow,
     updateBulkCell,
     deleteBulkRow,
-    addBulkPhotos,
+    addBulkPhotoEntries,
     setManualBulkPhoto,
+    clearBulkPhotos,
     clearBulkData,
   } = useSessionStore();
   const { toast } = useUiStore();
 
   const excelInputRef = useRef<HTMLInputElement>(null);
   const photosInputRef = useRef<HTMLInputElement>(null);
+  const zipPhotosInputRef = useRef<HTMLInputElement>(null);
 
   // Wizard state
   const [wbInfo, setWbInfo] = useState<ParsedWorkbookInfo | null>(null);
@@ -52,8 +65,22 @@ export function ExcelUploadWizard() {
   const [wizardStep, setWizardStep] = useState<'sheet' | 'map'>('sheet');
 
   // Empty cell validation modal
-  const [emptyIssues, setEmptyIssues] = useState<EmptyCellIssue[]>([]);
   const [emptyModalOpen, setEmptyModalOpen] = useState(false);
+
+  // Photo ZIP & Mapper state
+  const [photoMapperOpen, setPhotoMapperOpen] = useState(false);
+  const [photoProgress, setPhotoProgress] = useState<{
+    processed: number;
+    total: number;
+    currentName: string;
+  } | null>(null);
+  const [zipDuplicates, setZipDuplicates] = useState<ZipDuplicateWarning[]>([]);
+  const [zipSkipped, setZipSkipped] = useState<ZipSkippedSummary | null>(null);
+
+  const liveEmptyIssues = useMemo(
+    () => (template ? findEmptyCellIssues(template, bulkRows) : []),
+    [template, bulkRows]
+  );
 
   if (!template) return null;
 
@@ -101,7 +128,7 @@ export function ExcelUploadWizard() {
         values[v.key] = mappedCol ? (raw[mappedCol] ?? '') : '';
       }
       return {
-        rowId: crypto.randomUUID(),
+        rowId: createId(),
         values,
       };
     });
@@ -111,36 +138,163 @@ export function ExcelUploadWizard() {
 
     const issues = findEmptyCellIssues(template, nextBulkRows);
     if (issues.length > 0) {
-      setEmptyIssues(issues);
       setEmptyModalOpen(true);
     } else {
       toast(`${nextBulkRows.length} baris peserta berhasil diimpor dari Excel.`, 'success');
     }
   };
 
-  const missingPhotos = findMissingPhotos(template, bulkRows, bulkPhotoMap);
+  const handleAddManualParticipant = () => {
+    const initial: Record<string, string> = {};
+    for (const v of recipientVars) {
+      initial[v.key] = '';
+    }
+    addBulkRow(initial);
+    toast('Baris peserta manual ditambahkan. Edit langsung pada tabel di bawah.', 'info');
+  };
 
-  // Recalculate live empty issues while modal is open
-  const liveEmptyIssues = emptyModalOpen ? findEmptyCellIssues(template, bulkRows) : emptyIssues;
+  const handleZipPhotosPicked = async (e: React.ChangeEvent<HTMLInputElement>) => {
+    const file = e.target.files?.[0];
+    e.target.value = '';
+    if (!file) return;
+
+    setPhotoProgress({ processed: 0, total: 1, currentName: file.name });
+    try {
+      const result = await extractPhotosFromZip(file, (processed, total, currentName) => {
+        setPhotoProgress({ processed, total: Math.max(1, total), currentName });
+      });
+
+      setZipDuplicates(result.duplicates);
+      const nextSkipped: ZipSkippedSummary = {
+        skippedUnsupportedCount: result.skippedUnsupported.length,
+        heicCount: result.heicCount,
+        corruptCount: result.corruptFiles.length,
+      };
+      setZipSkipped(
+        nextSkipped.skippedUnsupportedCount > 0 || nextSkipped.corruptCount > 0
+          ? nextSkipped
+          : null
+      );
+
+      if (result.entries.length === 0) {
+        const heicNote =
+          result.heicCount > 0
+            ? ` Ditemukan ${result.heicCount} file .heic yang perlu dikonversi ke JPG/PNG.`
+            : '';
+        toast(`Tidak ada file foto (.jpg/.png/.webp) yang terbaca di dalam ZIP.${heicNote}`, 'error');
+        return;
+      }
+
+      addBulkPhotoEntries(
+        result.entries.map((entry) => ({
+          filename: entry.filename,
+          blob: entry.blob,
+        }))
+      );
+
+      // Evaluasi status pencocokan menggunakan peta foto terbaru setelah merge
+      const mergedMap: Record<string, Blob> = { ...bulkPhotoMap };
+      for (const entry of result.entries) {
+        mergedMap[entry.normalizedKey] = entry.blob;
+      }
+      const postSummary = getPhotoMatchSummary(template, bulkRows, mergedMap);
+      const needsMapping =
+        result.duplicates.length > 0 ||
+        (bulkRows.length > 0 &&
+          (postSummary.missing.length > 0 || postSummary.emptyCells.length > 0));
+
+      if (needsMapping) {
+        setPhotoMapperOpen(true);
+        toast(
+          `${result.entries.length} foto diekstrak dari ZIP. Silakan selesaikan pemetaan yang belum cocok.`,
+          'info'
+        );
+      } else if (bulkRows.length > 0) {
+        toast(
+          `${result.entries.length} foto dari ZIP selesai diproses — 100% peserta cocok!`,
+          'success'
+        );
+      } else {
+        toast(
+          `${result.entries.length} foto berhasil dimuat ke galeri. Unggah Excel atau tambah peserta manual untuk mencocokkan.`,
+          'success'
+        );
+      }
+    } catch (err) {
+      toast(
+        err instanceof Error
+          ? `Gagal membaca arsip ZIP: ${err.message}`
+          : 'File ZIP tidak valid atau rusak.',
+        'error'
+      );
+    } finally {
+      setPhotoProgress(null);
+    }
+  };
+
+  const handleMultiPhotosPicked = async (e: React.ChangeEvent<HTMLInputElement>) => {
+    const files = e.target.files ? Array.from(e.target.files) : [];
+    e.target.value = '';
+    if (files.length === 0) return;
+
+    setPhotoProgress({ processed: 0, total: files.length, currentName: files[0].name });
+    try {
+      const entries: Array<{ filename: string; blob: Blob }> = [];
+      let failed = 0;
+
+      for (let i = 0; i < files.length; i++) {
+        const f = files[i];
+        setPhotoProgress({ processed: i + 1, total: files.length, currentName: f.name });
+        try {
+          const optimized = await optimizeParticipantPhotoBlob(f, f.name);
+          entries.push({ filename: f.name.trim(), blob: optimized });
+        } catch {
+          failed += 1;
+        }
+      }
+
+      if (entries.length > 0) {
+        addBulkPhotoEntries(entries);
+        toast(
+          failed > 0
+            ? `${entries.length} foto ditambahkan ke galeri (${failed} file tidak valid dilewati).`
+            : `${entries.length} foto ditambahkan ke galeri pencocokan.`,
+          'success'
+        );
+      } else {
+        toast('Tidak ada foto valid yang dapat dimuat.', 'error');
+      }
+    } finally {
+      setPhotoProgress(null);
+    }
+  };
+
+  const photoSummary = getPhotoMatchSummary(template, bulkRows, bulkPhotoMap);
+  const missingPhotos = photoSummary.missing;
+  const totalGalleryPhotos = Object.keys(bulkPhotoMap).length;
+  const unmappedTotalCount = photoSummary.missing.length + photoSummary.emptyCells.length;
 
   return (
     <div className="space-y-4">
-      {/* Action Bar: Download Excel Template + Upload Excel */}
+      {/* Action Bar: Download Excel Template + Upload Excel + Tambah Peserta Manual */}
       <div className="rounded-xl border border-zinc-200 bg-white p-4 dark:border-zinc-800 dark:bg-zinc-900">
         <div className="flex flex-wrap items-center justify-between gap-2">
           <div>
             <h3 className="text-xs font-semibold text-zinc-900 dark:text-zinc-100">
-              Data Massal Excel (.xlsx)
+              Data Massal Excel (.xlsx) &amp; Input Manual
             </h3>
             <p className="mt-0.5 text-[11px] text-zinc-500 dark:text-zinc-400">
-              Gunakan template otomatis atau unggah file Excel bebas dengan pemilih Sheet &amp;
-              Column Mapper.
+              Unggah file Excel dengan Column Mapper atau tambah daftar peserta secara manual.
             </p>
           </div>
           {bulkRows.length > 0 && (
             <button
               type="button"
-              onClick={clearBulkData}
+              onClick={() => {
+                clearBulkData();
+                setZipDuplicates([]);
+                setZipSkipped(null);
+              }}
               className="text-xs font-medium text-red-600 hover:underline dark:text-red-400"
             >
               Hapus Data ({bulkRows.length})
@@ -178,74 +332,213 @@ export function ExcelUploadWizard() {
           />
         </div>
 
+        {bulkRows.length === 0 && (
+          <button
+            type="button"
+            onClick={handleAddManualParticipant}
+            className="mt-2 inline-flex h-9 w-full items-center justify-center gap-1.5 rounded-lg border border-dashed border-zinc-300 bg-zinc-50 px-3 text-xs font-semibold text-zinc-700 transition-colors hover:border-indigo-400 hover:bg-indigo-50/40 hover:text-indigo-700 dark:border-zinc-700 dark:bg-zinc-950 dark:text-zinc-300 dark:hover:border-indigo-500 dark:hover:text-indigo-300"
+          >
+            <UserPlus className="h-3.5 w-3.5" />
+            <span>+ Tambah Peserta Manual (Tanpa Excel)</span>
+          </button>
+        )}
+
         {bulkRows.length > 0 && (
           <div className="mt-3 flex items-center justify-between rounded-lg border border-emerald-200 bg-emerald-50/70 px-3 py-2 text-xs text-emerald-900 dark:border-emerald-900/50 dark:bg-emerald-950/30 dark:text-emerald-200">
             <span className="flex items-center gap-2 font-medium tabular-nums">
               <CheckCircle2 className="h-4 w-4 shrink-0 text-emerald-600 dark:text-emerald-400" />
-              {bulkRows.length} peserta dimuat &amp; tersimpan otomatis di sesi browser.
+              {bulkRows.length} peserta dimuat &amp; tersimpan otomatis.
             </span>
-            {findEmptyCellIssues(template, bulkRows).length > 0 && (
+            {liveEmptyIssues.length > 0 && (
               <button
                 type="button"
-                onClick={() => {
-                  setEmptyIssues(findEmptyCellIssues(template, bulkRows));
-                  setEmptyModalOpen(true);
-                }}
+                onClick={() => setEmptyModalOpen(true)}
                 className="font-semibold text-amber-700 underline dark:text-amber-300"
               >
-                Periksa Sel Kosong
+                Periksa Sel Kosong ({liveEmptyIssues.length})
               </button>
             )}
           </div>
         )}
       </div>
 
-      {/* Bulk Photo Matcher (if template has dynamic image variables) */}
-      {hasImageVars && bulkRows.length > 0 && (
+      {/* Bulk Photo ZIP Upload & Visual Mapper (always visible in Bulk Mode if template has dynamic image vars) */}
+      {hasImageVars && (
         <div className="rounded-xl border border-zinc-200 bg-white p-4 dark:border-zinc-800 dark:bg-zinc-900">
-          <div className="flex flex-wrap items-center justify-between gap-2">
+          <div className="flex flex-wrap items-start justify-between gap-2">
             <div>
               <h3 className="text-xs font-semibold text-zinc-900 dark:text-zinc-100">
-                Pencocokan Foto Massal
+                Galeri &amp; Pencocokan Foto Massal
               </h3>
               <p className="mt-0.5 text-[11px] text-zinc-500 dark:text-zinc-400">
-                Pilih banyak file foto sekaligus; nama file dicocokkan otomatis dengan kolom Excel.
+                Unggah arsip <code className="font-mono">.zip</code> berisi seluruh foto peserta atau
+                pilih banyak file langsung. Cocok eksak (nama + ekstensi, tidak peka huruf besar/kecil).
               </p>
             </div>
+            {totalGalleryPhotos > 0 && (
+              <button
+                type="button"
+                onClick={() => {
+                  clearBulkPhotos();
+                  setZipDuplicates([]);
+                  setZipSkipped(null);
+                  toast('Seluruh foto di galeri sesi telah dibersihkan.', 'info');
+                }}
+                className="text-[11px] font-medium text-red-600 hover:underline whitespace-nowrap dark:text-red-400"
+              >
+                Hapus Semua Foto ({totalGalleryPhotos})
+              </button>
+            )}
+          </div>
+
+          {/* Upload Buttons: ZIP Primary + Multi-Upload */}
+          <div className="mt-3 grid grid-cols-1 gap-2 sm:grid-cols-2">
             <button
               type="button"
-              onClick={() => photosInputRef.current?.click()}
-              className="inline-flex h-8 items-center gap-1.5 rounded-lg border border-zinc-200 bg-zinc-50 px-3 text-xs font-semibold text-zinc-800 hover:bg-zinc-100 dark:border-zinc-700 dark:bg-zinc-800 dark:text-zinc-100"
+              disabled={Boolean(photoProgress)}
+              onClick={() => zipPhotosInputRef.current?.click()}
+              className="inline-flex h-9 items-center justify-center gap-1.5 rounded-lg border border-indigo-200 bg-indigo-50 px-3 text-xs font-semibold text-indigo-700 transition-colors hover:bg-indigo-100 disabled:opacity-50 whitespace-nowrap dark:border-indigo-900 dark:bg-indigo-950/60 dark:text-indigo-300 dark:hover:bg-indigo-950"
             >
-              <ImagePlus className="h-3.5 w-3.5" />
-              <span>Multi-Upload Foto ({Object.keys(bulkPhotoMap).length})</span>
+              <FileArchive className="h-3.5 w-3.5 shrink-0" />
+              <span>Unggah ZIP Foto (.zip)</span>
+            </button>
+            <input
+              ref={zipPhotosInputRef}
+              type="file"
+              accept=".zip,application/zip,application/x-zip-compressed"
+              onChange={handleZipPhotosPicked}
+              className="hidden"
+            />
+
+            <button
+              type="button"
+              disabled={Boolean(photoProgress)}
+              onClick={() => photosInputRef.current?.click()}
+              className="inline-flex h-9 items-center justify-center gap-1.5 rounded-lg border border-zinc-200 bg-zinc-50 px-3 text-xs font-semibold text-zinc-800 transition-colors hover:bg-zinc-100 disabled:opacity-50 whitespace-nowrap dark:border-zinc-700 dark:bg-zinc-800 dark:text-zinc-100 dark:hover:bg-zinc-700"
+            >
+              <ImagePlus className="h-3.5 w-3.5 shrink-0" />
+              <span>Multi-Upload Foto</span>
             </button>
             <input
               ref={photosInputRef}
               type="file"
               multiple
               accept="image/png,image/jpeg,image/webp"
-              onChange={(e) => {
-                if (e.target.files?.length) {
-                  addBulkPhotos(e.target.files);
-                  toast(`${e.target.files.length} foto ditambahkan ke peta pencocokan.`, 'success');
-                }
-                e.target.value = '';
-              }}
+              onChange={handleMultiPhotosPicked}
               className="hidden"
             />
           </div>
 
-          {missingPhotos.length > 0 ? (
-            <div className="mt-3 space-y-2 rounded-lg border border-amber-200 bg-amber-50/70 p-3 dark:border-amber-900/50 dark:bg-amber-950/20">
-              <div className="flex items-center gap-1.5 text-xs font-semibold text-amber-800 dark:text-amber-300">
-                <AlertTriangle className="h-4 w-4 shrink-0" />
-                <span>
-                  {missingPhotos.length} foto belum cocok (tidak memblokir ekspor)
+          {/* Extraction / Optimization Progress Bar */}
+          {photoProgress && (
+            <div className="mt-3 rounded-lg border border-indigo-200 bg-indigo-50/70 p-2.5 dark:border-indigo-900/60 dark:bg-indigo-950/30">
+              <div className="flex items-center justify-between gap-2 text-[11px] font-medium text-indigo-900 dark:text-indigo-200">
+                <span className="flex min-w-0 items-center gap-1.5">
+                  <Loader2 className="h-3.5 w-3.5 shrink-0 animate-spin" />
+                  <span className="truncate">
+                    Memproses {photoProgress.processed}/{photoProgress.total} foto... ({photoProgress.currentName})
+                  </span>
+                </span>
+                <span className="font-mono tabular-nums shrink-0">
+                  {Math.round((photoProgress.processed / Math.max(1, photoProgress.total)) * 100)}%
                 </span>
               </div>
-              <div className="max-h-40 space-y-1.5 overflow-y-auto">
-                {missingPhotos.map((mp) => (
+              <div className="mt-1.5 h-1.5 w-full overflow-hidden rounded-full bg-indigo-200/70 dark:bg-indigo-950">
+                <div
+                  className="h-full rounded-full bg-indigo-600 transition-all"
+                  style={{
+                    width: `${Math.min(
+                      100,
+                      Math.round((photoProgress.processed / Math.max(1, photoProgress.total)) * 100)
+                    )}%`,
+                  }}
+                />
+              </div>
+            </div>
+          )}
+
+          {/* Photo Mapper Button + Live Status */}
+          <div className="mt-3 flex flex-wrap items-center justify-between gap-2 rounded-lg border border-zinc-200 bg-zinc-50 px-3 py-2 text-xs dark:border-zinc-800 dark:bg-zinc-950/60">
+            <div className="space-y-0.5 tabular-nums">
+              {bulkRows.length === 0 ? (
+                <div className="text-[11px] text-zinc-600 dark:text-zinc-400">
+                  <strong>{totalGalleryPhotos}</strong> foto siap di galeri — unggah Excel atau tambah peserta manual untuk mulai mencocokkan.
+                </div>
+              ) : (
+                <>
+                  <div className="font-medium text-zinc-800 dark:text-zinc-200">
+                    Cocok: <span className="text-emerald-700 dark:text-emerald-400">{photoSummary.matched.length}/{photoSummary.totalSlots}</span> · Galeri:{' '}
+                    <span>{totalGalleryPhotos}</span> ({photoSummary.unusedPhotoKeys.length} sisa)
+                  </div>
+                  {unmappedTotalCount > 0 && (
+                    <div className="text-[11px] text-amber-700 dark:text-amber-400">
+                      {photoSummary.missing.length > 0 && `${photoSummary.missing.length} nama tidak ditemukan`}
+                      {photoSummary.missing.length > 0 && photoSummary.emptyCells.length > 0 && ' · '}
+                      {photoSummary.emptyCells.length > 0 && `${photoSummary.emptyCells.length} belum ada nama file`}
+                    </div>
+                  )}
+                </>
+              )}
+            </div>
+
+            {(totalGalleryPhotos > 0 || bulkRows.length > 0) && (
+              <button
+                type="button"
+                onClick={() => setPhotoMapperOpen(true)}
+                className="inline-flex h-8 items-center gap-1.5 rounded-lg border border-zinc-300 bg-white px-2.5 text-[11px] font-semibold text-zinc-800 transition-colors hover:border-indigo-500 hover:text-indigo-700 whitespace-nowrap dark:border-zinc-700 dark:bg-zinc-900 dark:text-zinc-200 dark:hover:border-indigo-400"
+              >
+                <SlidersHorizontal className="h-3.5 w-3.5" />
+                <span>
+                  Pemetaan Foto
+                  {unmappedTotalCount > 0 ? ` (${unmappedTotalCount})` : ''}
+                </span>
+              </button>
+            )}
+          </div>
+
+          {/* Skipped / Duplicate Quick Notice */}
+          {(zipDuplicates.length > 0 || zipSkipped) && (
+            <div className="mt-2 rounded-lg border border-amber-200 bg-amber-50/70 px-3 py-2 text-[11px] text-amber-900 dark:border-amber-900/50 dark:bg-amber-950/20 dark:text-amber-200">
+              {zipDuplicates.length > 0 && (
+                <div>
+                  <strong>{zipDuplicates.length} nama duplikat</strong> antar sub-folder di ZIP diberi awalan nama folder agar tidak tertimpa.
+                </div>
+              )}
+              {zipSkipped && zipSkipped.skippedUnsupportedCount > 0 && (
+                <div>
+                  {zipSkipped.skippedUnsupportedCount} file non-gambar dilewati
+                  {zipSkipped.heicCount > 0
+                    ? ` (${zipSkipped.heicCount} file .heic perlu dikonversi ke JPG/PNG)`
+                    : ''}
+                  .
+                </div>
+              )}
+              {zipSkipped && zipSkipped.corruptCount > 0 && (
+                <div>{zipSkipped.corruptCount} file rusak dilewati.</div>
+              )}
+            </div>
+          )}
+
+          {/* Compact Missing Photo Warning List (non-blocking) */}
+          {bulkRows.length > 0 && missingPhotos.length > 0 && (
+            <div className="mt-3 space-y-2 rounded-lg border border-amber-200 bg-amber-50/70 p-3 dark:border-amber-900/50 dark:bg-amber-950/20">
+              <div className="flex items-center justify-between gap-2">
+                <div className="flex items-center gap-1.5 text-xs font-semibold text-amber-800 dark:text-amber-300">
+                  <AlertTriangle className="h-4 w-4 shrink-0" />
+                  <span>
+                    {missingPhotos.length} foto belum cocok (tidak memblokir ekspor)
+                  </span>
+                </div>
+                <button
+                  type="button"
+                  onClick={() => setPhotoMapperOpen(true)}
+                  className="text-[11px] font-semibold text-indigo-700 underline whitespace-nowrap dark:text-indigo-300"
+                >
+                  Petakan Sekarang
+                </button>
+              </div>
+              <div className="max-h-36 space-y-1.5 overflow-y-auto">
+                {missingPhotos.slice(0, 6).map((mp) => (
                   <div
                     key={`${mp.rowId}-${mp.variableKey}`}
                     className="flex items-center justify-between gap-2 rounded-md bg-white px-2.5 py-1.5 text-xs dark:bg-zinc-900"
@@ -259,32 +552,55 @@ export function ExcelUploadWizard() {
                       </span>
                     </div>
                     <label className="cursor-pointer rounded border border-indigo-200 bg-indigo-50 px-2 py-1 text-[11px] font-semibold text-indigo-700 hover:bg-indigo-100 whitespace-nowrap dark:border-indigo-900 dark:bg-indigo-950/60 dark:text-indigo-300">
-                      Unggah Manual
+                      Unggah 1 Foto
                       <input
                         type="file"
                         accept="image/png,image/jpeg,image/webp"
-                        onChange={(e) => {
+                        onChange={async (e) => {
                           const f = e.target.files?.[0];
-                          if (f) {
-                            setManualBulkPhoto(mp.expectedFilename, f);
-                            toast(`Foto "${mp.expectedFilename}" terpasang.`, 'success');
-                          }
                           e.target.value = '';
+                          if (!f) return;
+                          try {
+                            const optimized = await optimizeParticipantPhotoBlob(f, f.name);
+                            setManualBulkPhoto(mp.expectedFilename, optimized);
+                            toast(`Foto "${mp.expectedFilename}" terpasang.`, 'success');
+                          } catch {
+                            toast('File gambar tidak valid.', 'error');
+                          }
                         }}
                         className="hidden"
                       />
                     </label>
                   </div>
                 ))}
+                {missingPhotos.length > 6 && (
+                  <button
+                    type="button"
+                    onClick={() => setPhotoMapperOpen(true)}
+                    className="w-full pt-1 text-center text-[11px] font-medium text-amber-800 hover:underline dark:text-amber-300"
+                  >
+                    Lihat semua {missingPhotos.length} foto belum cocok di Studio Pemetaan →
+                  </button>
+                )}
               </div>
             </div>
-          ) : (
+          )}
+
+          {bulkRows.length > 0 && missingPhotos.length === 0 && photoSummary.emptyCells.length === 0 && (
             <p className="mt-2.5 text-xs text-emerald-700 dark:text-emerald-400">
-              Seluruh foto peserta yang tercantum di Excel telah cocok.
+              Seluruh foto peserta telah cocok 100% dengan galeri.
             </p>
           )}
         </div>
       )}
+
+      {/* Visual Photo Mapper Modal */}
+      <PhotoMapperModal
+        open={photoMapperOpen}
+        onClose={() => setPhotoMapperOpen(false)}
+        duplicateWarnings={zipDuplicates}
+        skippedSummary={zipSkipped}
+      />
 
       {/* Wizard Modal: Sheet Picker + Header Row + Column Mapper */}
       <Modal

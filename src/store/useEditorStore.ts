@@ -10,6 +10,7 @@ import type {
 import { storageRepo } from '@/src/lib/storage';
 import { syncTemplateVariables } from '@/src/lib/variables/parser';
 import { rescaleElementsProportionally } from '@/src/lib/canvas/coordinate-math';
+import { createId } from '@/src/lib/utils/id';
 
 export type EditorTab = 'design' | 'data' | 'export';
 
@@ -43,6 +44,11 @@ interface EditorState {
   addSecondPage: () => void;
   removeSecondPage: () => void;
   updatePageBackground: (pageIndex: 0 | 1, bg: PageBackground, resizePaper?: PaperConfig) => void;
+  applyDuplexBackgrounds: (
+    page1Bg: PageBackground,
+    page2Bg: PageBackground,
+    resizePaper?: PaperConfig
+  ) => void;
 
   addElement: (el: CanvasElement) => void;
   updateElement: (id: string, updater: Partial<CanvasElement> | ((el: CanvasElement) => CanvasElement)) => void;
@@ -54,6 +60,10 @@ interface EditorState {
   nudgeSelected: (dx: number, dy: number) => void;
   reorderElement: (id: string, direction: 'up' | 'down' | 'top' | 'bottom') => void;
   alignSelected: (alignment: 'left' | 'center-h' | 'right' | 'top' | 'center-v' | 'bottom') => void;
+
+  // History (with persistence & state reconciliation)
+  undoTemplate: () => void;
+  redoTemplate: () => void;
 
   // Variable & Export settings
   updateVariable: (key: string, patch: Partial<VariableConfig>) => void;
@@ -68,11 +78,17 @@ function schedulePersist(getTemplate: () => TemplateRecord | null, setSaving: (v
   if (saveTimer) clearTimeout(saveTimer);
   setSaving(true);
   saveTimer = setTimeout(async () => {
-    const tpl = getTemplate();
-    if (tpl) {
-      await storageRepo.saveTemplate(tpl);
+    saveTimer = null;
+    try {
+      const tpl = getTemplate();
+      if (tpl) {
+        await storageRepo.saveTemplate(tpl);
+      }
+    } catch (err) {
+      console.warn('Gagal menyimpan template secara otomatis:', err);
+    } finally {
+      setSaving(false);
     }
-    setSaving(false);
   }, 350);
 }
 
@@ -107,9 +123,24 @@ export const useEditorStore = create<EditorState>()(
         designPreviewSample: false,
 
         loadTemplate: async (id: string) => {
+          // Pastikan perubahan tertunda pada template sebelumnya tersimpan dulu sebelum berpindah
+          if (saveTimer) {
+            clearTimeout(saveTimer);
+            saveTimer = null;
+            const prev = get().template;
+            if (prev && prev.id !== id) {
+              try {
+                await storageRepo.saveTemplate(prev);
+              } catch (err) {
+                console.warn('Gagal menyimpan template sebelumnya:', err);
+              }
+            }
+            set({ isSaving: false });
+          }
+
           const tpl = await storageRepo.getTemplate(id);
           if (!tpl) {
-            set({ template: null });
+            set({ template: null, isSaving: false });
             return null;
           }
           const synced: TemplateRecord = {
@@ -122,6 +153,7 @@ export const useEditorStore = create<EditorState>()(
             selectedIds: [],
             activeTab: 'design',
             richTextSheetElementId: null,
+            isSaving: false,
           });
           // Clear undo history on template switch
           useEditorStore.temporal.getState().clear();
@@ -176,7 +208,7 @@ export const useEditorStore = create<EditorState>()(
             pages: [
               ...t.pages,
               {
-                id: crypto.randomUUID(),
+                id: createId(),
                 index: 1,
                 background: { type: 'color', hex: '#FFFFFF' },
                 elements: [],
@@ -221,6 +253,45 @@ export const useEditorStore = create<EditorState>()(
               pages: nextPages.map((p) =>
                 p.index === pageIndex ? { ...p, background: bg } : p
               ),
+            };
+          });
+        },
+
+        applyDuplexBackgrounds: (page1Bg, page2Bg, resizePaper) => {
+          mutateTemplate((tpl) => {
+            let nextPaper = tpl.paper;
+            let basePages = tpl.pages;
+            if (resizePaper) {
+              const oldW = tpl.paper.logicalWidth;
+              const oldH = tpl.paper.logicalHeight;
+              nextPaper = resizePaper;
+              basePages = tpl.pages.map((p) => ({
+                ...p,
+                elements: rescaleElementsProportionally(
+                  p.elements,
+                  oldW,
+                  oldH,
+                  resizePaper.logicalWidth,
+                  resizePaper.logicalHeight
+                ),
+              }));
+            }
+
+            const page1 = { ...basePages[0], background: page1Bg };
+            const page2 =
+              basePages.length >= 2
+                ? { ...basePages[1], background: page2Bg }
+                : {
+                    id: createId(),
+                    index: 1 as const,
+                    background: page2Bg,
+                    elements: [],
+                  };
+
+            return {
+              ...tpl,
+              paper: nextPaper,
+              pages: [page1, page2],
             };
           });
         },
@@ -301,7 +372,7 @@ export const useEditorStore = create<EditorState>()(
             .filter((el) => idSet.has(el.id))
             .map((el) => ({
               ...structuredClone(el),
-              id: crypto.randomUUID(),
+              id: createId(),
               name: `${el.name} (Salinan)`,
               x: Math.min(tpl.paper.logicalWidth - 40, el.x + 24),
               y: Math.min(tpl.paper.logicalHeight - 40, el.y + 24),
@@ -334,7 +405,7 @@ export const useEditorStore = create<EditorState>()(
           if (!template || clipboard.length === 0) return;
           const pasted = clipboard.map((el) => ({
             ...structuredClone(el),
-            id: crypto.randomUUID(),
+            id: createId(),
             x: Math.min(template.paper.logicalWidth - 40, el.x + 28),
             y: Math.min(template.paper.logicalHeight - 40, el.y + 28),
             locked: false,
@@ -430,6 +501,50 @@ export const useEditorStore = create<EditorState>()(
           get().updateMultipleElements(updates);
         },
 
+        undoTemplate: () => {
+          const temporalState = useEditorStore.temporal.getState();
+          if (temporalState.pastStates.length === 0) return;
+          temporalState.undo();
+          const st = get();
+          const tpl = st.template;
+          if (!tpl) return;
+          const nextPageIdx: 0 | 1 =
+            st.activePageIndex === 1 && tpl.pages.length < 2 ? 0 : st.activePageIndex;
+          const pageElements = tpl.pages[nextPageIdx]?.elements ?? [];
+          const validIds = new Set(pageElements.map((e) => e.id));
+          set({
+            activePageIndex: nextPageIdx,
+            selectedIds: st.selectedIds.filter((id) => validIds.has(id)),
+            richTextSheetElementId:
+              st.richTextSheetElementId && validIds.has(st.richTextSheetElementId)
+                ? st.richTextSheetElementId
+                : null,
+          });
+          schedulePersist(() => get().template, (v) => set({ isSaving: v }));
+        },
+
+        redoTemplate: () => {
+          const temporalState = useEditorStore.temporal.getState();
+          if (temporalState.futureStates.length === 0) return;
+          temporalState.redo();
+          const st = get();
+          const tpl = st.template;
+          if (!tpl) return;
+          const nextPageIdx: 0 | 1 =
+            st.activePageIndex === 1 && tpl.pages.length < 2 ? 0 : st.activePageIndex;
+          const pageElements = tpl.pages[nextPageIdx]?.elements ?? [];
+          const validIds = new Set(pageElements.map((e) => e.id));
+          set({
+            activePageIndex: nextPageIdx,
+            selectedIds: st.selectedIds.filter((id) => validIds.has(id)),
+            richTextSheetElementId:
+              st.richTextSheetElementId && validIds.has(st.richTextSheetElementId)
+                ? st.richTextSheetElementId
+                : null,
+          });
+          schedulePersist(() => get().template, (v) => set({ isSaving: v }));
+        },
+
         updateVariable: (key, patch) => {
           mutateTemplate((tpl) => {
             const current = tpl.variables[key];
@@ -472,12 +587,20 @@ export const useEditorStore = create<EditorState>()(
         },
 
         persistNow: async () => {
-          if (saveTimer) clearTimeout(saveTimer);
+          if (saveTimer) {
+            clearTimeout(saveTimer);
+            saveTimer = null;
+          }
           const tpl = get().template;
           if (tpl) {
             set({ isSaving: true });
-            await storageRepo.saveTemplate(tpl);
-            set({ isSaving: false });
+            try {
+              await storageRepo.saveTemplate(tpl);
+            } catch (err) {
+              console.warn('Gagal menyimpan template:', err);
+            } finally {
+              set({ isSaving: false });
+            }
           }
         },
       };

@@ -78,7 +78,7 @@ export function syncTemplateVariables(
       next[key] = {
         key,
         displayLabel: formatDisplayLabel(meta.raw),
-        scope: meta.isImage ? 'recipient' : 'recipient',
+        scope: 'recipient',
         required: !meta.isImage,
         type: meta.isImage ? 'image' : isCounterHint ? 'counter' : isDateHint ? 'date' : 'text',
         counterConfig: isCounterHint

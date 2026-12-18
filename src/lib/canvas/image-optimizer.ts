@@ -51,15 +51,19 @@ export async function optimizeUploadedImage(
     canvas.height = targetH;
     const ctx = canvas.getContext('2d');
     if (!ctx) throw new Error('Canvas 2D tidak tersedia');
+    const preserveAlpha = file.type === 'image/png' || file.type === 'image/webp';
+    if (!preserveAlpha) {
+      ctx.fillStyle = '#FFFFFF';
+      ctx.fillRect(0, 0, targetW, targetH);
+    }
     ctx.drawImage(img, 0, 0, targetW, targetH);
 
-    const isPng = file.type === 'image/png';
-    const mimeType = isPng ? 'image/png' : 'image/jpeg';
+    const mimeType = preserveAlpha ? 'image/png' : 'image/jpeg';
     const blob = await new Promise<Blob>((resolve, reject) => {
       canvas.toBlob(
         (b) => (b ? resolve(b) : reject(new Error('Gagal mengompres gambar'))),
         mimeType,
-        isPng ? undefined : 0.92
+        preserveAlpha ? undefined : 0.92
       );
     });
 
@@ -88,36 +92,40 @@ export async function inspectUploadedPdf(file: File): Promise<PdfInspectionResul
   const buffer = await file.arrayBuffer();
   const rawData = new Uint8Array(buffer);
   const loadingTask = pdfjsLib.getDocument({ data: rawData.slice() });
-  const pdf = await loadingTask.promise;
 
-  const pageCount = Math.min(pdf.numPages, 12);
-  const pages: PdfInspectionResult['pages'] = [];
+  try {
+    const pdf = await loadingTask.promise;
+    const pageCount = Math.min(pdf.numPages, 12);
+    const pages: PdfInspectionResult['pages'] = [];
 
-  for (let i = 1; i <= pageCount; i++) {
-    const page = await pdf.getPage(i);
-    const vp1 = page.getViewport({ scale: 1 });
-    const widthMm = Number(pdfPointsToMm(vp1.width).toFixed(1));
-    const heightMm = Number(pdfPointsToMm(vp1.height).toFixed(1));
+    for (let i = 1; i <= pageCount; i++) {
+      const page = await pdf.getPage(i);
+      const vp1 = page.getViewport({ scale: 1 });
+      const widthMm = Number(pdfPointsToMm(vp1.width).toFixed(1));
+      const heightMm = Number(pdfPointsToMm(vp1.height).toFixed(1));
 
-    const previewScale = Math.min(1, 360 / Math.max(vp1.width, vp1.height));
-    const previewVp = page.getViewport({ scale: previewScale });
-    const canvas = document.createElement('canvas');
-    canvas.width = Math.round(previewVp.width);
-    canvas.height = Math.round(previewVp.height);
-    const ctx = canvas.getContext('2d');
-    if (ctx) {
-      await page.render({ canvasContext: ctx, viewport: previewVp, canvas }).promise;
+      const previewScale = Math.min(1, 360 / Math.max(vp1.width, vp1.height));
+      const previewVp = page.getViewport({ scale: previewScale });
+      const canvas = document.createElement('canvas');
+      canvas.width = Math.round(previewVp.width);
+      canvas.height = Math.round(previewVp.height);
+      const ctx = canvas.getContext('2d');
+      if (ctx) {
+        await page.render({ canvasContext: ctx, viewport: previewVp, canvas }).promise;
+      }
+
+      pages.push({
+        pageNumber: i,
+        widthMm,
+        heightMm,
+        previewDataUrl: canvas.toDataURL('image/jpeg', 0.8),
+      });
     }
 
-    pages.push({
-      pageNumber: i,
-      widthMm,
-      heightMm,
-      previewDataUrl: canvas.toDataURL('image/jpeg', 0.8),
-    });
+    return { numPages: pdf.numPages, pages, rawData };
+  } finally {
+    await loadingTask.destroy();
   }
-
-  return { numPages: pdf.numPages, pages, rawData };
 }
 
 /**
@@ -129,38 +137,42 @@ export async function rasterizePdfPage(
   maxLongEdge = MAX_IMAGE_LONG_EDGE
 ): Promise<OptimizedImageResult & { widthMm: number; heightMm: number }> {
   const loadingTask = pdfjsLib.getDocument({ data: rawData.slice() });
-  const pdf = await loadingTask.promise;
-  const page = await pdf.getPage(pageNumber);
-  const vp1 = page.getViewport({ scale: 1 });
+  try {
+    const pdf = await loadingTask.promise;
+    const page = await pdf.getPage(pageNumber);
+    const vp1 = page.getViewport({ scale: 1 });
 
-  const widthMm = Number(pdfPointsToMm(vp1.width).toFixed(1));
-  const heightMm = Number(pdfPointsToMm(vp1.height).toFixed(1));
+    const widthMm = Number(pdfPointsToMm(vp1.width).toFixed(1));
+    const heightMm = Number(pdfPointsToMm(vp1.height).toFixed(1));
 
-  // Target ~300 DPI (300 / 72 = 4.1667), capped at maxLongEdge
-  const desiredScale = Math.min(300 / 72, maxLongEdge / Math.max(vp1.width, vp1.height));
-  const vp = page.getViewport({ scale: desiredScale });
+    // Target ~300 DPI (300 / 72 = 4.1667), capped at maxLongEdge
+    const desiredScale = Math.min(300 / 72, maxLongEdge / Math.max(vp1.width, vp1.height));
+    const vp = page.getViewport({ scale: desiredScale });
 
-  const canvas = document.createElement('canvas');
-  canvas.width = Math.round(vp.width);
-  canvas.height = Math.round(vp.height);
-  const ctx = canvas.getContext('2d');
-  if (!ctx) throw new Error('Canvas 2D tidak tersedia');
+    const canvas = document.createElement('canvas');
+    canvas.width = Math.round(vp.width);
+    canvas.height = Math.round(vp.height);
+    const ctx = canvas.getContext('2d');
+    if (!ctx) throw new Error('Canvas 2D tidak tersedia');
 
-  await page.render({ canvasContext: ctx, viewport: vp, canvas }).promise;
+    await page.render({ canvasContext: ctx, viewport: vp, canvas }).promise;
 
-  const blob = await new Promise<Blob>((resolve, reject) => {
-    canvas.toBlob(
-      (b) => (b ? resolve(b) : reject(new Error('Gagal rasterisasi halaman PDF'))),
-      'image/png'
-    );
-  });
+    const blob = await new Promise<Blob>((resolve, reject) => {
+      canvas.toBlob(
+        (b) => (b ? resolve(b) : reject(new Error('Gagal rasterisasi halaman PDF'))),
+        'image/png'
+      );
+    });
 
-  return {
-    blob,
-    width: canvas.width,
-    height: canvas.height,
-    mimeType: 'image/png',
-    widthMm,
-    heightMm,
-  };
+    return {
+      blob,
+      width: canvas.width,
+      height: canvas.height,
+      mimeType: 'image/png',
+      widthMm,
+      heightMm,
+    };
+  } finally {
+    await loadingTask.destroy();
+  }
 }

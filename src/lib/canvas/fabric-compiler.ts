@@ -45,7 +45,7 @@ export function buildFabricTextElement(
 ): Textbox {
   const interpolatedRuns = el.runs.map((run) => ({
     ...run,
-    text: interpolateString(run.text, ctx.values, ctx.preservePlaceholders),
+    text: interpolateString(run.text, ctx.values, ctx.preservePlaceholders).replace(/\r\n?/g, '\n'),
   }));
 
   const fullText = interpolatedRuns.map((r) => r.text).join('') || ' ';
@@ -292,8 +292,7 @@ export async function buildFabricImageElement(
       }
     }
 
-    const croppedImg = await loadHtmlImage(off.toDataURL('image/png'));
-    return new FabricImage(croppedImg, {
+    return new FabricImage(off, {
       left: el.x,
       top: el.y,
       originX: 'left',
@@ -320,26 +319,38 @@ export async function buildFabricQrElement(
     'https://certicraft.id';
 
   const qrSize = Math.max(256, Math.round(Math.max(el.width, el.height) * 3));
-  const dataUrl = await QRCode.toDataURL(content, {
-    width: qrSize,
-    margin: 1,
-    color: {
-      dark: el.fgColor || '#0F172A',
-      light: el.bgColor === 'transparent' ? '#00000000' : el.bgColor || '#FFFFFF',
-    },
-  });
+  const darkColor = /^#[0-9a-fA-F]{3,8}$/.test(el.fgColor || '') ? el.fgColor : '#0F172A';
+  const lightColor =
+    el.bgColor === 'transparent'
+      ? '#00000000'
+      : /^#[0-9a-fA-F]{3,8}$/.test(el.bgColor || '')
+      ? el.bgColor
+      : '#FFFFFF';
 
-  const htmlImg = await loadHtmlImage(dataUrl);
-  return new FabricImage(htmlImg, {
-    left: el.x,
-    top: el.y,
-    originX: 'left',
-    originY: 'top',
-    scaleX: el.width / htmlImg.naturalWidth,
-    scaleY: el.height / htmlImg.naturalHeight,
-    angle: el.rotation || 0,
-    opacity: el.opacity ?? 1,
-  });
+  try {
+    const dataUrl = await QRCode.toDataURL(content, {
+      width: qrSize,
+      margin: 1,
+      color: {
+        dark: darkColor,
+        light: lightColor,
+      },
+    });
+
+    const htmlImg = await loadHtmlImage(dataUrl);
+    return new FabricImage(htmlImg, {
+      left: el.x,
+      top: el.y,
+      originX: 'left',
+      originY: 'top',
+      scaleX: el.width / htmlImg.naturalWidth,
+      scaleY: el.height / htmlImg.naturalHeight,
+      angle: el.rotation || 0,
+      opacity: el.opacity ?? 1,
+    });
+  } catch {
+    return null;
+  }
 }
 
 /**
@@ -435,9 +446,20 @@ export function buildFabricTableElement(
           tb = makeCellTb(fontSize);
         }
 
-        // Vertically center text inside cell
-        const vOffset = Math.max(0, (innerH - (tb.height ?? innerH)) / 2);
+        // Vertically center text inside cell, and clip if height exceeds cell box
+        const tbHeight = tb.height ?? innerH;
+        const vOffset = Math.max(0, (innerH - tbHeight) / 2);
         tb.set({ top: curY + padY + vOffset });
+        if (tbHeight > innerH + 1) {
+          tb.clipPath = new Rect({
+            originX: 'center',
+            originY: 'center',
+            left: 0,
+            top: -tbHeight / 2 + innerH / 2,
+            width: innerW + 2,
+            height: innerH + 1,
+          });
+        }
         objects.push(tb);
       }
 

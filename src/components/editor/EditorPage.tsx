@@ -37,12 +37,14 @@ export function EditorPage({ templateId, onBackDashboard }: EditorPageProps) {
     });
     return () => {
       active = false;
+      void useEditorStore.getState().persistNow();
+      void useSessionStore.getState().flushSessionSave();
     };
   }, [templateId, loadTemplate, loadSession, toast]);
 
   if (status === 'loading') {
     return (
-      <div className="flex h-screen flex-col items-center justify-center gap-3 bg-[#F6F6F4] text-zinc-600 dark:bg-[#0D1015] dark:text-zinc-400">
+      <div className="flex h-dvh flex-col items-center justify-center gap-3 bg-[#F6F6F4] text-zinc-600 dark:bg-[#0D1015] dark:text-zinc-400">
         <Loader2 className="h-6 w-6 animate-spin text-indigo-600" />
         <span className="text-sm font-medium">Memuat studio template...</span>
       </div>
@@ -51,7 +53,7 @@ export function EditorPage({ templateId, onBackDashboard }: EditorPageProps) {
 
   if (status === 'not-found' || !template) {
     return (
-      <div className="flex h-screen flex-col items-center justify-center gap-4 bg-[#F6F6F4] p-6 text-center dark:bg-[#0D1015]">
+      <div className="flex h-dvh flex-col items-center justify-center gap-4 bg-[#F6F6F4] p-6 text-center dark:bg-[#0D1015]">
         <h1 className="text-lg font-bold text-zinc-900 dark:text-zinc-100">
           Template Tidak Ditemukan
         </h1>
@@ -71,9 +73,9 @@ export function EditorPage({ templateId, onBackDashboard }: EditorPageProps) {
   }
 
   return (
-    <div className="flex h-screen flex-col overflow-hidden bg-[#F6F6F4] text-zinc-900 dark:bg-[#0D1015] dark:text-zinc-100">
+    <div className="flex h-dvh flex-col overflow-hidden bg-[#F6F6F4] text-zinc-900 dark:bg-[#0D1015] dark:text-zinc-100">
       <TopBar onBackDashboard={onBackDashboard} />
-      <main className="flex flex-1 overflow-hidden">
+      <main className="flex min-h-0 flex-1 overflow-hidden">
         {activeTab === 'design' && <DesignTab />}
         {activeTab === 'data' && <DataTab />}
         {activeTab === 'export' && <ExportTab />}

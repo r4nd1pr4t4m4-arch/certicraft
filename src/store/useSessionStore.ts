@@ -1,6 +1,7 @@
 import { create } from 'zustand';
 import type { BulkRow, SessionRecord } from '@/src/types/session';
 import { storageRepo } from '@/src/lib/storage';
+import { createId } from '@/src/lib/utils/id';
 
 interface SessionState {
   templateId: string | null;
@@ -9,6 +10,7 @@ interface SessionState {
   singlePhotoAssets: Record<string, Blob>;
   bulkRows: BulkRow[];
   bulkPhotoMap: Record<string, Blob>;
+  bulkPhotoNames: Record<string, string>;
   columnMapping: Record<string, string>;
   previewIndex: number;
   isLoaded: boolean;
@@ -18,32 +20,44 @@ interface SessionState {
   setSingleValue: (key: string, value: string) => void;
   setSinglePhoto: (key: string, blob: Blob | null) => void;
   setBulkData: (rows: BulkRow[], columnMapping: Record<string, string>) => void;
+  addBulkRow: (initialValues?: Record<string, string>) => string;
   updateBulkCell: (rowId: string, variableKey: string, value: string) => void;
   deleteBulkRow: (rowId: string) => void;
-  addBulkPhotos: (files: FileList | File[]) => void;
-  setManualBulkPhoto: (expectedFilename: string, file: File) => void;
+  addBulkPhotoEntries: (entries: Array<{ filename: string; blob: Blob }>) => void;
+  setManualBulkPhoto: (expectedFilename: string, blob: Blob) => void;
+  clearBulkPhotos: () => void;
   clearBulkData: () => void;
   setPreviewIndex: (idx: number) => void;
+  flushSessionSave: () => Promise<void>;
 }
 
 let sessionSaveTimer: ReturnType<typeof setTimeout> | null = null;
 
+async function persistSessionSnapshot(s: SessionState): Promise<void> {
+  if (!s.templateId) return;
+  const record: SessionRecord = {
+    templateId: s.templateId,
+    mode: s.mode,
+    singleValues: s.singleValues,
+    singlePhotoAssets: s.singlePhotoAssets,
+    bulkRows: s.bulkRows,
+    bulkPhotoMap: s.bulkPhotoMap,
+    bulkPhotoNames: s.bulkPhotoNames,
+    columnMapping: s.columnMapping,
+    updatedAt: new Date().toISOString(),
+  };
+  try {
+    await storageRepo.saveSession(record);
+  } catch (err) {
+    console.warn('Gagal menyimpan sesi data peserta:', err);
+  }
+}
+
 function scheduleSessionSave(get: () => SessionState) {
   if (sessionSaveTimer) clearTimeout(sessionSaveTimer);
   sessionSaveTimer = setTimeout(async () => {
-    const s = get();
-    if (!s.templateId) return;
-    const record: SessionRecord = {
-      templateId: s.templateId,
-      mode: s.mode,
-      singleValues: s.singleValues,
-      singlePhotoAssets: s.singlePhotoAssets,
-      bulkRows: s.bulkRows,
-      bulkPhotoMap: s.bulkPhotoMap,
-      columnMapping: s.columnMapping,
-      updatedAt: new Date().toISOString(),
-    };
-    await storageRepo.saveSession(record);
+    sessionSaveTimer = null;
+    await persistSessionSnapshot(get());
   }, 400);
 }
 
@@ -54,20 +68,36 @@ export const useSessionStore = create<SessionState>((set, get) => ({
   singlePhotoAssets: {},
   bulkRows: [],
   bulkPhotoMap: {},
+  bulkPhotoNames: {},
   columnMapping: {},
   previewIndex: 0,
   isLoaded: false,
 
   loadSession: async (templateId: string) => {
+    if (sessionSaveTimer) {
+      clearTimeout(sessionSaveTimer);
+      sessionSaveTimer = null;
+      const prev = get();
+      if (prev.templateId && prev.templateId !== templateId) {
+        await persistSessionSnapshot(prev);
+      }
+    }
     const existing = await storageRepo.getSession(templateId);
     if (existing) {
+      const photoMap = existing.bulkPhotoMap || {};
+      const storedNames = existing.bulkPhotoNames || {};
+      const hydratedNames: Record<string, string> = {};
+      for (const k of Object.keys(photoMap)) {
+        hydratedNames[k] = storedNames[k] || k;
+      }
       set({
         templateId,
         mode: existing.mode,
         singleValues: existing.singleValues || {},
         singlePhotoAssets: existing.singlePhotoAssets || {},
         bulkRows: existing.bulkRows || [],
-        bulkPhotoMap: existing.bulkPhotoMap || {},
+        bulkPhotoMap: photoMap,
+        bulkPhotoNames: hydratedNames,
         columnMapping: existing.columnMapping || {},
         previewIndex: 0,
         isLoaded: true,
@@ -80,6 +110,7 @@ export const useSessionStore = create<SessionState>((set, get) => ({
         singlePhotoAssets: {},
         bulkRows: [],
         bulkPhotoMap: {},
+        bulkPhotoNames: {},
         columnMapping: {},
         previewIndex: 0,
         isLoaded: true,
@@ -112,6 +143,19 @@ export const useSessionStore = create<SessionState>((set, get) => ({
     scheduleSessionSave(get);
   },
 
+  addBulkRow: (initialValues = {}) => {
+    const rowId = createId();
+    set((s) => {
+      const nextRows: BulkRow[] = [...s.bulkRows, { rowId, values: { ...initialValues } }];
+      return {
+        bulkRows: nextRows,
+        previewIndex: nextRows.length - 1,
+      };
+    });
+    scheduleSessionSave(get);
+    return rowId;
+  },
+
   updateBulkCell: (rowId, variableKey, value) => {
     set((s) => ({
       bulkRows: s.bulkRows.map((r) =>
@@ -130,30 +174,52 @@ export const useSessionStore = create<SessionState>((set, get) => ({
     scheduleSessionSave(get);
   },
 
-  addBulkPhotos: (files) => {
-    const arr = Array.from(files);
+  addBulkPhotoEntries: (entries) => {
     set((s) => {
-      const next = { ...s.bulkPhotoMap };
-      for (const f of arr) {
-        next[f.name.toLowerCase()] = f;
+      const nextMap = { ...s.bulkPhotoMap };
+      const nextNames = { ...s.bulkPhotoNames };
+      for (const entry of entries) {
+        const cleanName = entry.filename.trim();
+        const key = cleanName.toLowerCase();
+        if (!key) continue;
+        nextMap[key] = entry.blob;
+        nextNames[key] = cleanName;
       }
-      return { bulkPhotoMap: next };
+      return { bulkPhotoMap: nextMap, bulkPhotoNames: nextNames };
     });
     scheduleSessionSave(get);
   },
 
-  setManualBulkPhoto: (expectedFilename, file) => {
+  setManualBulkPhoto: (expectedFilename, blob) => {
+    const cleanName = expectedFilename.trim();
+    const key = cleanName.toLowerCase();
+    if (!key) return;
     set((s) => ({
       bulkPhotoMap: {
         ...s.bulkPhotoMap,
-        [expectedFilename.trim().toLowerCase()]: file,
+        [key]: blob,
+      },
+      bulkPhotoNames: {
+        ...s.bulkPhotoNames,
+        [key]: cleanName,
       },
     }));
     scheduleSessionSave(get);
   },
 
+  clearBulkPhotos: () => {
+    set({ bulkPhotoMap: {}, bulkPhotoNames: {} });
+    scheduleSessionSave(get);
+  },
+
   clearBulkData: () => {
-    set({ bulkRows: [], bulkPhotoMap: {}, columnMapping: {}, previewIndex: 0 });
+    set({
+      bulkRows: [],
+      bulkPhotoMap: {},
+      bulkPhotoNames: {},
+      columnMapping: {},
+      previewIndex: 0,
+    });
     scheduleSessionSave(get);
   },
 
@@ -164,5 +230,13 @@ export const useSessionStore = create<SessionState>((set, get) => ({
       return;
     }
     set({ previewIndex: Math.max(0, Math.min(total - 1, idx)) });
+  },
+
+  flushSessionSave: async () => {
+    if (sessionSaveTimer) {
+      clearTimeout(sessionSaveTimer);
+      sessionSaveTimer = null;
+      await persistSessionSnapshot(get());
+    }
   },
 }));

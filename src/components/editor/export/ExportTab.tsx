@@ -1,4 +1,4 @@
-import { useMemo, useState } from 'react';
+import { useEffect, useMemo, useState } from 'react';
 import {
   FileDown,
   FileArchive,
@@ -61,6 +61,12 @@ export function ExportTab() {
   const [selectiveQuery, setSelectiveQuery] = useState('');
   const [selectedRowIds, setSelectedRowIds] = useState<Record<string, boolean>>({});
 
+  const dpi = template?.exportSettings.defaultDpi || 300;
+
+  useEffect(() => {
+    setDoneKeys({});
+  }, [template?.id, dpi, bulkRows.length]);
+
   const preflight = useMemo(() => {
     if (!template) return null;
     return runExportPreflight(template, mode, singleValues, bulkRows, bulkPhotoMap);
@@ -68,7 +74,6 @@ export function ExportTab() {
 
   if (!template) return null;
 
-  const dpi = template.exportSettings.defaultDpi || 300;
   const pattern = template.exportSettings.filenamePattern || 'Sertifikat_{{nama_peserta}}';
   const pxW = Math.round((template.paper.widthMm / 25.4) * dpi);
   const pxH = Math.round((template.paper.heightMm / 25.4) * dpi);
@@ -79,7 +84,7 @@ export function ExportTab() {
   );
 
   const nameVarKey =
-    Object.keys(template.variables).find((k) => k.includes('nama')) ?? activeVarKeys[0];
+    activeVarKeys.find((k) => k.includes('nama')) ?? activeVarKeys[0];
 
   // Sample resolved filename
   const sampleRawValues = mode === 'bulk' ? bulkRows[0]?.values ?? {} : singleValues;
@@ -118,6 +123,9 @@ export function ExportTab() {
       const rendered = await renderRecipientsBatch(template, recipients, dpi, (ev) =>
         setProgress(ev)
       );
+      if (rendered.length === 0) {
+        throw new Error('Tidak ada halaman yang dapat dirender untuk diekspor.');
+      }
 
       if (format === 'pdf') {
         const blob = await buildDuplexPdfBlob(template.paper, rendered);
@@ -188,6 +196,8 @@ export function ExportTab() {
           })
         );
 
+        if (rendered.length === 0) continue;
+
         if (format === 'pdf') {
           const blob = await buildDuplexPdfBlob(template.paper, rendered);
           triggerBlobDownload(blob, `${sanitizeFilename(template.name)}_${batchRangeLabel}.pdf`);
@@ -200,6 +210,9 @@ export function ExportTab() {
           );
           setDoneKeys((d) => ({ ...d, [`batch-${b.batchNumber}-zip`]: true }));
         }
+
+        // Jeda singkat antar-unduhan agar browser tidak memblokir unduhan beruntun
+        await new Promise((resolve) => setTimeout(resolve, 300));
       }
       toast(`Seluruh ${batches.length} batch (${format.toUpperCase()}) selesai diunduh.`, 'success');
     } catch (err) {
@@ -240,15 +253,15 @@ export function ExportTab() {
     }
   };
 
-  const selectedCount = Object.values(selectedRowIds).filter(Boolean).length;
+  const selectedCount = bulkRows.filter((r) => selectedRowIds[r.rowId]).length;
   const totalPreflightWarnings =
     (preflight?.emptyCells.length ?? 0) +
     (preflight?.missingPhotos.length ?? 0) +
     (preflight?.minFontWarnings.length ?? 0);
 
   return (
-    <div className="flex-1 overflow-y-auto bg-[#F6F6F4] p-4 sm:p-6 lg:p-8 dark:bg-[#0D1015]">
-      <div className="mx-auto max-w-5xl space-y-6">
+    <div className="pb-safe min-h-0 flex-1 overflow-y-auto bg-[#F6F6F4] p-3.5 pb-10 sm:p-6 lg:p-8 dark:bg-[#0D1015]">
+      <div className="mx-auto max-w-5xl space-y-5 sm:space-y-6">
         {/* Header Summary */}
         <div className="flex flex-col gap-2 border-b border-zinc-200 pb-5 sm:flex-row sm:items-end sm:justify-between dark:border-zinc-800">
           <div>
@@ -334,12 +347,12 @@ export function ExportTab() {
         {/* Progress Bar when Rendering */}
         {progress && (
           <div className="rounded-xl border border-indigo-200 bg-white p-4 shadow-sm dark:border-indigo-900/60 dark:bg-zinc-900">
-            <div className="flex items-center justify-between text-xs font-semibold text-zinc-900 dark:text-zinc-100">
-              <span className="flex items-center gap-2">
-                <Loader2 className="h-4 w-4 animate-spin text-indigo-600 dark:text-indigo-400" />
-                {progress.label}
+            <div className="flex flex-wrap items-center justify-between gap-2 text-xs font-semibold text-zinc-900 dark:text-zinc-100">
+              <span className="flex min-w-0 items-center gap-2">
+                <Loader2 className="h-4 w-4 shrink-0 animate-spin text-indigo-600 dark:text-indigo-400" />
+                <span className="truncate">{progress.label}</span>
               </span>
-              <span className="font-mono tabular-nums">
+              <span className="shrink-0 font-mono tabular-nums">
                 {progress.current} / {progress.total} halaman
               </span>
             </div>
@@ -424,13 +437,13 @@ export function ExportTab() {
                 </div>
               )}
               <div className="mt-3 rounded-lg bg-zinc-50 p-2.5 text-[11px] text-zinc-600 dark:bg-zinc-950 dark:text-zinc-400">
-                <div>
+                <div className="break-all">
                   Contoh PDF:{' '}
                   <span className="font-mono font-medium text-zinc-900 dark:text-zinc-200">
                     {sampleBase}.pdf
                   </span>
                 </div>
-                <div className="mt-0.5">
+                <div className="mt-0.5 break-all">
                   Contoh PNG:{' '}
                   <span className="font-mono font-medium text-zinc-900 dark:text-zinc-200">
                     {isTwoPage ? `${sampleBase}_Halaman1.png` : `${sampleBase}.png`}
@@ -547,7 +560,7 @@ export function ExportTab() {
                     type="button"
                     disabled={Boolean(busyKey)}
                     onClick={() => setSelectiveOpen(true)}
-                    className="inline-flex h-9 shrink-0 items-center gap-1.5 rounded-lg border border-zinc-200 bg-zinc-50 px-3 text-xs font-semibold text-zinc-800 hover:bg-zinc-100 disabled:opacity-45 whitespace-nowrap dark:border-zinc-700 dark:bg-zinc-800 dark:text-zinc-100"
+                    className="inline-flex h-9 w-full shrink-0 items-center justify-center gap-1.5 rounded-lg border border-zinc-200 bg-zinc-50 px-3 text-xs font-semibold text-zinc-800 hover:bg-zinc-100 disabled:opacity-45 whitespace-nowrap sm:w-auto dark:border-zinc-700 dark:bg-zinc-800 dark:text-zinc-100"
                   >
                     <ListChecks className="h-3.5 w-3.5 text-indigo-600 dark:text-indigo-400" />
                     <span>Pilih Peserta Tertentu</span>
@@ -556,17 +569,17 @@ export function ExportTab() {
 
                 {/* Sequential Run All Batches */}
                 {batches.length > 1 && (
-                  <div className="mt-4 flex flex-wrap items-center justify-between gap-2 rounded-lg border border-zinc-200 bg-zinc-50 p-3 dark:border-zinc-800 dark:bg-zinc-950/60">
+                  <div className="mt-4 flex flex-col gap-2.5 rounded-lg border border-zinc-200 bg-zinc-50 p-3 sm:flex-row sm:flex-wrap sm:items-center sm:justify-between dark:border-zinc-800 dark:bg-zinc-950/60">
                     <div className="flex items-center gap-2 text-xs text-zinc-700 dark:text-zinc-300">
-                      <Layers className="h-4 w-4 text-indigo-600 dark:text-indigo-400" />
+                      <Layers className="h-4 w-4 shrink-0 text-indigo-600 dark:text-indigo-400" />
                       <span>Unduh seluruh {batches.length} batch secara berurutan:</span>
                     </div>
-                    <div className="flex items-center gap-2">
+                    <div className="grid w-full grid-cols-2 gap-2 sm:flex sm:w-auto sm:items-center">
                       <button
                         type="button"
                         disabled={Boolean(busyKey)}
                         onClick={() => runAllBatchesSequentially('pdf')}
-                        className="h-8 rounded-md bg-zinc-900 px-3 text-xs font-semibold text-white hover:bg-zinc-800 disabled:opacity-45 whitespace-nowrap dark:bg-zinc-100 dark:text-zinc-900"
+                        className="h-9 rounded-md bg-zinc-900 px-3 text-xs font-semibold text-white hover:bg-zinc-800 disabled:opacity-45 whitespace-nowrap sm:h-8 dark:bg-zinc-100 dark:text-zinc-900"
                       >
                         Semua Batch PDF
                       </button>
@@ -574,7 +587,7 @@ export function ExportTab() {
                         type="button"
                         disabled={Boolean(busyKey)}
                         onClick={() => runAllBatchesSequentially('png')}
-                        className="h-8 rounded-md border border-zinc-300 bg-white px-3 text-xs font-semibold text-zinc-800 hover:bg-zinc-100 disabled:opacity-45 whitespace-nowrap dark:border-zinc-700 dark:bg-zinc-900 dark:text-zinc-200"
+                        className="h-9 rounded-md border border-zinc-300 bg-white px-3 text-xs font-semibold text-zinc-800 hover:bg-zinc-100 disabled:opacity-45 whitespace-nowrap sm:h-8 dark:border-zinc-700 dark:bg-zinc-900 dark:text-zinc-200"
                       >
                         Semua Batch PNG
                       </button>
@@ -618,14 +631,14 @@ export function ExportTab() {
                           </div>
                         </div>
 
-                        <div className="flex items-center gap-2 shrink-0">
+                        <div className="grid w-full grid-cols-2 gap-2 sm:flex sm:w-auto sm:shrink-0 sm:items-center">
                           <button
                             type="button"
                             disabled={Boolean(busyKey)}
                             onClick={() =>
                               runExport(pdfKey, 'pdf', batchRecipients, batchRangeLabel)
                             }
-                            className="inline-flex h-9 items-center gap-1.5 rounded-lg bg-indigo-600 px-3 text-xs font-semibold text-white transition-colors hover:bg-indigo-700 disabled:opacity-45 whitespace-nowrap"
+                            className="inline-flex h-9 items-center justify-center gap-1.5 rounded-lg bg-indigo-600 px-3 text-xs font-semibold text-white transition-colors hover:bg-indigo-700 disabled:opacity-45 whitespace-nowrap"
                           >
                             <FileDown className="h-3.5 w-3.5" />
                             <span>PDF Duplex</span>
@@ -636,7 +649,7 @@ export function ExportTab() {
                             onClick={() =>
                               runExport(zipKey, 'png', batchRecipients, batchRangeLabel)
                             }
-                            className="inline-flex h-9 items-center gap-1.5 rounded-lg border border-zinc-200 bg-white px-3 text-xs font-semibold text-zinc-800 transition-colors hover:bg-zinc-50 disabled:opacity-45 whitespace-nowrap dark:border-zinc-700 dark:bg-zinc-950 dark:text-zinc-200 dark:hover:bg-zinc-800"
+                            className="inline-flex h-9 items-center justify-center gap-1.5 rounded-lg border border-zinc-200 bg-white px-3 text-xs font-semibold text-zinc-800 transition-colors hover:bg-zinc-50 disabled:opacity-45 whitespace-nowrap dark:border-zinc-700 dark:bg-zinc-950 dark:text-zinc-200 dark:hover:bg-zinc-800"
                           >
                             <FileArchive className="h-3.5 w-3.5" />
                             <span>PNG .zip</span>

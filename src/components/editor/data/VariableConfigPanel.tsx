@@ -3,7 +3,7 @@ import type { DateConfig, VariableConfig } from '@/src/types/template';
 import { useEditorStore } from '@/src/store/useEditorStore';
 import { getActiveVariableKeys } from '@/src/lib/variables/parser';
 import { formatCounter } from '@/src/lib/variables/counter';
-import { formatIndonesianDate } from '@/src/lib/variables/date-id';
+import { formatIndonesianDate, toIsoDateInputValue } from '@/src/lib/variables/date-id';
 
 export function VariableConfigPanel() {
   const { template, updateVariable } = useEditorStore();
@@ -126,10 +126,10 @@ export function VariableConfigPanel() {
               </div>
             )}
 
-            {/* Counter Config (3 columns: Prefix + Angka Awal & Digit + Suffix) */}
+            {/* Counter Config (Prefix + Awal + Digit + Suffix — mobile-safe 2x2 grid) */}
             {v.type === 'counter' && v.counterConfig && (
               <div className="space-y-2 rounded-lg border border-zinc-200 bg-zinc-50 p-2.5 dark:border-zinc-800 dark:bg-zinc-950/50">
-                <div className="grid grid-cols-3 gap-2 text-[11px]">
+                <div className="grid grid-cols-2 gap-2 text-[11px] sm:grid-cols-4">
                   <label className="flex flex-col gap-1 text-zinc-500">
                     <span>Prefix</span>
                     <input
@@ -140,46 +140,46 @@ export function VariableConfigPanel() {
                           counterConfig: { ...v.counterConfig!, prefix: e.target.value },
                         })
                       }
-                      className="h-8 rounded border border-zinc-200 bg-white px-2 font-mono text-xs text-zinc-900 dark:border-zinc-700 dark:bg-zinc-900 dark:text-zinc-100"
+                      className="h-8 w-full min-w-0 rounded border border-zinc-200 bg-white px-2 font-mono text-xs text-zinc-900 dark:border-zinc-700 dark:bg-zinc-900 dark:text-zinc-100"
                     />
                   </label>
-                  <div className="grid grid-cols-2 gap-1">
-                    <label className="flex flex-col gap-1 text-zinc-500">
-                      <span>Awal</span>
-                      <input
-                        type="number"
-                        min={0}
-                        value={v.counterConfig.currentNumber}
-                        onChange={(e) =>
-                          updateVariable(v.key, {
-                            counterConfig: {
-                              ...v.counterConfig!,
-                              currentNumber: Math.max(0, Number(e.target.value)),
-                            },
-                          })
-                        }
-                        className="h-8 rounded border border-zinc-200 bg-white px-1.5 font-mono text-xs tabular-nums text-zinc-900 dark:border-zinc-700 dark:bg-zinc-900 dark:text-zinc-100"
-                      />
-                    </label>
-                    <label className="flex flex-col gap-1 text-zinc-500">
-                      <span>Digit</span>
-                      <input
-                        type="number"
-                        min={1}
-                        max={8}
-                        value={v.counterConfig.digits}
-                        onChange={(e) =>
-                          updateVariable(v.key, {
-                            counterConfig: {
-                              ...v.counterConfig!,
-                              digits: Math.max(1, Math.min(8, Number(e.target.value))),
-                            },
-                          })
-                        }
-                        className="h-8 rounded border border-zinc-200 bg-white px-1.5 font-mono text-xs tabular-nums text-zinc-900 dark:border-zinc-700 dark:bg-zinc-900 dark:text-zinc-100"
-                      />
-                    </label>
-                  </div>
+                  <label className="flex flex-col gap-1 text-zinc-500">
+                    <span>Awal</span>
+                    <input
+                      type="number"
+                      min={0}
+                      value={v.counterConfig.currentNumber}
+                      onChange={(e) => {
+                        const raw = Number(e.target.value);
+                        updateVariable(v.key, {
+                          counterConfig: {
+                            ...v.counterConfig!,
+                            currentNumber: Number.isFinite(raw) ? Math.max(0, Math.floor(raw)) : 0,
+                          },
+                        });
+                      }}
+                      className="h-8 w-full min-w-0 rounded border border-zinc-200 bg-white px-2 font-mono text-xs tabular-nums text-zinc-900 dark:border-zinc-700 dark:bg-zinc-900 dark:text-zinc-100"
+                    />
+                  </label>
+                  <label className="flex flex-col gap-1 text-zinc-500">
+                    <span>Digit</span>
+                    <input
+                      type="number"
+                      min={1}
+                      max={8}
+                      value={v.counterConfig.digits}
+                      onChange={(e) => {
+                        const raw = Number(e.target.value);
+                        updateVariable(v.key, {
+                          counterConfig: {
+                            ...v.counterConfig!,
+                            digits: Number.isFinite(raw) ? Math.max(1, Math.min(8, Math.floor(raw))) : 1,
+                          },
+                        });
+                      }}
+                      className="h-8 w-full min-w-0 rounded border border-zinc-200 bg-white px-2 font-mono text-xs tabular-nums text-zinc-900 dark:border-zinc-700 dark:bg-zinc-900 dark:text-zinc-100"
+                    />
+                  </label>
                   <label className="flex flex-col gap-1 text-zinc-500">
                     <span>Suffix</span>
                     <input
@@ -190,7 +190,7 @@ export function VariableConfigPanel() {
                           counterConfig: { ...v.counterConfig!, suffix: e.target.value },
                         })
                       }
-                      className="h-8 rounded border border-zinc-200 bg-white px-2 font-mono text-xs text-zinc-900 dark:border-zinc-700 dark:bg-zinc-900 dark:text-zinc-100"
+                      className="h-8 w-full min-w-0 rounded border border-zinc-200 bg-white px-2 font-mono text-xs text-zinc-900 dark:border-zinc-700 dark:bg-zinc-900 dark:text-zinc-100"
                     />
                   </label>
                 </div>
@@ -206,7 +206,7 @@ export function VariableConfigPanel() {
 
             {/* Date Format Config */}
             {v.type === 'date' && (
-              <div className="flex items-center justify-between gap-2 text-xs">
+              <div className="flex flex-col gap-1.5 text-xs sm:flex-row sm:items-center sm:justify-between">
                 <span className="text-[11px] text-zinc-500">Format Tanggal Indonesia</span>
                 <select
                   value={v.dateConfig?.format ?? 'DD MMMM YYYY'}
@@ -215,7 +215,7 @@ export function VariableConfigPanel() {
                       dateConfig: { format: e.target.value as DateConfig['format'] },
                     })
                   }
-                  className="h-8 rounded-md border border-zinc-200 bg-white px-2 text-xs dark:border-zinc-700 dark:bg-zinc-900"
+                  className="h-8 w-full rounded-md border border-zinc-200 bg-white px-2 text-xs sm:w-auto dark:border-zinc-700 dark:bg-zinc-900"
                 >
                   <option value="DD MMMM YYYY">18 Desember 2026 (DD MMMM YYYY)</option>
                   <option value="DD/MM/YYYY">18/12/2026 (DD/MM/YYYY)</option>
@@ -231,12 +231,12 @@ export function VariableConfigPanel() {
                   Nilai Global (Berlaku untuk seluruh lembar &amp; ikut tersimpan di .certpack)
                 </label>
                 {v.type === 'date' ? (
-                  <div className="mt-1 flex items-center gap-2">
+                  <div className="mt-1 flex flex-col gap-1 sm:flex-row sm:items-center sm:gap-2">
                     <input
                       type="date"
-                      value={v.globalValue ?? ''}
+                      value={toIsoDateInputValue(v.globalValue)}
                       onChange={(e) => updateVariable(v.key, { globalValue: e.target.value })}
-                      className="h-9 flex-1 rounded-md border border-zinc-200 bg-white px-2.5 text-xs dark:border-zinc-700 dark:bg-zinc-950"
+                      className="h-9 w-full flex-1 rounded-md border border-zinc-200 bg-white px-2.5 text-xs dark:border-zinc-700 dark:bg-zinc-950"
                     />
                     <span className="text-xs text-zinc-500">
                       → {formatIndonesianDate(v.globalValue, v.dateConfig?.format)}

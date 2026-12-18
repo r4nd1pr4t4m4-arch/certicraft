@@ -1,0 +1,48 @@
+<svg xmlns="http://www.w3.org/2000/svg" viewBox="0 0 48 48" width="48" height="48" fill="none">
+  <defs>
+    <linearGradient id="cc-bg" x1="4" y1="2" x2="44" y2="46" gradientUnits="userSpaceOnUse">
+      <stop offset="0%" stop-color="#312E81" />
+      <stop offset="52%" stop-color="#4F46E5" />
+      <stop offset="100%" stop-color="#6366F1" />
+    </linearGradient>
+    <linearGradient id="cc-gold" x1="26" y1="22" x2="38" y2="36" gradientUnits="userSpaceOnUse">
+      <stop offset="0%" stop-color="#FDE047" />
+      <stop offset="48%" stop-color="#F59E0B" />
+      <stop offset="100%" stop-color="#D97706" />
+    </linearGradient>
+    <linearGradient id="cc-ribbon" x1="27" y1="33" x2="37" y2="40" gradientUnits="userSpaceOnUse">
+      <stop offset="0%" stop-color="#F59E0B" />
+      <stop offset="100%" stop-color="#B45309" />
+    </linearGradient>
+  </defs>
+
+  <!-- App Icon Tile -->
+  <rect x="2" y="2" width="44" height="44" rx="12" fill="url(#cc-bg)" />
+  <rect x="2.75" y="2.75" width="42.5" height="42.5" rx="11.25" stroke="#FFFFFF" stroke-opacity="0.18" stroke-width="1.2" />
+
+  <!-- Certificate Sheet with Circular Halo Cutout -->
+  <path
+    d="M13 9.5 H33 C34.933 9.5 36.5 11.067 36.5 13 V21.2 A9 9 0 0 0 23.75 32.6 H13 C11.067 32.6 9.5 31.033 9.5 29.1 V13 C9.5 11.067 11.067 9.5 13 9.5 Z"
+    fill="#FFFFFF"
+  />
+
+  <!-- Crisp Certificate Layout Lines -->
+  <rect x="13.8" y="14.2" width="14.4" height="2.6" rx="1.3" fill="#4F46E5" />
+  <rect x="13.8" y="19.2" width="9.6" height="2.2" rx="1.1" fill="#A5B4FC" />
+  <rect x="13.8" y="25.2" width="6.4" height="2.2" rx="1.1" fill="#C7D2FE" />
+
+  <!-- Award Ribbon Tails -->
+  <path d="M28.2 32.8 L26.5 39.8 L29.7 38.0 L31.3 39.6 L31.7 33.8 Z" fill="url(#cc-ribbon)" />
+  <path d="M35.8 32.8 L37.5 39.8 L34.3 38.0 L32.7 39.6 L32.3 33.8 Z" fill="url(#cc-ribbon)" />
+
+  <!-- Gold Award Seal Medallion -->
+  <circle cx="32" cy="29" r="6.8" fill="url(#cc-gold)" />
+  <circle cx="32" cy="29" r="4.9" stroke="#FFFBEB" stroke-opacity="0.55" stroke-width="0.9" />
+  <path
+    d="M29.4 29.1 L31.2 30.9 L34.9 27.1"
+    stroke="#FFFFFF"
+    stroke-width="1.9"
+    stroke-linecap="round"
+    stroke-linejoin="round"
+  />
+</svg>

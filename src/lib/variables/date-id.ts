@@ -26,13 +26,32 @@ export function excelSerialToDate(serial: number): Date | null {
   return Number.isNaN(d.getTime()) ? null : d;
 }
 
+function createValidatedUtcDate(year: number, monthIdx: number, day: number): Date | null {
+  if (monthIdx < 0 || monthIdx > 11 || day < 1 || day > 31 || year < 1000 || year > 9999) {
+    return null;
+  }
+  const d = new Date(Date.UTC(year, monthIdx, day));
+  if (
+    Number.isNaN(d.getTime()) ||
+    d.getUTCFullYear() !== year ||
+    d.getUTCMonth() !== monthIdx ||
+    d.getUTCDate() !== day
+  ) {
+    return null;
+  }
+  return d;
+}
+
 /**
  * Parse nilai tanggal dari input Date Picker (YYYY-MM-DD), serial Excel (numerik),
- * DD/MM/YYYY, atau string tanggal umum.
+ * DD/MM/YYYY, atau string tanggal umum secara aman tanpa pergeseran zona waktu.
  */
 export function parseFlexibleDate(raw: string | number | Date | undefined | null): Date | null {
   if (raw === undefined || raw === null || raw === '') return null;
-  if (raw instanceof Date) return Number.isNaN(raw.getTime()) ? null : raw;
+  if (raw instanceof Date) {
+    if (Number.isNaN(raw.getTime())) return null;
+    return new Date(Date.UTC(raw.getFullYear(), raw.getMonth(), raw.getDate()));
+  }
 
   if (typeof raw === 'number') {
     return excelSerialToDate(raw);
@@ -52,25 +71,45 @@ export function parseFlexibleDate(raw: string | number | Date | undefined | null
   // ISO YYYY-MM-DD
   const isoMatch = /^(\d{4})-(\d{1,2})-(\d{1,2})$/.exec(trimmed);
   if (isoMatch) {
-    const year = Number(isoMatch[1]);
-    const month = Number(isoMatch[2]) - 1;
-    const day = Number(isoMatch[3]);
-    const d = new Date(Date.UTC(year, month, day));
-    if (!Number.isNaN(d.getTime())) return d;
+    return createValidatedUtcDate(
+      Number(isoMatch[1]),
+      Number(isoMatch[2]) - 1,
+      Number(isoMatch[3])
+    );
   }
 
   // DD/MM/YYYY or DD-MM-YYYY
   const dmyMatch = /^(\d{1,2})[/-](\d{1,2})[/-](\d{4})$/.exec(trimmed);
   if (dmyMatch) {
-    const day = Number(dmyMatch[1]);
-    const month = Number(dmyMatch[2]) - 1;
-    const year = Number(dmyMatch[3]);
-    const d = new Date(Date.UTC(year, month, day));
-    if (!Number.isNaN(d.getTime())) return d;
+    return createValidatedUtcDate(
+      Number(dmyMatch[3]),
+      Number(dmyMatch[2]) - 1,
+      Number(dmyMatch[1])
+    );
   }
 
   const parsed = new Date(trimmed);
-  return Number.isNaN(parsed.getTime()) ? null : parsed;
+  if (Number.isNaN(parsed.getTime())) return null;
+
+  // Jika string sudah menyertakan penanda UTC/offset eksplisit, gunakan komponen UTC-nya;
+  // jika tidak, normalisasi dari tanggal lokal agar tidak mundur 1 hari di WIB/WITA/WIT.
+  const hasExplicitTz = /([zZ]|[+-]\d{2}:?\d{2})$/.test(trimmed);
+  if (hasExplicitTz) {
+    return new Date(Date.UTC(parsed.getUTCFullYear(), parsed.getUTCMonth(), parsed.getUTCDate()));
+  }
+  return new Date(Date.UTC(parsed.getFullYear(), parsed.getMonth(), parsed.getDate()));
+}
+
+/**
+ * Mengonversi nilai tanggal fleksibel ke format YYYY-MM-DD untuk elemen <input type="date">.
+ */
+export function toIsoDateInputValue(raw: string | number | Date | undefined | null): string {
+  const d = parseFlexibleDate(raw);
+  if (!d) return '';
+  const yyyy = String(d.getUTCFullYear()).padStart(4, '0');
+  const mm = String(d.getUTCMonth() + 1).padStart(2, '0');
+  const dd = String(d.getUTCDate()).padStart(2, '0');
+  return `${yyyy}-${mm}-${dd}`;
 }
 
 export function formatIndonesianDate(

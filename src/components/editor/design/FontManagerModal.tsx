@@ -6,7 +6,11 @@ import {
   loadGoogleFontOnDemand,
   type FontCategory,
 } from '@/src/lib/fonts/curated-fonts';
-import { hydrateAllCustomFonts, uploadCustomFontFile } from '@/src/lib/fonts/font-registry';
+import {
+  hydrateAllCustomFonts,
+  unregisterCustomFontFace,
+  uploadCustomFontFile,
+} from '@/src/lib/fonts/font-registry';
 import { storageRepo, formatBytes } from '@/src/lib/storage';
 import { useUiStore } from '@/src/store/useThemeStore';
 import { Modal } from '@/src/components/ui/Modal';
@@ -31,7 +35,7 @@ export function FontManagerModal({
   selectedFamily,
   onSelectFamily,
 }: FontManagerModalProps) {
-  const { toast } = useUiStore();
+  const { toast, bumpFontLibraryVersion } = useUiStore();
   const [customFonts, setCustomFonts] = useState<CustomFontRecord[]>([]);
   const [activeCategory, setActiveCategory] = useState<FontCategory | 'Kustom'>('Serif Formal');
   const [uploading, setUploading] = useState(false);
@@ -66,6 +70,7 @@ export function FontManagerModal({
       const rec = await uploadCustomFontFile(file);
       toast(`Font "${rec.familyName}" tersimpan di Pustaka Browser.`, 'success');
       await loadCustom();
+      bumpFontLibraryVersion();
       setActiveCategory('Kustom');
       onSelectFamily?.(rec.familyName);
     } catch (err) {
@@ -77,8 +82,10 @@ export function FontManagerModal({
 
   const handleDeleteCustom = async (font: CustomFontRecord) => {
     await storageRepo.deleteFont(font.id);
+    unregisterCustomFontFace(font.familyName);
     toast(`Font "${font.familyName}" dihapus dari browser.`, 'info');
     await loadCustom();
+    bumpFontLibraryVersion();
   };
 
   const handlePick = async (family: string) => {

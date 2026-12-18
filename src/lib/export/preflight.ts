@@ -24,7 +24,6 @@ export interface PreflightReport {
   emptyCells: EmptyCellIssue[];
   missingPhotos: MissingPhotoIssue[];
   minFontWarnings: MinFontWarning[];
-  hasBlockingIssues: boolean;
 }
 
 /**
@@ -103,6 +102,5 @@ export function runExportPreflight(
     emptyCells,
     missingPhotos,
     minFontWarnings,
-    hasBlockingIssues: false, // Warnings never hard-block printing
   };
 }

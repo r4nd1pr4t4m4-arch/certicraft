@@ -25,6 +25,8 @@ import {
 import { triggerBlobDownload } from '@/src/lib/export/filename';
 import { useUiStore } from '@/src/store/useThemeStore';
 import { Modal } from '@/src/components/ui/Modal';
+import { BrandLogo } from '@/src/components/ui/BrandLogo';
+import { createId } from '@/src/lib/utils/id';
 import { TemplateCard } from './TemplateCard';
 
 interface DashboardPageProps {
@@ -104,7 +106,7 @@ export function DashboardPage({ onOpenEditor }: DashboardPageProps) {
           };
 
     const tpl: TemplateRecord = {
-      id: crypto.randomUUID(),
+      id: createId(),
       schemaVersion: 1,
       userId: null,
       name: newName.trim() || 'Sertifikat Tanpa Judul',
@@ -114,12 +116,12 @@ export function DashboardPage({ onOpenEditor }: DashboardPageProps) {
       paper,
       pages: [
         {
-          id: crypto.randomUUID(),
+          id: createId(),
           index: 0,
           background: page1Bg,
           elements: [
             {
-              id: crypto.randomUUID(),
+              id: createId(),
               name: 'Judul Utama',
               type: 'text',
               x: Math.round(paper.logicalWidth * 0.12),
@@ -139,7 +141,7 @@ export function DashboardPage({ onOpenEditor }: DashboardPageProps) {
               runs: [{ text: 'SERTIFIKAT PENGHARGAAN', bold: true, color: '#0F172A', fontSize: 44 }],
             },
             {
-              id: crypto.randomUUID(),
+              id: createId(),
               name: 'Nama Penerima',
               type: 'text',
               x: Math.round(paper.logicalWidth * 0.12),
@@ -163,7 +165,7 @@ export function DashboardPage({ onOpenEditor }: DashboardPageProps) {
         ...(twoPages
           ? [
               {
-                id: crypto.randomUUID(),
+                id: createId(),
                 index: 1 as const,
                 background: { type: 'color' as const, hex: '#FFFFFF' },
                 elements: [],
@@ -273,15 +275,8 @@ export function DashboardPage({ onOpenEditor }: DashboardPageProps) {
     <div className="min-h-screen bg-[#F6F6F4] text-zinc-900 dark:bg-[#0D1015] dark:text-zinc-100">
       {/* Top Bar — 3 Zones */}
       <header className="sticky top-0 z-30 border-b border-zinc-200 bg-white/95 backdrop-blur dark:border-zinc-800 dark:bg-zinc-950/95">
-        <div className="mx-auto flex h-16 max-w-7xl items-center justify-between gap-8 px-4 sm:px-6 lg:px-8">
-          <div className="flex items-center gap-2.5 whitespace-nowrap shrink-0">
-            <div className="flex h-8 w-8 items-center justify-center rounded-lg bg-indigo-600 text-sm font-bold text-white">
-              CC
-            </div>
-            <span className="text-lg font-bold tracking-tight text-zinc-900 dark:text-zinc-100">
-              CertiCraft
-            </span>
-          </div>
+        <div className="mx-auto flex h-15 max-w-7xl items-center justify-between gap-3 px-3.5 sm:h-16 sm:gap-8 sm:px-6 lg:px-8">
+          <BrandLogo size="md" />
 
           <div className="hidden items-center gap-6 text-sm text-zinc-600 md:flex dark:text-zinc-400">
             <span className="font-medium text-zinc-900 dark:text-zinc-100 whitespace-nowrap shrink-0">
@@ -392,26 +387,33 @@ export function DashboardPage({ onOpenEditor }: DashboardPageProps) {
             <div
               role="group"
               aria-label="Filter jumlah halaman"
-              className="inline-flex h-10 items-center rounded-lg border border-zinc-200 bg-zinc-100/80 p-1 dark:border-zinc-800 dark:bg-zinc-900"
+              className="grid h-10 w-full grid-cols-3 items-center rounded-lg border border-zinc-200 bg-zinc-100/80 p-1 sm:inline-flex sm:w-auto dark:border-zinc-800 dark:bg-zinc-900"
             >
               {(
                 [
                   { id: 'all', label: 'Semua', count: templates.length },
-                  { id: '1', label: '1 Halaman', count: countOnePage },
-                  { id: '2', label: '2 Halaman', count: countTwoPages },
+                  { id: '1', label: '1 Hal.', fullLabel: '1 Halaman', count: countOnePage },
+                  { id: '2', label: '2 Hal.', fullLabel: '2 Halaman', count: countTwoPages },
                 ] as const
               ).map((opt) => (
                 <button
                   key={opt.id}
                   type="button"
                   onClick={() => setPageFilter(opt.id)}
-                  className={`inline-flex h-8 items-center gap-1.5 rounded-md px-2.5 text-xs font-medium transition-colors whitespace-nowrap ${
+                  className={`inline-flex h-8 items-center justify-center gap-1 rounded-md px-2 text-xs font-medium transition-colors whitespace-nowrap sm:px-2.5 ${
                     pageFilter === opt.id
                       ? 'bg-white text-zinc-900 shadow-xs dark:bg-zinc-800 dark:text-zinc-100'
                       : 'text-zinc-600 hover:text-zinc-900 dark:text-zinc-400 dark:hover:text-zinc-200'
                   }`}
                 >
-                  <span>{opt.label}</span>
+                  {'fullLabel' in opt ? (
+                    <>
+                      <span className="sm:hidden">{opt.label}</span>
+                      <span className="hidden sm:inline">{opt.fullLabel}</span>
+                    </>
+                  ) : (
+                    <span>{opt.label}</span>
+                  )}
                   <span className="font-mono text-[11px] opacity-70 tabular-nums">
                     {opt.count}
                   </span>
@@ -420,21 +422,21 @@ export function DashboardPage({ onOpenEditor }: DashboardPageProps) {
             </div>
           </div>
 
-          <div className="flex flex-wrap items-center gap-2">
+          <div className="grid w-full grid-cols-2 gap-2 sm:flex sm:w-auto sm:flex-wrap sm:items-center">
             <button
               type="button"
               onClick={() => importInputRef.current?.click()}
-              className="inline-flex h-10 items-center gap-2 rounded-lg border border-zinc-200 bg-white px-3.5 text-sm font-medium text-zinc-700 transition-colors hover:bg-zinc-50 whitespace-nowrap shrink-0 dark:border-zinc-800 dark:bg-zinc-900 dark:text-zinc-200 dark:hover:bg-zinc-800"
+              className="inline-flex h-10 items-center justify-center gap-1.5 rounded-lg border border-zinc-200 bg-white px-3 text-xs font-medium text-zinc-700 transition-colors hover:bg-zinc-50 whitespace-nowrap shrink-0 sm:gap-2 sm:px-3.5 sm:text-sm dark:border-zinc-800 dark:bg-zinc-900 dark:text-zinc-200 dark:hover:bg-zinc-800"
             >
-              <Upload className="h-4 w-4" />
+              <Upload className="h-4 w-4 shrink-0" />
               <span>Impor .certpack</span>
             </button>
             <button
               type="button"
               onClick={handleRestoreStarters}
-              className="inline-flex h-10 items-center gap-2 rounded-lg border border-zinc-200 bg-white px-3.5 text-sm font-medium text-zinc-700 transition-colors hover:bg-zinc-50 whitespace-nowrap shrink-0 dark:border-zinc-800 dark:bg-zinc-900 dark:text-zinc-200 dark:hover:bg-zinc-800"
+              className="inline-flex h-10 items-center justify-center gap-1.5 rounded-lg border border-zinc-200 bg-white px-3 text-xs font-medium text-zinc-700 transition-colors hover:bg-zinc-50 whitespace-nowrap shrink-0 sm:gap-2 sm:px-3.5 sm:text-sm dark:border-zinc-800 dark:bg-zinc-900 dark:text-zinc-200 dark:hover:bg-zinc-800"
             >
-              <RotateCcw className="h-4 w-4" />
+              <RotateCcw className="h-4 w-4 shrink-0" />
               <span>Template Starter</span>
             </button>
           </div>
@@ -656,7 +658,7 @@ export function DashboardPage({ onOpenEditor }: DashboardPageProps) {
               )}
             </div>
 
-            <div className="mt-2 grid grid-cols-3 gap-2.5 sm:grid-cols-6">
+            <div className="mt-2 grid grid-cols-2 gap-2.5 sm:grid-cols-3 md:grid-cols-6">
               <button
                 type="button"
                 onClick={() => setSelectedFrameId('blank')}

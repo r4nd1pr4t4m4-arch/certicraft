@@ -3,16 +3,7 @@ import type { IStorageRepository } from '@/src/types/storage';
 import type { AssetRecord, CustomFontRecord, TemplateRecord } from '@/src/types/template';
 import type { SessionRecord, StorageUsageInfo } from '@/src/types/session';
 
-function createId(): string {
-  if (typeof crypto !== 'undefined' && typeof crypto.randomUUID === 'function') {
-    return crypto.randomUUID();
-  }
-  return 'xxxxxxxx-xxxx-4xxx-yxxx-xxxxxxxxxxxx'.replace(/[xy]/g, (c) => {
-    const r = (Math.random() * 16) | 0;
-    const v = c === 'x' ? r : (r & 0x3) | 0x8;
-    return v.toString(16);
-  });
-}
+import { createId } from '@/src/lib/utils/id';
 
 export class IndexedDBRepository implements IStorageRepository {
   async listTemplates(): Promise<TemplateRecord[]> {

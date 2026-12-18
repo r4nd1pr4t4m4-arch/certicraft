@@ -37,13 +37,13 @@ export function DesignTab() {
       : undefined;
 
   return (
-    <div className="relative flex flex-1 overflow-hidden">
+    <div className="relative flex min-h-0 flex-1 flex-col overflow-hidden lg:flex-row">
       {/* Desktop Left Panel */}
       <div className="hidden lg:flex">
         <LeftToolPanel onOpenFontManager={() => setFontModalOpen(true)} />
       </div>
 
-      {/* Center Canvas Viewport */}
+      {/* Center Canvas Viewport (occupies exact remaining height above Mobile Bottom Bar) */}
       <CanvasViewport />
 
       {/* Desktop Right Inspector */}
@@ -51,12 +51,12 @@ export function DesignTab() {
         <PropertyInspector onOpenFontManager={() => setFontModalOpen(true)} />
       </div>
 
-      {/* Mobile Compact Bottom Bar (<= 56px + safe area, within 15% mobile sticky cap) */}
-      <div className="pb-safe fixed right-0 bottom-0 left-0 z-20 flex min-h-13 items-center justify-around border-t border-zinc-200 bg-white px-2 lg:hidden dark:border-zinc-800 dark:bg-zinc-950">
+      {/* Mobile Bottom Tool Bar (real flex child — zero overlap with canvas controls!) */}
+      <div className="pb-safe z-20 flex shrink-0 items-center justify-around border-t border-zinc-200 bg-white px-2 lg:hidden dark:border-zinc-800 dark:bg-zinc-950">
         <button
           type="button"
           onClick={() => setMobileDrawer('elements')}
-          className="flex flex-col items-center gap-0.5 px-3 py-1 text-[11px] font-medium text-zinc-700 dark:text-zinc-300"
+          className="flex h-13 flex-1 flex-col items-center justify-center gap-0.5 text-[11px] font-medium text-zinc-700 active:bg-zinc-100 dark:text-zinc-300 dark:active:bg-zinc-900"
         >
           <Plus className="h-4 w-4" />
           <span>Elemen</span>
@@ -64,7 +64,7 @@ export function DesignTab() {
         <button
           type="button"
           onClick={() => setMobileDrawer('background')}
-          className="flex flex-col items-center gap-0.5 px-3 py-1 text-[11px] font-medium text-zinc-700 dark:text-zinc-300"
+          className="flex h-13 flex-1 flex-col items-center justify-center gap-0.5 text-[11px] font-medium text-zinc-700 active:bg-zinc-100 dark:text-zinc-300 dark:active:bg-zinc-900"
         >
           <Frame className="h-4 w-4" />
           <span>Latar</span>
@@ -72,7 +72,11 @@ export function DesignTab() {
         <button
           type="button"
           onClick={() => setMobileDrawer('inspector')}
-          className="flex flex-col items-center gap-0.5 px-3 py-1 text-[11px] font-medium text-zinc-700 dark:text-zinc-300"
+          className={`flex h-13 flex-1 flex-col items-center justify-center gap-0.5 text-[11px] font-medium active:bg-zinc-100 dark:active:bg-zinc-900 ${
+            selectedIds.length > 0
+              ? 'text-indigo-600 dark:text-indigo-400'
+              : 'text-zinc-700 dark:text-zinc-300'
+          }`}
         >
           <SlidersHorizontal className="h-4 w-4" />
           <span>Properti</span>
@@ -80,7 +84,7 @@ export function DesignTab() {
         <button
           type="button"
           onClick={() => setMobileDrawer('layers')}
-          className="flex flex-col items-center gap-0.5 px-3 py-1 text-[11px] font-medium text-zinc-700 dark:text-zinc-300"
+          className="flex h-13 flex-1 flex-col items-center justify-center gap-0.5 text-[11px] font-medium text-zinc-700 active:bg-zinc-100 dark:text-zinc-300 dark:active:bg-zinc-900"
         >
           <Layers className="h-4 w-4" />
           <span>Layer</span>
@@ -95,8 +99,8 @@ export function DesignTab() {
             if (e.target === e.currentTarget) setMobileDrawer(null);
           }}
         >
-          <div className="flex max-h-[78vh] w-full flex-col overflow-hidden rounded-t-2xl bg-white dark:bg-zinc-950">
-            <div className="flex items-center justify-between border-b border-zinc-200 px-4 py-2.5 dark:border-zinc-800">
+          <div className="pb-safe flex max-h-[82dvh] w-full flex-col overflow-hidden rounded-t-2xl bg-white shadow-2xl dark:bg-zinc-950">
+            <div className="flex shrink-0 items-center justify-between border-b border-zinc-200 px-4 py-3 dark:border-zinc-800">
               <span className="text-xs font-semibold text-zinc-900 dark:text-zinc-100">
                 {mobileDrawer === 'inspector'
                   ? 'Properti Elemen'
@@ -109,18 +113,20 @@ export function DesignTab() {
               <button
                 type="button"
                 onClick={() => setMobileDrawer(null)}
+                aria-label="Tutup panel"
                 className="flex h-8 w-8 items-center justify-center rounded-lg text-zinc-500 hover:bg-zinc-100 dark:hover:bg-zinc-800"
               >
                 <X className="h-4 w-4" />
               </button>
             </div>
-            <div className="flex-1 overflow-y-auto">
+            <div className="min-h-0 flex-1 overflow-y-auto">
               {mobileDrawer === 'inspector' ? (
                 <PropertyInspector onOpenFontManager={() => setFontModalOpen(true)} />
               ) : (
                 <LeftToolPanel
                   defaultSubTab={mobileDrawer}
                   onOpenFontManager={() => setFontModalOpen(true)}
+                  onActionDone={() => setMobileDrawer(null)}
                 />
               )}
             </div>
