@@ -1,0 +1,490 @@
+import { create } from 'zustand';
+import { temporal } from 'zundo';
+import type {
+  CanvasElement,
+  PageBackground,
+  PaperConfig,
+  TemplateRecord,
+  VariableConfig,
+} from '@/src/types/template';
+import { storageRepo } from '@/src/lib/storage';
+import { syncTemplateVariables } from '@/src/lib/variables/parser';
+import { rescaleElementsProportionally } from '@/src/lib/canvas/coordinate-math';
+
+export type EditorTab = 'design' | 'data' | 'export';
+
+interface EditorState {
+  template: TemplateRecord | null;
+  activeTab: EditorTab;
+  activePageIndex: 0 | 1;
+  selectedIds: string[];
+  zoom: number;
+  clipboard: CanvasElement[];
+  isSaving: boolean;
+  richTextSheetElementId: string | null;
+  showSafeMargin: boolean;
+  showGrid: boolean;
+  designPreviewSample: boolean;
+
+  // Actions
+  loadTemplate: (id: string) => Promise<TemplateRecord | null>;
+  setActiveTab: (tab: EditorTab) => void;
+  setActivePageIndex: (idx: 0 | 1) => void;
+  setSelectedIds: (ids: string[]) => void;
+  setZoom: (zoom: number) => void;
+  setRichTextSheetElementId: (id: string | null) => void;
+  toggleSafeMargin: () => void;
+  toggleGrid: () => void;
+  toggleDesignPreviewSample: () => void;
+
+  // Template mutations (tracked in Zundo Undo/Redo)
+  updateTemplateName: (name: string) => void;
+  updatePaper: (newPaper: PaperConfig) => void;
+  addSecondPage: () => void;
+  removeSecondPage: () => void;
+  updatePageBackground: (pageIndex: 0 | 1, bg: PageBackground, resizePaper?: PaperConfig) => void;
+
+  addElement: (el: CanvasElement) => void;
+  updateElement: (id: string, updater: Partial<CanvasElement> | ((el: CanvasElement) => CanvasElement)) => void;
+  updateMultipleElements: (updates: Array<{ id: string; patch: Partial<CanvasElement> }>) => void;
+  deleteElements: (ids: string[]) => void;
+  duplicateElements: (ids: string[]) => void;
+  copySelected: () => void;
+  pasteClipboard: () => void;
+  nudgeSelected: (dx: number, dy: number) => void;
+  reorderElement: (id: string, direction: 'up' | 'down' | 'top' | 'bottom') => void;
+  alignSelected: (alignment: 'left' | 'center-h' | 'right' | 'top' | 'center-v' | 'bottom') => void;
+
+  // Variable & Export settings
+  updateVariable: (key: string, patch: Partial<VariableConfig>) => void;
+  incrementCountersAfterSingleDownload: () => void;
+  updateExportSettings: (patch: Partial<TemplateRecord['exportSettings']>) => void;
+  persistNow: () => Promise<void>;
+}
+
+let saveTimer: ReturnType<typeof setTimeout> | null = null;
+
+function schedulePersist(getTemplate: () => TemplateRecord | null, setSaving: (v: boolean) => void) {
+  if (saveTimer) clearTimeout(saveTimer);
+  setSaving(true);
+  saveTimer = setTimeout(async () => {
+    const tpl = getTemplate();
+    if (tpl) {
+      await storageRepo.saveTemplate(tpl);
+    }
+    setSaving(false);
+  }, 350);
+}
+
+export const useEditorStore = create<EditorState>()(
+  temporal(
+    (set, get) => {
+      const mutateTemplate = (fn: (tpl: TemplateRecord) => TemplateRecord) => {
+        const current = get().template;
+        if (!current) return;
+        const draft = fn(structuredClone(current));
+        const syncedVariables = syncTemplateVariables(draft.pages, draft.variables);
+        const nextTemplate: TemplateRecord = {
+          ...draft,
+          variables: syncedVariables,
+          updatedAt: new Date().toISOString(),
+        };
+        set({ template: nextTemplate });
+        schedulePersist(() => get().template, (v) => set({ isSaving: v }));
+      };
+
+      return {
+        template: null,
+        activeTab: 'design',
+        activePageIndex: 0,
+        selectedIds: [],
+        zoom: 1,
+        clipboard: [],
+        isSaving: false,
+        richTextSheetElementId: null,
+        showSafeMargin: true,
+        showGrid: false,
+        designPreviewSample: false,
+
+        loadTemplate: async (id: string) => {
+          const tpl = await storageRepo.getTemplate(id);
+          if (!tpl) {
+            set({ template: null });
+            return null;
+          }
+          const synced: TemplateRecord = {
+            ...tpl,
+            variables: syncTemplateVariables(tpl.pages, tpl.variables),
+          };
+          set({
+            template: synced,
+            activePageIndex: 0,
+            selectedIds: [],
+            activeTab: 'design',
+            richTextSheetElementId: null,
+          });
+          // Clear undo history on template switch
+          useEditorStore.temporal.getState().clear();
+          return synced;
+        },
+
+        setActiveTab: (tab) => set({ activeTab: tab, selectedIds: [], richTextSheetElementId: null }),
+        setActivePageIndex: (idx) => {
+          const tpl = get().template;
+          if (!tpl) return;
+          if (idx === 1 && tpl.pages.length < 2) return;
+          set({ activePageIndex: idx, selectedIds: [], richTextSheetElementId: null });
+        },
+        setSelectedIds: (ids) => set({ selectedIds: ids }),
+        setZoom: (zoom) => set({ zoom: Math.max(0.25, Math.min(2.5, zoom)) }),
+        setRichTextSheetElementId: (id) => set({ richTextSheetElementId: id }),
+        toggleSafeMargin: () => set((s) => ({ showSafeMargin: !s.showSafeMargin })),
+        toggleGrid: () => set((s) => ({ showGrid: !s.showGrid })),
+        toggleDesignPreviewSample: () =>
+          set((s) => ({ designPreviewSample: !s.designPreviewSample })),
+
+        updateTemplateName: (name) => {
+          mutateTemplate((tpl) => ({ ...tpl, name: name.trim() || 'Tanpa Judul' }));
+        },
+
+        updatePaper: (newPaper) => {
+          mutateTemplate((tpl) => {
+            const oldW = tpl.paper.logicalWidth;
+            const oldH = tpl.paper.logicalHeight;
+            return {
+              ...tpl,
+              paper: newPaper,
+              pages: tpl.pages.map((p) => ({
+                ...p,
+                elements: rescaleElementsProportionally(
+                  p.elements,
+                  oldW,
+                  oldH,
+                  newPaper.logicalWidth,
+                  newPaper.logicalHeight
+                ),
+              })),
+            };
+          });
+        },
+
+        addSecondPage: () => {
+          const tpl = get().template;
+          if (!tpl || tpl.pages.length >= 2) return;
+          mutateTemplate((t) => ({
+            ...t,
+            pages: [
+              ...t.pages,
+              {
+                id: crypto.randomUUID(),
+                index: 1,
+                background: { type: 'color', hex: '#FFFFFF' },
+                elements: [],
+              },
+            ],
+          }));
+          set({ activePageIndex: 1, selectedIds: [] });
+        },
+
+        removeSecondPage: () => {
+          const tpl = get().template;
+          if (!tpl || tpl.pages.length < 2) return;
+          mutateTemplate((t) => ({
+            ...t,
+            pages: [t.pages[0]],
+          }));
+          set({ activePageIndex: 0, selectedIds: [] });
+        },
+
+        updatePageBackground: (pageIndex, bg, resizePaper) => {
+          mutateTemplate((tpl) => {
+            let nextPaper = tpl.paper;
+            let nextPages = tpl.pages;
+            if (resizePaper) {
+              const oldW = tpl.paper.logicalWidth;
+              const oldH = tpl.paper.logicalHeight;
+              nextPaper = resizePaper;
+              nextPages = tpl.pages.map((p) => ({
+                ...p,
+                elements: rescaleElementsProportionally(
+                  p.elements,
+                  oldW,
+                  oldH,
+                  resizePaper.logicalWidth,
+                  resizePaper.logicalHeight
+                ),
+              }));
+            }
+            return {
+              ...tpl,
+              paper: nextPaper,
+              pages: nextPages.map((p) =>
+                p.index === pageIndex ? { ...p, background: bg } : p
+              ),
+            };
+          });
+        },
+
+        addElement: (el) => {
+          const pageIdx = get().activePageIndex;
+          mutateTemplate((tpl) => ({
+            ...tpl,
+            pages: tpl.pages.map((p) =>
+              p.index === pageIdx ? { ...p, elements: [...p.elements, el] } : p
+            ),
+          }));
+          set({ selectedIds: [el.id] });
+        },
+
+        updateElement: (id, updater) => {
+          const pageIdx = get().activePageIndex;
+          mutateTemplate((tpl) => ({
+            ...tpl,
+            pages: tpl.pages.map((p) =>
+              p.index === pageIdx
+                ? {
+                    ...p,
+                    elements: p.elements.map((el) => {
+                      if (el.id !== id) return el;
+                      return typeof updater === 'function'
+                        ? updater(el)
+                        : ({ ...el, ...updater } as CanvasElement);
+                    }),
+                  }
+                : p
+            ),
+          }));
+        },
+
+        updateMultipleElements: (updates) => {
+          if (updates.length === 0) return;
+          const pageIdx = get().activePageIndex;
+          const map = new Map(updates.map((u) => [u.id, u.patch]));
+          mutateTemplate((tpl) => ({
+            ...tpl,
+            pages: tpl.pages.map((p) =>
+              p.index === pageIdx
+                ? {
+                    ...p,
+                    elements: p.elements.map((el) => {
+                      const patch = map.get(el.id);
+                      return patch ? ({ ...el, ...patch } as CanvasElement) : el;
+                    }),
+                  }
+                : p
+            ),
+          }));
+        },
+
+        deleteElements: (ids) => {
+          if (ids.length === 0) return;
+          const idSet = new Set(ids);
+          const pageIdx = get().activePageIndex;
+          mutateTemplate((tpl) => ({
+            ...tpl,
+            pages: tpl.pages.map((p) =>
+              p.index === pageIdx
+                ? { ...p, elements: p.elements.filter((el) => !idSet.has(el.id)) }
+                : p
+            ),
+          }));
+          set({ selectedIds: [], richTextSheetElementId: null });
+        },
+
+        duplicateElements: (ids) => {
+          const tpl = get().template;
+          if (!tpl || ids.length === 0) return;
+          const page = tpl.pages[get().activePageIndex];
+          if (!page) return;
+          const idSet = new Set(ids);
+          const clones: CanvasElement[] = page.elements
+            .filter((el) => idSet.has(el.id))
+            .map((el) => ({
+              ...structuredClone(el),
+              id: crypto.randomUUID(),
+              name: `${el.name} (Salinan)`,
+              x: Math.min(tpl.paper.logicalWidth - 40, el.x + 24),
+              y: Math.min(tpl.paper.logicalHeight - 40, el.y + 24),
+              locked: false,
+            }));
+
+          if (clones.length === 0) return;
+          const pageIdx = get().activePageIndex;
+          mutateTemplate((t) => ({
+            ...t,
+            pages: t.pages.map((p) =>
+              p.index === pageIdx ? { ...p, elements: [...p.elements, ...clones] } : p
+            ),
+          }));
+          set({ selectedIds: clones.map((c) => c.id) });
+        },
+
+        copySelected: () => {
+          const tpl = get().template;
+          if (!tpl) return;
+          const page = tpl.pages[get().activePageIndex];
+          if (!page) return;
+          const idSet = new Set(get().selectedIds);
+          const copied = page.elements.filter((el) => idSet.has(el.id)).map((el) => structuredClone(el));
+          if (copied.length > 0) set({ clipboard: copied });
+        },
+
+        pasteClipboard: () => {
+          const { clipboard, template, activePageIndex } = get();
+          if (!template || clipboard.length === 0) return;
+          const pasted = clipboard.map((el) => ({
+            ...structuredClone(el),
+            id: crypto.randomUUID(),
+            x: Math.min(template.paper.logicalWidth - 40, el.x + 28),
+            y: Math.min(template.paper.logicalHeight - 40, el.y + 28),
+            locked: false,
+          }));
+          mutateTemplate((t) => ({
+            ...t,
+            pages: t.pages.map((p) =>
+              p.index === activePageIndex ? { ...p, elements: [...p.elements, ...pasted] } : p
+            ),
+          }));
+          set({ selectedIds: pasted.map((p) => p.id) });
+        },
+
+        nudgeSelected: (dx, dy) => {
+          const { template, activePageIndex, selectedIds } = get();
+          if (!template || selectedIds.length === 0) return;
+          const page = template.pages[activePageIndex];
+          if (!page) return;
+          const idSet = new Set(selectedIds);
+          mutateTemplate((t) => ({
+            ...t,
+            pages: t.pages.map((p) =>
+              p.index === activePageIndex
+                ? {
+                    ...p,
+                    elements: p.elements.map((el) =>
+                      idSet.has(el.id) && !el.locked
+                        ? { ...el, x: Math.round(el.x + dx), y: Math.round(el.y + dy) }
+                        : el
+                    ),
+                  }
+                : p
+            ),
+          }));
+        },
+
+        reorderElement: (id, direction) => {
+          const pageIdx = get().activePageIndex;
+          mutateTemplate((t) => ({
+            ...t,
+            pages: t.pages.map((p) => {
+              if (p.index !== pageIdx) return p;
+              const arr = [...p.elements];
+              const idx = arr.findIndex((e) => e.id === id);
+              if (idx === -1) return p;
+              const [item] = arr.splice(idx, 1);
+              if (direction === 'up') arr.splice(Math.min(arr.length, idx + 1), 0, item);
+              else if (direction === 'down') arr.splice(Math.max(0, idx - 1), 0, item);
+              else if (direction === 'top') arr.push(item);
+              else if (direction === 'bottom') arr.unshift(item);
+              return { ...p, elements: arr };
+            }),
+          }));
+        },
+
+        alignSelected: (alignment) => {
+          const { template, activePageIndex, selectedIds } = get();
+          if (!template || selectedIds.length === 0) return;
+          const page = template.pages[activePageIndex];
+          if (!page) return;
+          const idSet = new Set(selectedIds);
+          const targets = page.elements.filter((e) => idSet.has(e.id) && !e.locked);
+          if (targets.length === 0) return;
+
+          // Jika 1 elemen: sejajarkan terhadap kanvas. Jika >1: sejajarkan terhadap bounding box seleksi.
+          const refLeft =
+            targets.length === 1 ? 0 : Math.min(...targets.map((e) => e.x));
+          const refRight =
+            targets.length === 1
+              ? template.paper.logicalWidth
+              : Math.max(...targets.map((e) => e.x + e.width));
+          const refTop =
+            targets.length === 1 ? 0 : Math.min(...targets.map((e) => e.y));
+          const refBottom =
+            targets.length === 1
+              ? template.paper.logicalHeight
+              : Math.max(...targets.map((e) => e.y + e.height));
+          const refCenterX = (refLeft + refRight) / 2;
+          const refCenterY = (refTop + refBottom) / 2;
+
+          const updates = targets.map((el) => {
+            let x = el.x;
+            let y = el.y;
+            if (alignment === 'left') x = Math.round(refLeft);
+            if (alignment === 'center-h') x = Math.round(refCenterX - el.width / 2);
+            if (alignment === 'right') x = Math.round(refRight - el.width);
+            if (alignment === 'top') y = Math.round(refTop);
+            if (alignment === 'center-v') y = Math.round(refCenterY - el.height / 2);
+            if (alignment === 'bottom') y = Math.round(refBottom - el.height);
+            return { id: el.id, patch: { x, y } };
+          });
+
+          get().updateMultipleElements(updates);
+        },
+
+        updateVariable: (key, patch) => {
+          mutateTemplate((tpl) => {
+            const current = tpl.variables[key];
+            if (!current) return tpl;
+            return {
+              ...tpl,
+              variables: {
+                ...tpl.variables,
+                [key]: { ...current, ...patch },
+              },
+            };
+          });
+        },
+
+        incrementCountersAfterSingleDownload: () => {
+          mutateTemplate((tpl) => {
+            const nextVars = { ...tpl.variables };
+            let changed = false;
+            for (const [k, v] of Object.entries(nextVars)) {
+              if (v.type === 'counter' && v.counterConfig) {
+                nextVars[k] = {
+                  ...v,
+                  counterConfig: {
+                    ...v.counterConfig,
+                    currentNumber: v.counterConfig.currentNumber + 1,
+                  },
+                };
+                changed = true;
+              }
+            }
+            return changed ? { ...tpl, variables: nextVars } : tpl;
+          });
+        },
+
+        updateExportSettings: (patch) => {
+          mutateTemplate((tpl) => ({
+            ...tpl,
+            exportSettings: { ...tpl.exportSettings, ...patch },
+          }));
+        },
+
+        persistNow: async () => {
+          if (saveTimer) clearTimeout(saveTimer);
+          const tpl = get().template;
+          if (tpl) {
+            set({ isSaving: true });
+            await storageRepo.saveTemplate(tpl);
+            set({ isSaving: false });
+          }
+        },
+      };
+    },
+    {
+      limit: 50,
+      partialize: (state) => ({ template: state.template }),
+    }
+  )
+);

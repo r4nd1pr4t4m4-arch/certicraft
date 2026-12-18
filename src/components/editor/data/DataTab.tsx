@@ -1,0 +1,248 @@
+import { useState } from 'react';
+import { User, Users, Upload, Trash2, ArrowRight } from 'lucide-react';
+import { useEditorStore } from '@/src/store/useEditorStore';
+import { useSessionStore } from '@/src/store/useSessionStore';
+import { getActiveVariableKeys } from '@/src/lib/variables/parser';
+import { formatCounter } from '@/src/lib/variables/counter';
+import { formatIndonesianDate } from '@/src/lib/variables/date-id';
+import { VariableConfigPanel } from './VariableConfigPanel';
+import { ExcelUploadWizard } from './ExcelUploadWizard';
+import { BulkDataTablePanel } from './BulkDataTablePanel';
+import { LivePreviewPane } from './LivePreviewPane';
+
+export function DataTab() {
+  const { template, setActiveTab } = useEditorStore();
+  const {
+    mode,
+    setMode,
+    singleValues,
+    singlePhotoAssets,
+    setSingleValue,
+    setSinglePhoto,
+  } = useSessionStore();
+  const [leftSection, setLeftSection] = useState<'input' | 'config'>('input');
+
+  if (!template) return null;
+
+  const activeKeys = getActiveVariableKeys(template);
+  const recipientVars = Object.values(template.variables).filter(
+    (v) => v.scope === 'recipient' && activeKeys.has(v.key)
+  );
+  const globalVars = Object.values(template.variables).filter(
+    (v) => v.scope === 'global' && activeKeys.has(v.key)
+  );
+
+  return (
+    <div className="flex flex-1 flex-col overflow-hidden lg:flex-row">
+      {/* Left Column: Mode Switcher + Forms / Variable Config */}
+      <section className="flex w-full shrink-0 flex-col border-b border-zinc-200 bg-[#F9F9F8] lg:w-[440px] lg:border-r lg:border-b-0 dark:border-zinc-800 dark:bg-zinc-950">
+        {/* Sub-navigation: Isi Data vs Atur Variabel */}
+        <div className="flex items-center justify-between gap-2 border-b border-zinc-200 bg-white px-4 py-2.5 dark:border-zinc-800 dark:bg-zinc-950">
+          <div className="grid flex-1 grid-cols-2 gap-1 rounded-lg bg-zinc-100 p-1 text-xs font-semibold dark:bg-zinc-900">
+            <button
+              type="button"
+              onClick={() => setLeftSection('input')}
+              className={`h-8 rounded-md transition-colors ${
+                leftSection === 'input'
+                  ? 'bg-white text-zinc-900 shadow-sm dark:bg-zinc-800 dark:text-zinc-100'
+                  : 'text-zinc-500 hover:text-zinc-800 dark:text-zinc-400'
+              }`}
+            >
+              Isi Data Peserta
+            </button>
+            <button
+              type="button"
+              onClick={() => setLeftSection('config')}
+              className={`h-8 rounded-md transition-colors ${
+                leftSection === 'config'
+                  ? 'bg-white text-zinc-900 shadow-sm dark:bg-zinc-800 dark:text-zinc-100'
+                  : 'text-zinc-500 hover:text-zinc-800 dark:text-zinc-400'
+              }`}
+            >
+              Variabel &amp; Global ({activeKeys.size})
+            </button>
+          </div>
+        </div>
+
+        <div className="flex-1 space-y-4 overflow-y-auto p-4">
+          {leftSection === 'config' ? (
+            <VariableConfigPanel />
+          ) : (
+            <>
+              {/* Mode Switcher: Satuan vs Massal Excel */}
+              <div className="grid grid-cols-2 gap-2">
+                <button
+                  type="button"
+                  onClick={() => setMode('single')}
+                  className={`flex items-center justify-center gap-2 rounded-xl border px-3 py-2.5 text-xs font-semibold transition-colors ${
+                    mode === 'single'
+                      ? 'border-indigo-600 bg-indigo-50 text-indigo-700 dark:border-indigo-400 dark:bg-indigo-950/40 dark:text-indigo-300'
+                      : 'border-zinc-200 bg-white text-zinc-700 hover:bg-zinc-50 dark:border-zinc-800 dark:bg-zinc-900 dark:text-zinc-300'
+                  }`}
+                >
+                  <User className="h-4 w-4" />
+                  <span>Mode Satuan</span>
+                </button>
+                <button
+                  type="button"
+                  onClick={() => setMode('bulk')}
+                  className={`flex items-center justify-center gap-2 rounded-xl border px-3 py-2.5 text-xs font-semibold transition-colors ${
+                    mode === 'bulk'
+                      ? 'border-indigo-600 bg-indigo-50 text-indigo-700 dark:border-indigo-400 dark:bg-indigo-950/40 dark:text-indigo-300'
+                      : 'border-zinc-200 bg-white text-zinc-700 hover:bg-zinc-50 dark:border-zinc-800 dark:bg-zinc-900 dark:text-zinc-300'
+                  }`}
+                >
+                  <Users className="h-4 w-4" />
+                  <span>Mode Massal (.xlsx)</span>
+                </button>
+              </div>
+
+              {/* Single Mode Form */}
+              {mode === 'single' ? (
+                <div className="space-y-3 rounded-xl border border-zinc-200 bg-white p-4 dark:border-zinc-800 dark:bg-zinc-900">
+                  <div className="flex items-center justify-between">
+                    <h3 className="text-xs font-semibold text-zinc-900 dark:text-zinc-100">
+                      Formulir Penerima (Satuan)
+                    </h3>
+                    <span className="text-[11px] text-zinc-500">Auto-save aktif</span>
+                  </div>
+
+                  {recipientVars.length === 0 ? (
+                    <p className="py-4 text-xs text-zinc-500 dark:text-zinc-400">
+                      Semua variabel saat ini berstatus Global. Ubah ke &ldquo;Per Penerima&rdquo;
+                      pada tab Variabel jika ingin diisi per peserta.
+                    </p>
+                  ) : (
+                    <div className="space-y-3">
+                      {recipientVars.map((v) => (
+                        <div key={v.key}>
+                          <label className="flex items-center justify-between text-xs font-medium text-zinc-700 dark:text-zinc-300">
+                            <span>
+                              {v.displayLabel}
+                              {v.required && <span className="ml-0.5 text-red-500">*</span>}
+                            </span>
+                            <span className="font-mono text-[10px] text-zinc-400">
+                              {`{{${v.key}}}`}
+                            </span>
+                          </label>
+
+                          {v.type === 'image' ? (
+                            <div className="mt-1.5 flex items-center gap-2">
+                              <label className="inline-flex h-9 flex-1 cursor-pointer items-center justify-center gap-2 rounded-lg border border-dashed border-zinc-300 bg-zinc-50 px-3 text-xs font-medium text-zinc-700 hover:border-indigo-500 dark:border-zinc-700 dark:bg-zinc-950 dark:text-zinc-200">
+                                <Upload className="h-3.5 w-3.5" />
+                                <span>
+                                  {singlePhotoAssets[v.key]
+                                    ? 'Ganti Foto Peserta'
+                                    : 'Unggah Foto Peserta'}
+                                </span>
+                                <input
+                                  type="file"
+                                  accept="image/png,image/jpeg,image/webp"
+                                  onChange={(e) => {
+                                    const f = e.target.files?.[0];
+                                    if (f) setSinglePhoto(v.key, f);
+                                    e.target.value = '';
+                                  }}
+                                  className="hidden"
+                                />
+                              </label>
+                              {singlePhotoAssets[v.key] && (
+                                <button
+                                  type="button"
+                                  onClick={() => setSinglePhoto(v.key, null)}
+                                  title="Hapus foto"
+                                  className="flex h-9 w-9 items-center justify-center rounded-lg border border-zinc-200 text-zinc-500 hover:text-red-600 dark:border-zinc-700"
+                                >
+                                  <Trash2 className="h-4 w-4" />
+                                </button>
+                              )}
+                            </div>
+                          ) : v.type === 'date' ? (
+                            <div className="mt-1 flex items-center gap-2">
+                              <input
+                                type="date"
+                                value={singleValues[v.key] ?? ''}
+                                onChange={(e) => setSingleValue(v.key, e.target.value)}
+                                className="h-9 flex-1 rounded-lg border border-zinc-200 bg-white px-2.5 text-xs dark:border-zinc-700 dark:bg-zinc-950"
+                              />
+                              {singleValues[v.key] && (
+                                <span className="text-[11px] text-zinc-500">
+                                  {formatIndonesianDate(singleValues[v.key], v.dateConfig?.format)}
+                                </span>
+                              )}
+                            </div>
+                          ) : (
+                            <input
+                              type="text"
+                              value={singleValues[v.key] ?? ''}
+                              onChange={(e) => setSingleValue(v.key, e.target.value)}
+                              placeholder={
+                                v.type === 'counter' && v.counterConfig
+                                  ? `Otomatis: ${formatCounter(v.counterConfig, 0)}`
+                                  : `Masukkan ${v.displayLabel}...`
+                              }
+                              className="mt-1 h-9 w-full rounded-lg border border-zinc-200 bg-white px-3 text-sm text-zinc-900 placeholder:text-zinc-400 focus:border-indigo-500 focus:outline-none dark:border-zinc-700 dark:bg-zinc-950 dark:text-zinc-100"
+                            />
+                          )}
+                        </div>
+                      ))}
+                    </div>
+                  )}
+                </div>
+              ) : (
+                <>
+                  <ExcelUploadWizard />
+                  <BulkDataTablePanel />
+                </>
+              )}
+
+              {/* Quick Global summary shortcut */}
+              {globalVars.length > 0 && (
+                <div className="rounded-xl border border-zinc-200 bg-white p-3.5 dark:border-zinc-800 dark:bg-zinc-900">
+                  <div className="flex items-center justify-between">
+                    <span className="text-xs font-semibold text-zinc-800 dark:text-zinc-200">
+                      Ringkasan Variabel Global ({globalVars.length})
+                    </span>
+                    <button
+                      type="button"
+                      onClick={() => setLeftSection('config')}
+                      className="text-xs font-semibold text-indigo-600 hover:underline dark:text-indigo-400"
+                    >
+                      Ubah Nilai Global
+                    </button>
+                  </div>
+                  <div className="mt-2 space-y-1 text-[11px] text-zinc-600 dark:text-zinc-400">
+                    {globalVars.slice(0, 4).map((gv) => (
+                      <div key={gv.key} className="flex justify-between gap-2">
+                        <span className="text-zinc-500">{gv.displayLabel}</span>
+                        <span className="truncate font-medium text-zinc-800 dark:text-zinc-200">
+                          {gv.type === 'date'
+                            ? formatIndonesianDate(gv.globalValue, gv.dateConfig?.format) || '—'
+                            : gv.globalValue || '—'}
+                        </span>
+                      </div>
+                    ))}
+                  </div>
+                </div>
+              )}
+
+              <button
+                type="button"
+                onClick={() => setActiveTab('export')}
+                className="flex h-10 w-full items-center justify-center gap-2 rounded-xl bg-zinc-900 text-xs font-semibold text-white transition-colors hover:bg-zinc-800 dark:bg-zinc-100 dark:text-zinc-900 dark:hover:bg-zinc-200"
+              >
+                <span>Lanjut ke Tab 3: Ekspor HD</span>
+                <ArrowRight className="h-4 w-4" />
+              </button>
+            </>
+          )}
+        </div>
+      </section>
+
+      {/* Right Column: Live Certificate Preview */}
+      <section className="flex min-h-[420px] flex-1 flex-col overflow-hidden">
+        <LivePreviewPane />
+      </section>
+    </div>
+  );
+}
