@@ -12,6 +12,7 @@ import { VerifyCertificatePage } from '@/src/components/public/VerifyCertificate
 import { PublicPortalPage } from '@/src/components/public/PublicPortalPage';
 import { LegalPages } from '@/src/components/legal/LegalPages';
 import { PublicGalleryPage } from '@/src/components/gallery/PublicGalleryPage';
+import { PaymentResultPage } from '@/src/components/billing/PaymentResultPage';
 import { ToastContainer } from '@/src/components/ui/ToastContainer';
 import { OfflineIndicator } from '@/src/components/pwa/OfflineIndicator';
 
@@ -25,6 +26,8 @@ type AppRoute =
   | { page: 'admin' }
   | { page: 'verify'; code: string }
   | { page: 'portal'; slug: string }
+  | { page: 'payment_success' }
+  | { page: 'payment_failed' }
   | { page: 'terms' }
   | { page: 'privacy' }
   | { page: 'security' };
@@ -52,6 +55,12 @@ function parseRouteFromLocation(): AppRoute {
   if (path === '/dompet') return { page: 'wallet' };
   if (path === '/riwayat') return { page: 'history' };
   if (path === '/admin') return { page: 'admin' };
+  if (path === '/payment/success' || path === '/pembayaran/berhasil') {
+    return { page: 'payment_success' };
+  }
+  if (path === '/payment/failed' || path === '/pembayaran/gagal') {
+    return { page: 'payment_failed' };
+  }
   if (path === '/terms') return { page: 'terms' };
   if (path === '/privacy') return { page: 'privacy' };
   if (path === '/security') return { page: 'security' };
@@ -76,7 +85,8 @@ export default function App() {
   }, [initTheme, initAuthAndConfig]);
 
   const navigate = useCallback((path: string) => {
-    if (window.location.pathname !== path) {
+    const currentFull = `${window.location.pathname}${window.location.search}`;
+    if (currentFull !== path) {
       window.history.pushState({}, '', path);
     }
     setRoute(parseRouteFromLocation());
@@ -116,6 +126,10 @@ export default function App() {
         <VerifyCertificatePage code={route.code} onNavigate={navigate} />
       ) : route.page === 'portal' ? (
         <PublicPortalPage slug={route.slug} onNavigate={navigate} />
+      ) : route.page === 'payment_success' ? (
+        <PaymentResultPage status="success" onNavigate={navigate} />
+      ) : route.page === 'payment_failed' ? (
+        <PaymentResultPage status="failed" onNavigate={navigate} />
       ) : route.page === 'terms' || route.page === 'privacy' || route.page === 'security' ? (
         <LegalPages kind={route.page} onNavigate={navigate} />
       ) : (

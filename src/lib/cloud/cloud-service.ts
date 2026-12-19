@@ -264,35 +264,63 @@ export async function fetchMidtransGatewayStatus(): Promise<{
   configured: boolean;
   isProduction: boolean;
   clientKey: string;
+  apiReachable: boolean;
 }> {
   try {
-    const res = await fetch('/api/midtrans/status');
-    if (!res.ok) return { configured: false, isProduction: false, clientKey: '' };
-    return await res.json();
+    const res = await fetch('/api/midtrans/status', {
+      headers: { Accept: 'application/json' },
+    });
+    const contentType = res.headers.get('content-type') || '';
+    if (!res.ok || !contentType.includes('application/json')) {
+      return { configured: false, isProduction: false, clientKey: '', apiReachable: false };
+    }
+    const payload = (await res.json()) as {
+      configured?: boolean;
+      isProduction?: boolean;
+      clientKey?: string | null;
+    };
+    return {
+      configured: Boolean(payload.configured && payload.clientKey),
+      isProduction: Boolean(payload.isProduction),
+      clientKey: payload.clientKey || '',
+      apiReachable: true,
+    };
   } catch {
-    return { configured: false, isProduction: false, clientKey: '' };
+    return { configured: false, isProduction: false, clientKey: '', apiReachable: false };
   }
 }
 
 async function loadMidtransSnapScript(isProduction: boolean, clientKey: string): Promise<void> {
   if (typeof window === 'undefined') return;
-  const win = window as unknown as { snap?: { pay: (token: string, opts: Record<string, unknown>) => void } };
-  if (win.snap) return;
+  const win = window as unknown as {
+    snap?: { pay: (token: string, opts: Record<string, unknown>) => void };
+  };
+  const desiredSrc = isProduction
+    ? 'https://app.midtrans.com/snap/snap.js'
+    : 'https://app.sandbox.midtrans.com/snap/snap.js';
 
-  await new Promise<void>((resolve, reject) => {
-    const existing = document.getElementById('midtrans-snap-script');
-    if (existing) {
-      resolve();
+  const existing = document.getElementById('midtrans-snap-script') as HTMLScriptElement | null;
+  if (existing) {
+    if (
+      win.snap &&
+      existing.src === desiredSrc &&
+      existing.getAttribute('data-client-key') === clientKey
+    ) {
       return;
     }
+    existing.remove();
+  }
+
+  await new Promise<void>((resolve, reject) => {
     const script = document.createElement('script');
     script.id = 'midtrans-snap-script';
-    script.src = isProduction
-      ? 'https://app.midtrans.com/snap/snap.js'
-      : 'https://app.sandbox.midtrans.com/snap/snap.js';
+    script.src = desiredSrc;
     script.setAttribute('data-client-key', clientKey);
     script.onload = () => resolve();
-    script.onerror = () => reject(new Error('Gagal memuat skrip pembayaran Midtrans Snap.'));
+    script.onerror = () => {
+      script.remove();
+      reject(new Error('Gagal memuat skrip pembayaran Midtrans Snap.'));
+    };
     document.body.appendChild(script);
   });
 }
@@ -305,11 +333,18 @@ export async function startMidtransSnapPayment(params: {
   itemName: string;
 }): Promise<{ opened: boolean; fallbackReason?: string }> {
   const status = await fetchMidtransGatewayStatus();
+  if (!status.apiReachable) {
+    return {
+      opened: false,
+      fallbackReason:
+        'Endpoint API Midtrans (/api/midtrans/status) tidak merespons. Pastikan deployment server / Vercel Functions aktif. Pesanan tetap tercatat di antrean konfirmasi Admin.',
+    };
+  }
   if (!status.configured || !status.clientKey) {
     return {
       opened: false,
       fallbackReason:
-        'Midtrans Server Key belum dikonfigurasi di server. Pesanan tetap tercatat di antrean konfirmasi Admin.',
+        'MIDTRANS_SERVER_KEY dan MIDTRANS_CLIENT_KEY belum diatur pada Environment Variables server hosting. Pesanan tetap tercatat di antrean konfirmasi Admin.',
     };
   }
 
@@ -317,7 +352,8 @@ export async function startMidtransSnapPayment(params: {
   if (!idToken) {
     return {
       opened: false,
-      fallbackReason: 'Sesi login Anda tidak ditemukan. Silakan masuk ulang untuk membayar via Midtrans.',
+      fallbackReason:
+        'Sesi login Anda tidak ditemukan. Silakan masuk ulang untuk membayar via Midtrans.',
     };
   }
 
@@ -329,13 +365,20 @@ export async function startMidtransSnapPayment(params: {
     },
     body: JSON.stringify(params),
   });
-  const data = await res.json();
+  let data: { token?: string; error?: string } = {};
+  try {
+    data = (await res.json()) as { token?: string; error?: string };
+  } catch {
+    data = {};
+  }
   if (!res.ok || !data?.token) {
     return {
       opened: false,
       fallbackReason: data?.error || 'Midtrans tidak mengembalikan token Snap.',
     };
   }
+
+  const snapToken = data.token;
 
   await loadMidtransSnapScript(status.isProduction, status.clientKey);
   const win = window as unknown as {
@@ -356,11 +399,32 @@ export async function startMidtransSnapPayment(params: {
     return { opened: false, fallbackReason: 'Midtrans Snap belum tersedia di browser.' };
   }
 
+  const navigatePaymentResult = (path: string) => {
+    if (typeof window === 'undefined') return;
+    window.history.pushState({}, '', path);
+    window.dispatchEvent(new PopStateEvent('popstate'));
+  };
+
   return await new Promise((resolve) => {
-    win.snap!.pay(data.token, {
-      onSuccess: () => resolve({ opened: true }),
-      onPending: () => resolve({ opened: true }),
-      onError: () => resolve({ opened: true }),
+    win.snap!.pay(snapToken, {
+      onSuccess: () => {
+        navigatePaymentResult(
+          `/payment/success?order_id=${encodeURIComponent(params.orderId)}&status_code=200&transaction_status=settlement`
+        );
+        resolve({ opened: true });
+      },
+      onPending: () => {
+        navigatePaymentResult(
+          `/payment/success?order_id=${encodeURIComponent(params.orderId)}&status_code=201&transaction_status=pending`
+        );
+        resolve({ opened: true });
+      },
+      onError: () => {
+        navigatePaymentResult(
+          `/payment/failed?order_id=${encodeURIComponent(params.orderId)}&status_code=400&transaction_status=failure`
+        );
+        resolve({ opened: true });
+      },
       onClose: () => resolve({ opened: true }),
     });
   });
