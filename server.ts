@@ -8,7 +8,7 @@ import {
   handleMidtransCreateSnap,
   handleMidtransStatus,
   handleMidtransWebhook,
-} from './api/_shared';
+} from './api/_shared.js';
 
 const PORT = Number(process.env.PORT || 3000);
 const isProduction = process.env.NODE_ENV === 'production';

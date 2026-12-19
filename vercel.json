@@ -1,7 +1,7 @@
 {
   "rewrites": [
     {
-      "source": "/((?!api/|assets/|icons/|manifest\\.webmanifest|sw\\.js|workbox-|registerSW\\.js).*)",
+      "source": "/((?!api(?:/|$)|assets/|icons/|manifest\\.webmanifest|sw\\.js|workbox-|registerSW\\.js|favicon\\.svg|apple-touch-icon\\.png|pwa-|midtrans-logo-|pdf\\.worker\\.min\\.mjs).*)",
       "destination": "/index.html"
     }
   ]

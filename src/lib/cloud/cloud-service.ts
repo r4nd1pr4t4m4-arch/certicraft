@@ -265,14 +265,22 @@ export async function fetchMidtransGatewayStatus(): Promise<{
   isProduction: boolean;
   clientKey: string;
   apiReachable: boolean;
+  diagnostic?: string;
 }> {
   try {
     const res = await fetch('/api/midtrans/status', {
+      cache: 'no-store',
       headers: { Accept: 'application/json' },
     });
     const contentType = res.headers.get('content-type') || '';
     if (!res.ok || !contentType.includes('application/json')) {
-      return { configured: false, isProduction: false, clientKey: '', apiReachable: false };
+      return {
+        configured: false,
+        isProduction: false,
+        clientKey: '',
+        apiReachable: false,
+        diagnostic: `HTTP ${res.status}${contentType ? ` (${contentType.split(';')[0]})` : ''}`,
+      };
     }
     const payload = (await res.json()) as {
       configured?: boolean;
@@ -285,8 +293,14 @@ export async function fetchMidtransGatewayStatus(): Promise<{
       clientKey: payload.clientKey || '',
       apiReachable: true,
     };
-  } catch {
-    return { configured: false, isProduction: false, clientKey: '', apiReachable: false };
+  } catch (err) {
+    return {
+      configured: false,
+      isProduction: false,
+      clientKey: '',
+      apiReachable: false,
+      diagnostic: err instanceof Error ? err.message : 'network error',
+    };
   }
 }
 
@@ -334,10 +348,10 @@ export async function startMidtransSnapPayment(params: {
 }): Promise<{ opened: boolean; fallbackReason?: string }> {
   const status = await fetchMidtransGatewayStatus();
   if (!status.apiReachable) {
+    const detail = status.diagnostic ? ` [${status.diagnostic}]` : '';
     return {
       opened: false,
-      fallbackReason:
-        'Endpoint API Midtrans (/api/midtrans/status) tidak merespons. Pastikan deployment server / Vercel Functions aktif. Pesanan tetap tercatat di antrean konfirmasi Admin.',
+      fallbackReason: `Endpoint API Midtrans (/api/midtrans/status) tidak merespons${detail}. Pastikan perubahan terbaru sudah di-deploy ulang ke Vercel dan Vercel Functions aktif. Pesanan tetap tercatat di antrean konfirmasi Admin.`,
     };
   }
   if (!status.configured || !status.clientKey) {

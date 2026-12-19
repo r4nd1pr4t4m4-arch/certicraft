@@ -11,9 +11,26 @@ export interface ApiRequest {
 }
 
 export interface ApiResponse {
-  status: (code: number) => ApiResponse;
-  json: (body: unknown) => unknown;
+  status?: (code: number) => ApiResponse;
+  json?: (body: unknown) => unknown;
+  statusCode?: number;
   setHeader: (name: string, value: string) => unknown;
+  end?: (chunk?: string) => unknown;
+}
+
+function sendJson(res: ApiResponse, statusCode: number, body: unknown): void {
+  res.setHeader('Content-Type', 'application/json; charset=utf-8');
+  if (typeof res.status === 'function') {
+    const next = res.status(statusCode);
+    if (typeof next.json === 'function') {
+      next.json(body);
+      return;
+    }
+  }
+  res.statusCode = statusCode;
+  if (typeof res.end === 'function') {
+    res.end(JSON.stringify(body));
+  }
 }
 
 const DEFAULT_FIREBASE_PROJECT_ID = 'laughing-notch-j3x0l';
@@ -157,6 +174,14 @@ export function getTrustedClientIp(req: ApiRequest): string {
 
 function parseJsonBody(req: ApiRequest): Record<string, unknown> {
   if (!req.body) return {};
+  if (Buffer.isBuffer(req.body)) {
+    try {
+      const parsed = JSON.parse(req.body.toString('utf8'));
+      return parsed && typeof parsed === 'object' ? (parsed as Record<string, unknown>) : {};
+    } catch {
+      return {};
+    }
+  }
   if (typeof req.body === 'string') {
     try {
       const parsed = JSON.parse(req.body);
@@ -193,6 +218,7 @@ export function checkRateLimit(req: ApiRequest, maxRequests = 45, windowMs = 60_
 export function setSecurityHeaders(res: ApiResponse): void {
   res.setHeader('X-Content-Type-Options', 'nosniff');
   res.setHeader('Referrer-Policy', 'strict-origin-when-cross-origin');
+  res.setHeader('Cache-Control', 'no-store, no-cache, must-revalidate');
 }
 
 export function getMidtransConfig() {
@@ -231,12 +257,12 @@ async function authenticateRequest(
   const authHeader = getHeaderString(req, 'authorization');
   const match = /^Bearer\s+(.+)$/i.exec(authHeader.trim());
   if (!match) {
-    res.status(401).json({ error: 'Autentikasi diperlukan. Silakan masuk terlebih dahulu.' });
+    sendJson(res, 401, { error: 'Autentikasi diperlukan. Silakan masuk terlebih dahulu.' });
     return null;
   }
   const verified = await verifyFirebaseIdToken(match[1].trim());
   if (!verified || !verified.emailVerified) {
-    res.status(401).json({ error: 'Token sesi tidak valid atau email belum terverifikasi.' });
+    sendJson(res, 401, { error: 'Token sesi tidak valid atau email belum terverifikasi.' });
     return null;
   }
   return verified;
@@ -245,11 +271,11 @@ async function authenticateRequest(
 export function handleMidtransStatus(req: ApiRequest, res: ApiResponse): void {
   setSecurityHeaders(res);
   if (req.method && req.method !== 'GET') {
-    res.status(405).json({ error: 'Metode tidak diizinkan.' });
+    sendJson(res, 405, { error: 'Metode tidak diizinkan.' });
     return;
   }
   const cfg = getMidtransConfig();
-  res.status(200).json({
+  sendJson(res, 200, {
     configured: cfg.configured,
     isProduction: cfg.isProduction,
     clientKey: cfg.configured ? cfg.clientKey : null,
@@ -263,11 +289,11 @@ export async function handleMidtransCreateSnap(
 ): Promise<void> {
   setSecurityHeaders(res);
   if (req.method && req.method !== 'POST') {
-    res.status(405).json({ error: 'Metode tidak diizinkan.' });
+    sendJson(res, 405, { error: 'Metode tidak diizinkan.' });
     return;
   }
   if (!checkRateLimit(req)) {
-    res.status(429).json({
+    sendJson(res, 429, {
       error: 'Terlalu banyak permintaan dari jaringan Anda. Coba lagi sebentar lagi.',
     });
     return;
@@ -278,7 +304,7 @@ export async function handleMidtransCreateSnap(
 
   const cfg = getMidtransConfig();
   if (!cfg.configured) {
-    res.status(503).json({
+    sendJson(res, 503, {
       configured: false,
       error:
         'Midtrans Server Key belum dikonfigurasi pada Environment Variables server (MIDTRANS_SERVER_KEY & MIDTRANS_CLIENT_KEY). Gunakan Konfirmasi Manual atau Saldo Akun.',
@@ -302,11 +328,11 @@ export async function handleMidtransCreateSnap(
     (typeof body.customerEmail === 'string' ? body.customerEmail.trim().slice(0, 160) : '');
 
   if (!orderId || !/^[a-zA-Z0-9_-]{4,64}$/.test(orderId)) {
-    res.status(400).json({ error: 'Format orderId tidak valid.' });
+    sendJson(res, 400, { error: 'Format orderId tidak valid.' });
     return;
   }
   if (!Number.isFinite(grossAmount) || grossAmount < 1000 || grossAmount > 100_000_000) {
-    res.status(400).json({ error: 'Nominal pembayaran Midtrans minimal Rp 1.000.' });
+    sendJson(res, 400, { error: 'Nominal pembayaran Midtrans minimal Rp 1.000.' });
     return;
   }
 
@@ -367,32 +393,32 @@ export async function handleMidtransCreateSnap(
     };
 
     if (!midtransRes.ok || !payload.token) {
-      res.status(502).json({
+      sendJson(res, 502, {
         error: payload.error_messages?.join('; ') || 'Midtrans menolak pembuatan transaksi.',
       });
       return;
     }
 
-    res.status(200).json({
+    sendJson(res, 200, {
       token: payload.token,
       redirectUrl: payload.redirect_url || null,
       clientKey: cfg.clientKey,
       snapJsUrl: cfg.snapJsUrl,
     });
   } catch {
-    res.status(502).json({ error: 'Gagal menghubungi server Midtrans.' });
+    sendJson(res, 502, { error: 'Gagal menghubungi server Midtrans.' });
   }
 }
 
 export function handleMidtransWebhook(req: ApiRequest, res: ApiResponse): void {
   setSecurityHeaders(res);
   if (req.method && req.method !== 'POST') {
-    res.status(405).json({ error: 'Metode tidak diizinkan.' });
+    sendJson(res, 405, { error: 'Metode tidak diizinkan.' });
     return;
   }
   const cfg = getMidtransConfig();
   if (!cfg.configured) {
-    res.status(503).json({ error: 'Midtrans webhook belum dikonfigurasi.' });
+    sendJson(res, 503, { error: 'Midtrans webhook belum dikonfigurasi.' });
     return;
   }
 
@@ -403,7 +429,7 @@ export function handleMidtransWebhook(req: ApiRequest, res: ApiResponse): void {
   const signatureKey = typeof body.signature_key === 'string' ? body.signature_key : '';
 
   if (!orderId || !statusCode || !grossAmount || !signatureKey) {
-    res.status(400).json({ error: 'Payload webhook tidak lengkap.' });
+    sendJson(res, 400, { error: 'Payload webhook tidak lengkap.' });
     return;
   }
 
@@ -413,11 +439,11 @@ export function handleMidtransWebhook(req: ApiRequest, res: ApiResponse): void {
     .digest('hex');
 
   if (!timingSafeHexEqual(expectedSig, signatureKey)) {
-    res.status(403).json({ error: 'Tanda tangan Midtrans tidak valid.' });
+    sendJson(res, 403, { error: 'Tanda tangan Midtrans tidak valid.' });
     return;
   }
 
-  res.status(200).json({
+  sendJson(res, 200, {
     received: true,
     orderId,
     transactionStatus:
@@ -428,11 +454,11 @@ export function handleMidtransWebhook(req: ApiRequest, res: ApiResponse): void {
 export async function handleIpFingerprint(req: ApiRequest, res: ApiResponse): Promise<void> {
   setSecurityHeaders(res);
   if (req.method && req.method !== 'POST') {
-    res.status(405).json({ error: 'Metode tidak diizinkan.' });
+    sendJson(res, 405, { error: 'Metode tidak diizinkan.' });
     return;
   }
   if (!checkRateLimit(req)) {
-    res.status(429).json({
+    sendJson(res, 429, {
       error: 'Terlalu banyak permintaan dari jaringan Anda. Coba lagi sebentar lagi.',
     });
     return;
@@ -444,7 +470,7 @@ export async function handleIpFingerprint(req: ApiRequest, res: ApiResponse): Pr
   const body = parseJsonBody(req);
   const templateId = typeof body.templateId === 'string' ? body.templateId.trim() : '';
   if (!templateId || !/^[a-zA-Z0-9_-]{4,64}$/.test(templateId)) {
-    res.status(400).json({ error: 'Format templateId tidak valid.' });
+    sendJson(res, 400, { error: 'Format templateId tidak valid.' });
     return;
   }
 
@@ -455,5 +481,5 @@ export async function handleIpFingerprint(req: ApiRequest, res: ApiResponse): Pr
     .digest('hex')
     .slice(0, 32);
 
-  res.status(200).json({ ipHash });
+  sendJson(res, 200, { ipHash });
 }
