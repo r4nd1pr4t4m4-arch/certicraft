@@ -1,5 +1,16 @@
 import { useEffect, useState } from 'react';
-import { Copy, Download, Trash2, ArrowUpRight, RotateCw } from 'lucide-react';
+import {
+  Copy,
+  Download,
+  Trash2,
+  ArrowUpRight,
+  RotateCw,
+  CloudUpload,
+  Cloud,
+  Loader2,
+  Globe,
+  Lock,
+} from 'lucide-react';
 import type { TemplateRecord } from '@/src/types/template';
 import { renderTemplateThumbnailBlob } from '@/src/lib/export/render-pipeline';
 import { frameSvgToDataUrl } from '@/src/lib/frames/built-in-frames';
@@ -11,6 +22,10 @@ interface TemplateCardProps {
   onDuplicate: (id: string) => void;
   onExportPack: (id: string) => void;
   onDelete: (tpl: TemplateRecord) => void;
+  onSyncCloud?: (tpl: TemplateRecord) => void;
+  onPublishPublic?: (tpl: TemplateRecord) => void;
+  isSyncedToCloud?: boolean;
+  syncing?: boolean;
 }
 
 export function TemplateCard({
@@ -19,12 +34,16 @@ export function TemplateCard({
   onDuplicate,
   onExportPack,
   onDelete,
+  onSyncCloud,
+  onPublishPublic,
+  isSyncedToCloud,
+  syncing,
 }: TemplateCardProps) {
-  const [previewPageIdx, setPreviewPageIdx] = useState<0 | 1>(0);
+  const [previewPageIdx, setPreviewPageIdx] = useState<number>(0);
   const [thumbUrl, setThumbUrl] = useState<string | null>(null);
   const hasTwoPages = template.pages.length >= 2;
 
-  const safePageIdx: 0 | 1 = hasTwoPages ? previewPageIdx : 0;
+  const safePageIdx = hasTwoPages ? Math.min(previewPageIdx, template.pages.length - 1) : 0;
 
   useEffect(() => {
     if (!hasTwoPages && previewPageIdx !== 0) {
@@ -155,6 +174,53 @@ export function TemplateCard({
           </span>
 
           <div className="flex items-center gap-1">
+            {onPublishPublic && (
+              <button
+                type="button"
+                onClick={() => onPublishPublic(template)}
+                title={
+                  template.isRemixLocked
+                    ? 'Salinan Galeri Publik (Proteksi Remix: tidak dapat dipublikasikan ulang)'
+                    : 'Bagikan ke Galeri Template Publik & Raih Komisi'
+                }
+                className={`flex h-8 w-8 items-center justify-center rounded-md transition-colors ${
+                  template.isRemixLocked
+                    ? 'text-amber-600 hover:bg-amber-50 dark:text-amber-400 dark:hover:bg-amber-950/30'
+                    : 'text-zinc-500 hover:bg-emerald-50 hover:text-emerald-600 dark:text-zinc-400 dark:hover:bg-emerald-950/40 dark:hover:text-emerald-400'
+                }`}
+              >
+                {template.isRemixLocked ? (
+                  <Lock className="h-3.5 w-3.5" />
+                ) : (
+                  <Globe className="h-3.5 w-3.5" />
+                )}
+              </button>
+            )}
+            {onSyncCloud && (
+              <button
+                type="button"
+                disabled={syncing}
+                onClick={() => onSyncCloud(template)}
+                title={
+                  isSyncedToCloud
+                    ? 'Perbarui Salinan di Cloud myCertiCraft'
+                    : 'Sinkronkan ke Cloud myCertiCraft'
+                }
+                className={`flex h-8 w-8 items-center justify-center rounded-md transition-colors disabled:opacity-50 ${
+                  isSyncedToCloud
+                    ? 'text-indigo-600 hover:bg-indigo-50 dark:text-indigo-400 dark:hover:bg-indigo-950/40'
+                    : 'text-zinc-500 hover:bg-zinc-100 hover:text-indigo-600 dark:text-zinc-400 dark:hover:bg-zinc-800 dark:hover:text-indigo-400'
+                }`}
+              >
+                {syncing ? (
+                  <Loader2 className="h-3.5 w-3.5 animate-spin" />
+                ) : isSyncedToCloud ? (
+                  <Cloud className="h-3.5 w-3.5" />
+                ) : (
+                  <CloudUpload className="h-3.5 w-3.5" />
+                )}
+              </button>
+            )}
             <button
               type="button"
               onClick={() => onDuplicate(template.id)}

@@ -1,13 +1,15 @@
 import { useMemo, useState } from 'react';
-import { Search, AlertTriangle, Trash2, Eye, UserPlus, CheckCircle2 } from 'lucide-react';
+import { Search, AlertTriangle, Trash2, Eye, UserPlus, CheckCircle2, Sparkles } from 'lucide-react';
 import { useEditorStore } from '@/src/store/useEditorStore';
 import { useSessionStore } from '@/src/store/useSessionStore';
+import { useUiStore } from '@/src/store/useThemeStore';
 import { getActiveVariableKeys } from '@/src/lib/variables/parser';
 import {
   findEmptyCellIssues,
   findMissingPhotos,
   resolveBulkPhotoBlob,
 } from '@/src/lib/excel/validator';
+import { isLikelyNameKey, normalizeIndonesianName } from '@/src/lib/utils/indonesian-name';
 
 export function BulkDataTablePanel() {
   const { template } = useEditorStore();
@@ -20,6 +22,7 @@ export function BulkDataTablePanel() {
     updateBulkCell,
     deleteBulkRow,
   } = useSessionStore();
+  const { toast } = useUiStore();
 
   const [query, setQuery] = useState('');
   const [onlyIssues, setOnlyIssues] = useState(false);
@@ -64,13 +67,39 @@ export function BulkDataTablePanel() {
     addBulkRow(initial);
   };
 
+  const handleNormalizeIndonesianNames = () => {
+    const nameCols = recipientVars.filter((v) => v.type === 'text' && isLikelyNameKey(v.key));
+    const targetCols =
+      nameCols.length > 0 ? nameCols : recipientVars.filter((v) => v.type === 'text').slice(0, 1);
+    if (targetCols.length === 0) return;
+
+    let changedCount = 0;
+    for (const row of bulkRows) {
+      for (const col of targetCols) {
+        const current = row.values[col.key] ?? '';
+        if (!current.trim()) continue;
+        const normalized = normalizeIndonesianName(current);
+        if (normalized !== current) {
+          updateBulkCell(row.rowId, col.key, normalized);
+          changedCount += 1;
+        }
+      }
+    }
+    toast(
+      changedCount > 0
+        ? `${changedCount} nama & gelar Indonesia berhasil dirapikan sesuai kaidah EYD.`
+        : 'Seluruh nama & gelar peserta sudah rapi.',
+      'success'
+    );
+  };
+
   return (
     <div className="rounded-xl border border-zinc-200 bg-white p-3.5 dark:border-zinc-800 dark:bg-zinc-900">
       <div className="flex flex-wrap items-center justify-between gap-2">
         <h3 className="text-xs font-semibold text-zinc-900 tabular-nums dark:text-zinc-100">
           Daftar Peserta Interaktif ({indexedRows.length}/{bulkRows.length})
         </h3>
-        <div className="flex items-center gap-1.5">
+        <div className="flex flex-wrap items-center gap-1.5">
           {issueRowIds.size > 0 && (
             <button
               type="button"
@@ -85,6 +114,15 @@ export function BulkDataTablePanel() {
               <span>Perlu Cek ({issueRowIds.size})</span>
             </button>
           )}
+          <button
+            type="button"
+            onClick={handleNormalizeIndonesianNames}
+            title="Rapikan kapitalisasi nama & gelar akademik Indonesia (Dr., Prof., S.Kom., M.T., Sp.A., dll.)"
+            className="inline-flex h-7 items-center gap-1 rounded-md border border-emerald-200 bg-emerald-50 px-2 text-[11px] font-semibold text-emerald-700 transition-colors hover:bg-emerald-100 whitespace-nowrap dark:border-emerald-900/60 dark:bg-emerald-950/50 dark:text-emerald-300"
+          >
+            <Sparkles className="h-3 w-3" />
+            <span>Rapikan Nama &amp; Gelar</span>
+          </button>
           <button
             type="button"
             onClick={handleAddRow}

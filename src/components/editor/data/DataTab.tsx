@@ -1,16 +1,22 @@
 import { useState } from 'react';
-import { User, Users, Upload, Trash2, ArrowRight, Eye, FileSpreadsheet } from 'lucide-react';
+import { User, Users, Upload, Trash2, ArrowRight, Eye, FileSpreadsheet, Sparkles } from 'lucide-react';
 import { useEditorStore } from '@/src/store/useEditorStore';
 import { useSessionStore } from '@/src/store/useSessionStore';
+import { useUiStore } from '@/src/store/useThemeStore';
 import { getActiveVariableKeys } from '@/src/lib/variables/parser';
 import { formatCounter } from '@/src/lib/variables/counter';
 import { formatIndonesianDate, toIsoDateInputValue } from '@/src/lib/variables/date-id';
+import { isLikelyNameKey, normalizeIndonesianName } from '@/src/lib/utils/indonesian-name';
 import { VariableConfigPanel } from './VariableConfigPanel';
 import { ExcelUploadWizard } from './ExcelUploadWizard';
 import { BulkDataTablePanel } from './BulkDataTablePanel';
 import { LivePreviewPane } from './LivePreviewPane';
 
-export function DataTab() {
+interface DataTabProps {
+  onNavigate?: (path: string) => void;
+}
+
+export function DataTab({ onNavigate }: DataTabProps) {
   const { template, setActiveTab } = useEditorStore();
   const {
     mode,
@@ -22,6 +28,7 @@ export function DataTab() {
     setSingleValue,
     setSinglePhoto,
   } = useSessionStore();
+  const { toast } = useUiStore();
   const [leftSection, setLeftSection] = useState<'input' | 'config'>('input');
   const [mobilePane, setMobilePane] = useState<'form' | 'preview'>('form');
 
@@ -146,9 +153,39 @@ export function DataTab() {
                     <h3 className="text-xs font-semibold text-zinc-900 dark:text-zinc-100">
                       Formulir Penerima (Satuan)
                     </h3>
-                    <span className="text-[11px] text-zinc-500 whitespace-nowrap">
-                      Auto-save aktif
-                    </span>
+                    <button
+                      type="button"
+                      onClick={() => {
+                        const nameVars = recipientVars.filter(
+                          (v) => v.type === 'text' && isLikelyNameKey(v.key)
+                        );
+                        const targets =
+                          nameVars.length > 0
+                            ? nameVars
+                            : recipientVars.filter((v) => v.type === 'text').slice(0, 1);
+                        let changed = 0;
+                        for (const v of targets) {
+                          const raw = singleValues[v.key] ?? '';
+                          if (!raw.trim()) continue;
+                          const next = normalizeIndonesianName(raw);
+                          if (next !== raw) {
+                            setSingleValue(v.key, next);
+                            changed += 1;
+                          }
+                        }
+                        toast(
+                          changed > 0
+                            ? 'Nama & gelar Indonesia berhasil dirapikan.'
+                            : 'Format nama & gelar sudah rapi.',
+                          'success'
+                        );
+                      }}
+                      title="Rapikan kapitalisasi nama & gelar akademik Indonesia"
+                      className="inline-flex h-6 items-center gap-1 rounded border border-emerald-200 bg-emerald-50 px-2 text-[10px] font-semibold text-emerald-700 hover:bg-emerald-100 whitespace-nowrap dark:border-emerald-900/60 dark:bg-emerald-950/50 dark:text-emerald-300"
+                    >
+                      <Sparkles className="h-3 w-3" />
+                      <span>Rapikan Gelar</span>
+                    </button>
                   </div>
 
                   {recipientVars.length === 0 ? (
@@ -235,7 +272,7 @@ export function DataTab() {
                 </div>
               ) : (
                 <>
-                  <ExcelUploadWizard />
+                  <ExcelUploadWizard onNavigate={onNavigate} />
                   <BulkDataTablePanel />
                 </>
               )}

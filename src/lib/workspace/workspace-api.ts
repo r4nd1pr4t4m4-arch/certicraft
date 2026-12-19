@@ -1,0 +1,462 @@
+import type { ParsedWorkbookInfo } from '@/src/lib/excel/parser';
+import {
+  clearWorkspaceAccessToken,
+  WorkspaceAuthError,
+} from '@/src/lib/workspace/google-workspace-auth';
+
+async function assertGoogleApiOk(res: Response, contextLabel: string): Promise<void> {
+  if (res.ok) return;
+
+  let detail = '';
+  try {
+    const body = (await res.json()) as {
+      error?: { message?: string; status?: string };
+    };
+    detail = body.error?.message || '';
+  } catch {
+    // ignore non-json error body
+  }
+
+  if (res.status === 401) {
+    clearWorkspaceAccessToken();
+    throw new WorkspaceAuthError(
+      `Sesi akses Google Workspace telah berakhir (${contextLabel}). Silakan hubungkan kembali akun Google Anda.`,
+      401
+    );
+  }
+
+  if (res.status === 403) {
+    const lower = detail.toLowerCase();
+    if (
+      lower.includes('insufficient') ||
+      lower.includes('scope') ||
+      lower.includes('permission')
+    ) {
+      throw new WorkspaceAuthError(
+        `Izin Google Workspace belum lengkap untuk ${contextLabel}. Hubungkan ulang akun Google dan centang seluruh izin yang diminta.`,
+        403
+      );
+    }
+    throw new Error(
+      detail
+        ? `Akses ditolak (${contextLabel}): ${detail}`
+        : `Akses ditolak (${contextLabel}). Pastikan akun Google Anda memiliki izin ke file tersebut.`
+    );
+  }
+
+  if (res.status === 404) {
+    throw new Error(
+      `Data tidak ditemukan (${contextLabel}). Periksa kembali tautan atau ID yang dimasukkan.`
+    );
+  }
+
+  throw new Error(detail || `Gagal menghubungi ${contextLabel} (HTTP ${res.status}).`);
+}
+
+// ============================================================================
+// 1. GOOGLE SHEETS API (Read-Only Direct Import)
+// ============================================================================
+
+export function parseSpreadsheetId(rawInput: string): string | null {
+  const trimmed = rawInput.trim();
+  if (!trimmed) return null;
+
+  // Match full Google Sheets URL: https://docs.google.com/spreadsheets/d/<ID>/...
+  const urlMatch = trimmed.match(/\/spreadsheets\/d\/([a-zA-Z0-9-_]{15,})/);
+  if (urlMatch?.[1]) {
+    return urlMatch[1];
+  }
+
+  // Match raw spreadsheet ID directly
+  if (/^[a-zA-Z0-9-_]{15,120}$/.test(trimmed)) {
+    return trimmed;
+  }
+
+  return null;
+}
+
+export interface GoogleSpreadsheetMeta {
+  spreadsheetId: string;
+  title: string;
+  sheetNames: string[];
+}
+
+export async function fetchGoogleSpreadsheetMeta(
+  accessToken: string,
+  spreadsheetId: string
+): Promise<GoogleSpreadsheetMeta> {
+  const url = `https://sheets.googleapis.com/v4/spreadsheets/${encodeURIComponent(
+    spreadsheetId
+  )}?fields=spreadsheetId,properties.title,sheets.properties.title`;
+
+  const res = await fetch(url, {
+    headers: {
+      Authorization: `Bearer ${accessToken}`,
+    },
+  });
+  await assertGoogleApiOk(res, 'Google Sheets');
+
+  const data = (await res.json()) as {
+    spreadsheetId?: string;
+    properties?: { title?: string };
+    sheets?: Array<{ properties?: { title?: string } }>;
+  };
+
+  const sheetNames = (data.sheets ?? [])
+    .map((s) => s.properties?.title?.trim() || '')
+    .filter(Boolean);
+
+  if (sheetNames.length === 0) {
+    throw new Error('Spreadsheet ini tidak memiliki tab sheet yang dapat dibaca.');
+  }
+
+  return {
+    spreadsheetId: data.spreadsheetId || spreadsheetId,
+    title: data.properties?.title || 'Google Spreadsheet',
+    sheetNames,
+  };
+}
+
+function escapeA1SheetTitle(title: string): string {
+  return `'${title.replace(/'/g, "''")}'`;
+}
+
+export async function fetchGoogleSheetValues(
+  accessToken: string,
+  spreadsheetId: string,
+  sheetTitle: string
+): Promise<string[][]> {
+  const range = encodeURIComponent(escapeA1SheetTitle(sheetTitle));
+  const url = `https://sheets.googleapis.com/v4/spreadsheets/${encodeURIComponent(
+    spreadsheetId
+  )}/values/${range}?valueRenderOption=FORMATTED_VALUE`;
+
+  const res = await fetch(url, {
+    headers: {
+      Authorization: `Bearer ${accessToken}`,
+    },
+  });
+  await assertGoogleApiOk(res, `Google Sheets (${sheetTitle})`);
+
+  const data = (await res.json()) as {
+    values?: unknown[][];
+  };
+
+  return (data.values ?? []).map((row) =>
+    Array.isArray(row) ? row.map((cell) => (cell == null ? '' : String(cell).trim())) : []
+  );
+}
+
+/**
+ * Memuat tab terpilih dari Google Sheets ke format ParsedWorkbookInfo agar langsung
+ * kompatibel dengan Sheet Picker, Header Row Picker, dan Column Mapper bawaan.
+ */
+export async function loadGoogleSheetTabAsWorkbook(
+  accessToken: string,
+  meta: GoogleSpreadsheetMeta,
+  selectedTab: string
+): Promise<ParsedWorkbookInfo> {
+  const matrix = await fetchGoogleSheetValues(accessToken, meta.spreadsheetId, selectedTab);
+  if (matrix.length === 0) {
+    throw new Error(`Tab "${selectedTab}" kosong dan belum memiliki baris data.`);
+  }
+  return {
+    fileName: `${meta.title} — ${selectedTab}`,
+    sheetNames: [selectedTab],
+    sheets: {
+      [selectedTab]: matrix,
+    },
+  };
+}
+
+// ============================================================================
+// 2. GOOGLE DRIVE API (Archive Folder + Upload PDF + Shareable WhatsApp Links)
+// ============================================================================
+
+export interface DriveFolderResult {
+  id: string;
+  name: string;
+  webViewLink: string;
+}
+
+export interface DriveUploadedFileResult {
+  id: string;
+  name: string;
+  webViewLink: string;
+  webContentLink?: string;
+  shareable: boolean;
+}
+
+export async function createDriveFolder(
+  accessToken: string,
+  folderName: string
+): Promise<DriveFolderResult> {
+  const safeName = folderName.trim().slice(0, 120) || 'Arsip Sertifikat myCertiCraft';
+  const res = await fetch(
+    'https://www.googleapis.com/drive/v3/files?fields=id,name,webViewLink',
+    {
+      method: 'POST',
+      headers: {
+        Authorization: `Bearer ${accessToken}`,
+        'Content-Type': 'application/json',
+      },
+      body: JSON.stringify({
+        name: safeName,
+        mimeType: 'application/vnd.google-apps.folder',
+      }),
+    }
+  );
+  await assertGoogleApiOk(res, 'Google Drive (Buat Folder)');
+  const data = (await res.json()) as {
+    id: string;
+    name: string;
+    webViewLink?: string;
+  };
+  return {
+    id: data.id,
+    name: data.name,
+    webViewLink: data.webViewLink || `https://drive.google.com/drive/folders/${data.id}`,
+  };
+}
+
+export async function uploadPdfToDriveFolder(params: {
+  accessToken: string;
+  folderId: string;
+  filename: string;
+  pdfBlob: Blob;
+  makeAnyoneReader: boolean;
+}): Promise<DriveUploadedFileResult> {
+  const { accessToken, folderId, filename, pdfBlob, makeAnyoneReader } = params;
+
+  const boundary = `mycerticraft_${Date.now().toString(36)}_${Math.random().toString(36).slice(2, 8)}`;
+  const metadata = {
+    name: filename,
+    mimeType: 'application/pdf',
+    parents: [folderId],
+  };
+
+  const pdfBytes = new Uint8Array(await pdfBlob.arrayBuffer());
+  const headerPart = new TextEncoder().encode(
+    `--${boundary}\r\nContent-Type: application/json; charset=UTF-8\r\n\r\n${JSON.stringify(
+      metadata
+    )}\r\n--${boundary}\r\nContent-Type: application/pdf\r\n\r\n`
+  );
+  const footerPart = new TextEncoder().encode(`\r\n--${boundary}--`);
+
+  const multipartBody = new Uint8Array(headerPart.length + pdfBytes.length + footerPart.length);
+  multipartBody.set(headerPart, 0);
+  multipartBody.set(pdfBytes, headerPart.length);
+  multipartBody.set(footerPart, headerPart.length + pdfBytes.length);
+
+  const uploadRes = await fetch(
+    'https://www.googleapis.com/upload/drive/v3/files?uploadType=multipart&fields=id,name,webViewLink,webContentLink',
+    {
+      method: 'POST',
+      headers: {
+        Authorization: `Bearer ${accessToken}`,
+        'Content-Type': `multipart/related; boundary=${boundary}`,
+      },
+      body: multipartBody,
+    }
+  );
+  await assertGoogleApiOk(uploadRes, `Google Drive (Unggah ${filename})`);
+
+  const uploaded = (await uploadRes.json()) as {
+    id: string;
+    name: string;
+    webViewLink?: string;
+    webContentLink?: string;
+  };
+
+  let shareable = false;
+  if (makeAnyoneReader) {
+    const permRes = await fetch(
+      `https://www.googleapis.com/drive/v3/files/${encodeURIComponent(uploaded.id)}/permissions`,
+      {
+        method: 'POST',
+        headers: {
+          Authorization: `Bearer ${accessToken}`,
+          'Content-Type': 'application/json',
+        },
+        body: JSON.stringify({
+          role: 'reader',
+          type: 'anyone',
+        }),
+      }
+    );
+    if (permRes.ok) {
+      shareable = true;
+    } else if (permRes.status === 401) {
+      await assertGoogleApiOk(permRes, 'Google Drive (Izin Tautan)');
+    }
+  }
+
+  return {
+    id: uploaded.id,
+    name: uploaded.name,
+    webViewLink: uploaded.webViewLink || `https://drive.google.com/file/d/${uploaded.id}/view`,
+    webContentLink: uploaded.webContentLink,
+    shareable,
+  };
+}
+
+export function normalizeIndonesianWhatsAppNumber(rawPhone?: string): string {
+  if (!rawPhone) return '';
+  let digits = rawPhone.replace(/\D+/g, '');
+  if (!digits) return '';
+  if (digits.startsWith('0')) {
+    digits = `62${digits.slice(1)}`;
+  } else if (digits.startsWith('8')) {
+    digits = `62${digits}`;
+  }
+  return digits.length >= 9 && digits.length <= 15 ? digits : '';
+}
+
+export function buildWhatsAppShareHref(message: string, rawPhone?: string): string {
+  const encodedText = encodeURIComponent(message);
+  const phone = normalizeIndonesianWhatsAppNumber(rawPhone);
+  return phone
+    ? `https://wa.me/${phone}?text=${encodedText}`
+    : `https://wa.me/?text=${encodedText}`;
+}
+
+export function buildDriveLinksCsv(
+  rows: Array<{
+    index: number;
+    recipientName: string;
+    filename: string;
+    phone?: string;
+    driveLink: string;
+    whatsappMessage: string;
+  }>
+): string {
+  const esc = (val: string) => `"${val.replace(/"/g, '""')}"`;
+  const header = ['No', 'Nama Peserta', 'File PDF', 'No WhatsApp', 'Tautan Google Drive', 'Pesan Siap WhatsApp'];
+  const lines = [header.map(esc).join(',')];
+  for (const r of rows) {
+    lines.push(
+      [
+        String(r.index),
+        r.recipientName,
+        r.filename,
+        r.phone || '',
+        r.driveLink,
+        r.whatsappMessage,
+      ]
+        .map(esc)
+        .join(',')
+    );
+  }
+  return `\uFEFF${lines.join('\r\n')}`;
+}
+
+// ============================================================================
+// 3. GMAIL API (Bulk Send PDF Certificate Attachments — Instansi Only)
+// ============================================================================
+
+export function isValidEmailAddress(email: string): boolean {
+  const clean = email.trim();
+  if (!clean || clean.length > 254) return false;
+  return /^[^\s@]+@[^\s@]+\.[^\s@]{2,}$/.test(clean);
+}
+
+function uint8ToBase64(bytes: Uint8Array): string {
+  let binary = '';
+  const chunkSize = 0x8000;
+  for (let i = 0; i < bytes.length; i += chunkSize) {
+    const slice = bytes.subarray(i, i + chunkSize);
+    binary += String.fromCharCode(...slice);
+  }
+  return btoa(binary);
+}
+
+function utf8ToBase64(str: string): string {
+  return uint8ToBase64(new TextEncoder().encode(str));
+}
+
+function toBase64Url(base64: string): string {
+  return base64.replace(/\+/g, '-').replace(/\//g, '_').replace(/=+$/g, '');
+}
+
+function wrapBase64Lines(b64: string, width = 76): string {
+  const lines: string[] = [];
+  for (let i = 0; i < b64.length; i += width) {
+    lines.push(b64.slice(i, i + width));
+  }
+  return lines.join('\r\n');
+}
+
+function sanitizeHeaderValue(val: string): string {
+  return val.replace(/[\r\n]+/g, ' ').trim();
+}
+
+export function buildRawMimeEmailWithPdf(params: {
+  to: string;
+  subject: string;
+  bodyText: string;
+  pdfFilename: string;
+  pdfBytes: Uint8Array;
+}): string {
+  const boundary = `mc_mime_${Date.now().toString(36)}_${Math.random().toString(36).slice(2, 8)}`;
+  const cleanTo = sanitizeHeaderValue(params.to);
+  const cleanSubject = sanitizeHeaderValue(params.subject);
+  const encodedSubject = `=?UTF-8?B?${utf8ToBase64(cleanSubject)}?=`;
+  const safeFilename = sanitizeHeaderValue(params.pdfFilename).replace(/"/g, '');
+  const encodedBody = wrapBase64Lines(utf8ToBase64(params.bodyText));
+  const encodedPdf = wrapBase64Lines(uint8ToBase64(params.pdfBytes));
+
+  const mime = [
+    `To: ${cleanTo}`,
+    `Subject: ${encodedSubject}`,
+    'MIME-Version: 1.0',
+    `Content-Type: multipart/mixed; boundary="${boundary}"`,
+    '',
+    `--${boundary}`,
+    'Content-Type: text/plain; charset="UTF-8"',
+    'Content-Transfer-Encoding: base64',
+    '',
+    encodedBody,
+    '',
+    `--${boundary}`,
+    `Content-Type: application/pdf; name="${safeFilename}"`,
+    'Content-Transfer-Encoding: base64',
+    `Content-Disposition: attachment; filename="${safeFilename}"`,
+    '',
+    encodedPdf,
+    '',
+    `--${boundary}--`,
+  ].join('\r\n');
+
+  return toBase64Url(utf8ToBase64(mime));
+}
+
+export async function sendGmailWithPdfAttachment(params: {
+  accessToken: string;
+  to: string;
+  subject: string;
+  bodyText: string;
+  pdfFilename: string;
+  pdfBlob: Blob;
+}): Promise<{ id: string; threadId?: string }> {
+  const pdfBytes = new Uint8Array(await params.pdfBlob.arrayBuffer());
+  const raw = buildRawMimeEmailWithPdf({
+    to: params.to,
+    subject: params.subject,
+    bodyText: params.bodyText,
+    pdfFilename: params.pdfFilename,
+    pdfBytes,
+  });
+
+  const res = await fetch('https://gmail.googleapis.com/gmail/v1/users/me/messages/send', {
+    method: 'POST',
+    headers: {
+      Authorization: `Bearer ${params.accessToken}`,
+      'Content-Type': 'application/json',
+    },
+    body: JSON.stringify({ raw }),
+  });
+
+  await assertGoogleApiOk(res, `Gmail (${params.to})`);
+  const data = (await res.json()) as { id: string; threadId?: string };
+  return data;
+}

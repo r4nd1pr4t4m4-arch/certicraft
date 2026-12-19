@@ -1,0 +1,486 @@
+import { create } from 'zustand';
+import { onAuthStateChanged, signInWithPopup, signOut, type User } from 'firebase/auth';
+import {
+  collection,
+  doc,
+  getDoc,
+  getDocs,
+  limit,
+  orderBy,
+  query,
+  setDoc,
+} from 'firebase/firestore';
+import {
+  auth,
+  BOOTSTRAP_ADMIN_EMAIL,
+  db,
+  googleProvider,
+  handleFirestoreError,
+  OperationType,
+} from '@/src/firebase';
+import {
+  DEFAULT_LEGAL_CONFIG,
+  DEFAULT_PRICING_CONFIG,
+  type CloudUsageRecord,
+  type LegalConfig,
+  type PricingConfig,
+  type SubscriptionRecord,
+  type SubscriptionTier,
+  type UserProfileRecord,
+  type WalletRecord,
+  type WalletTransactionRecord,
+} from '@/src/types/cloud';
+import {
+  FREE_DAILY_DOWNLOAD_LIMIT,
+  getCurrentPeriodKey,
+  getEffectiveCloudQuotaMb,
+  getEffectiveTier,
+  isPaidSubscriptionActive,
+} from '@/src/lib/cloud/pricing-engine';
+import {
+  getLocalGuestDownloadCount,
+  recordFreeSingleDownload,
+  syncAndMergeDailyQuota,
+} from '@/src/lib/cloud/quota-guard';
+import { generateReferralCodeFromName } from '@/src/lib/cloud/crypto-hash';
+import { clearWorkspaceAccessToken } from '@/src/lib/workspace/google-workspace-auth';
+
+const PENDING_REF_SESSION_KEY = 'mycerticraft_pending_ref_code';
+
+export function capturePendingReferralFromUrl(): string | null {
+  try {
+    const params = new URLSearchParams(window.location.search);
+    const refParam = params.get('ref')?.trim().toUpperCase();
+    if (refParam && /^[A-Z0-9_-]{4,32}$/.test(refParam)) {
+      sessionStorage.setItem(PENDING_REF_SESSION_KEY, refParam);
+      return refParam;
+    }
+    return sessionStorage.getItem(PENDING_REF_SESSION_KEY);
+  } catch {
+    return null;
+  }
+}
+
+export function clearPendingReferral(): void {
+  try {
+    sessionStorage.removeItem(PENDING_REF_SESSION_KEY);
+  } catch {
+    // ignore
+  }
+}
+
+interface AccountState {
+  authReady: boolean;
+  loadingAccount: boolean;
+  user: User | null;
+  isAdmin: boolean;
+  profile: UserProfileRecord | null;
+  subscription: SubscriptionRecord | null;
+  wallet: WalletRecord | null;
+  walletTransactions: WalletTransactionRecord[];
+  cloudUsage: CloudUsageRecord | null;
+  dailyDownloadCount: number;
+  pricing: PricingConfig;
+  legal: LegalConfig;
+  pendingReferralCode: string | null;
+
+  initAuthAndConfig: () => () => void;
+  refreshConfig: () => Promise<void>;
+  refreshAccount: () => Promise<void>;
+  signInWithGoogle: () => Promise<User | null>;
+  signOutAccount: () => Promise<void>;
+  recordSingleDownloadIfFree: () => Promise<number>;
+
+  // Derived helpers
+  getEffectiveTier: () => SubscriptionTier;
+  isPaidActive: () => boolean;
+  canExportBulk: () => boolean;
+  remainingFreeDownloadsToday: () => number;
+  canDownloadSingleToday: () => boolean;
+  getEffectiveCloudQuotaMb: () => number;
+  getCloudUsageBytes: () => number;
+  isGracefulCloudReadOnly: () => boolean;
+}
+
+async function fetchPublicAppConfigs(): Promise<{ pricing: PricingConfig; legal: LegalConfig }> {
+  let pricing = DEFAULT_PRICING_CONFIG;
+  let legal = DEFAULT_LEGAL_CONFIG;
+
+  try {
+    const [pSnap, lSnap] = await Promise.all([
+      getDoc(doc(db, 'appConfig', 'pricing')),
+      getDoc(doc(db, 'appConfig', 'legal')),
+    ]);
+    if (pSnap.exists()) {
+      pricing = { ...DEFAULT_PRICING_CONFIG, ...(pSnap.data() as Partial<PricingConfig>) };
+    }
+    if (lSnap.exists()) {
+      legal = { ...DEFAULT_LEGAL_CONFIG, ...(lSnap.data() as Partial<LegalConfig>) };
+    }
+  } catch {
+    // Keep defaults if config docs not created yet or offline
+  }
+
+  return { pricing, legal };
+}
+
+async function bootstrapOrLoadUserAccount(user: User, pendingRefCode: string | null) {
+  const uid = user.uid;
+  const now = new Date().toISOString();
+  const displayName = (user.displayName || user.email?.split('@')[0] || 'Pengguna').slice(0, 120);
+  const email = (user.email || '').slice(0, 160);
+
+  // 1. Check Admin status
+  let isAdmin =
+    Boolean(user.emailVerified) &&
+    email.toLowerCase() === BOOTSTRAP_ADMIN_EMAIL.toLowerCase();
+  if (!isAdmin) {
+    try {
+      const adminSnap = await getDoc(doc(db, 'admins', uid));
+      if (adminSnap.exists()) {
+        isAdmin = true;
+      }
+    } catch {
+      // Non-admin
+    }
+  }
+
+  // 2. Profile + Referral Code + Optional ReferredBy attachment (immutable, anti-self-referral)
+  let profile: UserProfileRecord;
+  const profileRef = doc(db, 'userProfiles', uid);
+  try {
+    const profileSnap = await getDoc(profileRef);
+    if (!profileSnap.exists()) {
+      const referralCode = generateReferralCodeFromName(displayName, uid);
+      let referredByUid: string | null = null;
+
+      if (pendingRefCode && pendingRefCode !== referralCode) {
+        try {
+          const codeSnap = await getDoc(doc(db, 'referralCodes', pendingRefCode));
+          if (codeSnap.exists()) {
+            const ownerUid = String(codeSnap.data().ownerUid || '');
+            if (ownerUid && ownerUid !== uid && codeSnap.data().active === true) {
+              referredByUid = ownerUid;
+            }
+          }
+        } catch {
+          // ignore invalid referral code
+        }
+      }
+
+      profile = {
+        uid,
+        displayName,
+        email,
+        photoURL: user.photoURL || '',
+        referralCode,
+        referredBy: referredByUid,
+        referralBonusClaimed: false,
+        createdAt: now,
+        updatedAt: now,
+      };
+      await setDoc(profileRef, profile);
+
+      // Register public referral lookup code (non-PII)
+      try {
+        await setDoc(doc(db, 'referralCodes', referralCode), {
+          code: referralCode,
+          ownerUid: uid,
+          ownerName: displayName,
+          active: true,
+          createdAt: now,
+        });
+      } catch {
+        // Code collision or already exists
+      }
+
+      // Record referral registration event if referred
+      if (referredByUid && pendingRefCode) {
+        try {
+          const refRecordId = `ref_${uid}`;
+          await setDoc(doc(db, 'referrals', refRecordId), {
+            id: refRecordId,
+            referrerUid: referredByUid,
+            referredUid: uid,
+            referredName: displayName,
+            referralCode: pendingRefCode,
+            status: 'registered',
+            commissionIdr: 0,
+            createdAt: now,
+          });
+          clearPendingReferral();
+        } catch {
+          // Non-fatal
+        }
+      }
+    } else {
+      profile = profileSnap.data() as UserProfileRecord;
+      // If existing user has no referredBy yet and arrived with a pending referral code
+      if (!profile.referredBy && pendingRefCode && pendingRefCode !== profile.referralCode) {
+        try {
+          const codeSnap = await getDoc(doc(db, 'referralCodes', pendingRefCode));
+          if (codeSnap.exists()) {
+            const ownerUid = String(codeSnap.data().ownerUid || '');
+            if (ownerUid && ownerUid !== uid && codeSnap.data().active === true) {
+              await setDoc(
+                profileRef,
+                { referredBy: ownerUid, updatedAt: now },
+                { merge: true }
+              );
+              profile = { ...profile, referredBy: ownerUid, updatedAt: now };
+              const refRecordId = `ref_${uid}`;
+              await setDoc(doc(db, 'referrals', refRecordId), {
+                id: refRecordId,
+                referrerUid: ownerUid,
+                referredUid: uid,
+                referredName: displayName,
+                referralCode: pendingRefCode,
+                status: 'registered',
+                commissionIdr: 0,
+                createdAt: now,
+              });
+              clearPendingReferral();
+            }
+          }
+        } catch {
+          // ignore
+        }
+      }
+    }
+  } catch (err) {
+    handleFirestoreError(err, OperationType.WRITE, `userProfiles/${uid}`);
+  }
+
+  // 3. Subscription record
+  let subscription: SubscriptionRecord;
+  const subRef = doc(db, 'subscriptions', uid);
+  try {
+    const subSnap = await getDoc(subRef);
+    if (!subSnap.exists()) {
+      subscription = {
+        uid,
+        tier: 'free',
+        billingCycle: 'none',
+        status: 'active',
+        hasSubscribedBefore: false,
+        permanentAddonMb: 0,
+        adminBonusMb: 0,
+        monthlyIssuedCount: 0,
+        monthlyIssuedPeriod: getCurrentPeriodKey(),
+        activatedVia: 'free',
+        updatedAt: now,
+      };
+      await setDoc(subRef, subscription);
+    } else {
+      subscription = subSnap.data() as SubscriptionRecord;
+    }
+  } catch (err) {
+    handleFirestoreError(err, OperationType.WRITE, `subscriptions/${uid}`);
+  }
+
+  // 4. Wallet + recent transactions
+  let wallet: WalletRecord;
+  const walletRef = doc(db, 'wallets', uid);
+  try {
+    const walletSnap = await getDoc(walletRef);
+    if (!walletSnap.exists()) {
+      wallet = {
+        uid,
+        balanceIdr: 0,
+        totalEarnedReferralIdr: 0,
+        totalTopupIdr: 0,
+        totalSpentIdr: 0,
+        updatedAt: now,
+      };
+      await setDoc(walletRef, wallet);
+    } else {
+      wallet = walletSnap.data() as WalletRecord;
+    }
+  } catch (err) {
+    handleFirestoreError(err, OperationType.WRITE, `wallets/${uid}`);
+  }
+
+  let walletTransactions: WalletTransactionRecord[] = [];
+  try {
+    const txSnap = await getDocs(
+      query(
+        collection(db, 'wallets', uid, 'transactions'),
+        orderBy('createdAt', 'desc'),
+        limit(30)
+      )
+    );
+    walletTransactions = txSnap.docs.map((d) => d.data() as WalletTransactionRecord);
+  } catch {
+    walletTransactions = [];
+  }
+
+  // 5. Cloud Usage record
+  let cloudUsage: CloudUsageRecord;
+  const usageRef = doc(db, 'cloudUsage', uid);
+  try {
+    const usageSnap = await getDoc(usageRef);
+    if (!usageSnap.exists()) {
+      cloudUsage = {
+        uid,
+        templatesBytes: 0,
+        assetsBytes: 0,
+        batchesBytes: 0,
+        totalBytes: 0,
+        updatedAt: now,
+      };
+      await setDoc(usageRef, cloudUsage);
+    } else {
+      cloudUsage = usageSnap.data() as CloudUsageRecord;
+    }
+  } catch (err) {
+    handleFirestoreError(err, OperationType.WRITE, `cloudUsage/${uid}`);
+  }
+
+  // 6. Merge Guest daily quota -> Firestore without resetting!
+  const dailyDownloadCount = await syncAndMergeDailyQuota(uid);
+
+  return {
+    isAdmin,
+    profile,
+    subscription,
+    wallet,
+    walletTransactions,
+    cloudUsage,
+    dailyDownloadCount,
+  };
+}
+
+export const useAccountStore = create<AccountState>((set, get) => ({
+  authReady: false,
+  loadingAccount: false,
+  user: null,
+  isAdmin: false,
+  profile: null,
+  subscription: null,
+  wallet: null,
+  walletTransactions: [],
+  cloudUsage: null,
+  dailyDownloadCount: getLocalGuestDownloadCount(),
+  pricing: DEFAULT_PRICING_CONFIG,
+  legal: DEFAULT_LEGAL_CONFIG,
+  pendingReferralCode: null,
+
+  initAuthAndConfig: () => {
+    const refCode = capturePendingReferralFromUrl();
+    set({
+      pendingReferralCode: refCode,
+      dailyDownloadCount: getLocalGuestDownloadCount(),
+    });
+
+    void fetchPublicAppConfigs().then(({ pricing, legal }) => {
+      set({ pricing, legal });
+    });
+
+    const unsub = onAuthStateChanged(auth, async (firebaseUser) => {
+      if (!firebaseUser) {
+        clearWorkspaceAccessToken();
+        set({
+          authReady: true,
+          loadingAccount: false,
+          user: null,
+          isAdmin: false,
+          profile: null,
+          subscription: null,
+          wallet: null,
+          walletTransactions: [],
+          cloudUsage: null,
+          dailyDownloadCount: getLocalGuestDownloadCount(),
+        });
+        return;
+      }
+
+      set({ user: firebaseUser, loadingAccount: true, authReady: true });
+      try {
+        const data = await bootstrapOrLoadUserAccount(firebaseUser, get().pendingReferralCode);
+        set({
+          ...data,
+          loadingAccount: false,
+          pendingReferralCode: capturePendingReferralFromUrl(),
+        });
+      } catch (err) {
+        console.error('Failed to load account state:', err);
+        set({ loadingAccount: false });
+      }
+    });
+
+    return unsub;
+  },
+
+  refreshConfig: async () => {
+    const { pricing, legal } = await fetchPublicAppConfigs();
+    set({ pricing, legal });
+  },
+
+  refreshAccount: async () => {
+    const user = get().user;
+    if (!user) {
+      set({ dailyDownloadCount: getLocalGuestDownloadCount() });
+      return;
+    }
+    set({ loadingAccount: true });
+    try {
+      const [configs, data] = await Promise.all([
+        fetchPublicAppConfigs(),
+        bootstrapOrLoadUserAccount(user, get().pendingReferralCode),
+      ]);
+      set({ ...configs, ...data, loadingAccount: false });
+    } catch (err) {
+      console.error('Refresh account error:', err);
+      set({ loadingAccount: false });
+    }
+  },
+
+  signInWithGoogle: async () => {
+    const result = await signInWithPopup(auth, googleProvider);
+    return result.user;
+  },
+
+  signOutAccount: async () => {
+    clearWorkspaceAccessToken();
+    await signOut(auth);
+  },
+
+  recordSingleDownloadIfFree: async () => {
+    if (get().isPaidActive()) {
+      return get().dailyDownloadCount;
+    }
+    const next = await recordFreeSingleDownload(get().user?.uid ?? null);
+    set({ dailyDownloadCount: next });
+    return next;
+  },
+
+  getEffectiveTier: () => getEffectiveTier(get().subscription),
+
+  isPaidActive: () => isPaidSubscriptionActive(get().subscription),
+
+  canExportBulk: () => isPaidSubscriptionActive(get().subscription),
+
+  remainingFreeDownloadsToday: () => {
+    if (get().isPaidActive()) return Number.POSITIVE_INFINITY;
+    return Math.max(0, FREE_DAILY_DOWNLOAD_LIMIT - get().dailyDownloadCount);
+  },
+
+  canDownloadSingleToday: () => {
+    if (get().isPaidActive()) return true;
+    return get().dailyDownloadCount < FREE_DAILY_DOWNLOAD_LIMIT;
+  },
+
+  getEffectiveCloudQuotaMb: () => getEffectiveCloudQuotaMb(get().subscription, get().pricing),
+
+  getCloudUsageBytes: () => get().cloudUsage?.totalBytes ?? 0,
+
+  isGracefulCloudReadOnly: () => {
+    const { subscription, pricing, cloudUsage } = get();
+    if (!subscription) return false;
+    const isExpiredPaid =
+      subscription.tier !== 'free' && !isPaidSubscriptionActive(subscription);
+    if (isExpiredPaid) return true;
+    const quotaBytes = getEffectiveCloudQuotaMb(subscription, pricing) * 1024 * 1024;
+    return (cloudUsage?.totalBytes ?? 0) >= quotaBytes;
+  },
+}));

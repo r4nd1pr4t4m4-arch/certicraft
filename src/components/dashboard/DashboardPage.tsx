@@ -2,16 +2,19 @@ import React, { useCallback, useEffect, useRef, useState } from 'react';
 import {
   Plus,
   Upload,
-  Sun,
-  Moon,
   HardDrive,
   Search,
   RotateCcw,
   FileArchive,
   AlertTriangle,
+  CloudDownload,
+  Trash2,
+  Cloud,
+  Loader2,
 } from 'lucide-react';
 import type { PaperOrientation, PaperPreset, TemplateRecord } from '@/src/types/template';
 import type { StorageUsageInfo } from '@/src/types/session';
+import type { CloudTemplateRecord } from '@/src/types/cloud';
 import { storageRepo, formatBytes } from '@/src/lib/storage';
 import { createStarterTemplates } from '@/src/lib/starters/starter-templates';
 import { createPaperConfig, PAPER_PRESETS } from '@/src/lib/canvas/coordinate-math';
@@ -24,28 +27,55 @@ import {
 } from '@/src/lib/export/certpack';
 import { triggerBlobDownload } from '@/src/lib/export/filename';
 import { useUiStore } from '@/src/store/useThemeStore';
+import { useAccountStore } from '@/src/store/useAccountStore';
+import {
+  deleteCloudTemplate,
+  downloadCloudTemplateToLocal,
+  listCloudTemplates,
+  syncTemplateToCloud,
+} from '@/src/lib/cloud/cloud-service';
+import { AppHeader } from '@/src/components/layout/AppHeader';
+import { AppFooter } from '@/src/components/layout/AppFooter';
+import { CloudStorageCard } from '@/src/components/cloud/CloudStorageCard';
+import { QuotaUpgradeModal, type UpgradeReason } from '@/src/components/cloud/QuotaUpgradeModal';
 import { Modal } from '@/src/components/ui/Modal';
-import { BrandLogo } from '@/src/components/ui/BrandLogo';
 import { createId } from '@/src/lib/utils/id';
 import { TemplateCard } from './TemplateCard';
+import { PublishPublicTemplateModal } from '@/src/components/gallery/PublishPublicTemplateModal';
 
 interface DashboardPageProps {
   onOpenEditor: (templateId: string) => void;
+  onNavigate: (path: string) => void;
 }
 
 const STARTER_SEED_FLAG = 'certicraft_starters_seeded_v1';
 
-export function DashboardPage({ onOpenEditor }: DashboardPageProps) {
-  const { theme, toggleTheme, toast } = useUiStore();
+export function DashboardPage({ onOpenEditor, onNavigate }: DashboardPageProps) {
+  const { toast } = useUiStore();
+  const {
+    user,
+    subscription,
+    pricing,
+    signInWithGoogle,
+    refreshAccount,
+    getCloudUsageBytes,
+    isGracefulCloudReadOnly,
+  } = useAccountStore();
+
   const [templates, setTemplates] = useState<TemplateRecord[]>([]);
+  const [cloudTemplates, setCloudTemplates] = useState<CloudTemplateRecord[]>([]);
   const [loading, setLoading] = useState(true);
   const [query, setQuery] = useState('');
   const [pageFilter, setPageFilter] = useState<'all' | '1' | '2'>('all');
   const [storage, setStorage] = useState<StorageUsageInfo | null>(null);
+  const [syncingId, setSyncingId] = useState<string | null>(null);
+  const [cloudModalOpen, setCloudModalOpen] = useState(false);
+  const [upgradeReason, setUpgradeReason] = useState<UpgradeReason | null>(null);
 
   // Modals
   const [createOpen, setCreateOpen] = useState(false);
   const [deleteTarget, setDeleteTarget] = useState<TemplateRecord | null>(null);
+  const [publishTarget, setPublishTarget] = useState<TemplateRecord | null>(null);
   const [importConflict, setImportConflict] = useState<InspectedCertpack | null>(null);
 
   // Create form state
@@ -76,9 +106,89 @@ export function DashboardPage({ onOpenEditor }: DashboardPageProps) {
     setLoading(false);
   }, []);
 
+  const refreshCloudTemplates = useCallback(async () => {
+    if (!user) {
+      setCloudTemplates([]);
+      return;
+    }
+    try {
+      const list = await listCloudTemplates(user.uid);
+      setCloudTemplates(list);
+    } catch {
+      // Non-fatal if offline
+    }
+  }, [user]);
+
   useEffect(() => {
     refreshData();
   }, [refreshData]);
+
+  useEffect(() => {
+    refreshCloudTemplates();
+  }, [refreshCloudTemplates]);
+
+  const handleSyncToCloud = async (tpl: TemplateRecord) => {
+    if (!user) {
+      try {
+        await signInWithGoogle();
+        toast('Berhasil masuk. Klik ikon awan lagi untuk menyinkronkan template.', 'info');
+      } catch {
+        toast('Masuk dengan Google terlebih dahulu untuk menggunakan Cloud Sync.', 'info');
+      }
+      return;
+    }
+    if (isGracefulCloudReadOnly()) {
+      setUpgradeReason('cloud_full');
+      return;
+    }
+    setSyncingId(tpl.id);
+    try {
+      await syncTemplateToCloud({
+        uid: user.uid,
+        template: tpl,
+        subscription,
+        pricing,
+        currentUsageBytes: getCloudUsageBytes(),
+      });
+      await Promise.all([refreshCloudTemplates(), refreshAccount()]);
+      toast(`Template "${tpl.name}" berhasil disinkronkan ke Cloud.`, 'success');
+    } catch (err) {
+      const msg = err instanceof Error ? err.message : 'Gagal menyinkronkan ke Cloud.';
+      toast(msg, 'error');
+      if (msg.includes('Kuota') || msg.includes('baca-saja')) {
+        setUpgradeReason('cloud_full');
+      }
+    } finally {
+      setSyncingId(null);
+    }
+  };
+
+  const handlePullCloudTemplate = async (ct: CloudTemplateRecord) => {
+    setSyncingId(ct.id);
+    try {
+      const saved = await downloadCloudTemplateToLocal(ct);
+      await refreshData();
+      toast(`Template "${saved.name}" berhasil diunduh ke browser ini.`, 'success');
+    } catch (err) {
+      toast(err instanceof Error ? err.message : 'Gagal mengunduh template Cloud.', 'error');
+    } finally {
+      setSyncingId(null);
+    }
+  };
+
+  const handleDeleteCloudTemplate = async (ct: CloudTemplateRecord) => {
+    if (!user) return;
+    setSyncingId(ct.id);
+    try {
+      await deleteCloudTemplate(user.uid, ct.id);
+      await Promise.all([refreshCloudTemplates(), refreshAccount()]);
+      toast(`Template "${ct.name}" dihapus dari Cloud & kuota dibebaskan.`, 'info');
+    } catch (err) {
+      toast(err instanceof Error ? err.message : 'Gagal menghapus template Cloud.', 'error');
+    } finally {
+      setSyncingId(null);
+    }
+  };
 
   const handleRestoreStarters = async () => {
     const starters = createStarterTemplates();
@@ -271,54 +381,24 @@ export function DashboardPage({ onOpenEditor }: DashboardPageProps) {
       ? Math.min(100, (storage.usedBytes / storage.quotaBytes) * 100)
       : 0;
 
+  const syncedIdSet = new Set(cloudTemplates.map((c) => c.id));
+
   return (
     <div className="min-h-screen bg-[#F6F6F4] text-zinc-900 dark:bg-[#0D1015] dark:text-zinc-100">
-      {/* Top Bar — 3 Zones */}
-      <header className="sticky top-0 z-30 border-b border-zinc-200 bg-white/95 backdrop-blur dark:border-zinc-800 dark:bg-zinc-950/95">
-        <div className="mx-auto flex h-15 max-w-7xl items-center justify-between gap-3 px-3.5 sm:h-16 sm:gap-8 sm:px-6 lg:px-8">
-          <BrandLogo size="md" />
-
-          <div className="hidden items-center gap-6 text-sm text-zinc-600 md:flex dark:text-zinc-400">
-            <span className="font-medium text-zinc-900 dark:text-zinc-100 whitespace-nowrap shrink-0">
-              Daftar Template
-            </span>
-            <button
-              type="button"
-              onClick={() => importInputRef.current?.click()}
-              className="transition-colors hover:text-zinc-900 dark:hover:text-zinc-100 whitespace-nowrap shrink-0"
-            >
-              Impor .certpack
-            </button>
-            <button
-              type="button"
-              onClick={toggleTheme}
-              className="flex items-center gap-1.5 transition-colors hover:text-zinc-900 dark:hover:text-zinc-100 whitespace-nowrap shrink-0"
-            >
-              {theme === 'dark' ? <Sun className="h-4 w-4" /> : <Moon className="h-4 w-4" />}
-              <span>{theme === 'dark' ? 'Mode Terang' : 'Mode Gelap'}</span>
-            </button>
-          </div>
-
-          <div className="flex items-center gap-2 shrink-0">
-            <button
-              type="button"
-              onClick={toggleTheme}
-              aria-label="Ubah tema"
-              className="flex h-9 w-9 items-center justify-center rounded-lg border border-zinc-200 text-zinc-600 hover:bg-zinc-100 md:hidden dark:border-zinc-800 dark:text-zinc-300 dark:hover:bg-zinc-800"
-            >
-              {theme === 'dark' ? <Sun className="h-4 w-4" /> : <Moon className="h-4 w-4" />}
-            </button>
-            <button
-              type="button"
-              onClick={() => setCreateOpen(true)}
-              className="inline-flex h-10 items-center gap-2 rounded-lg bg-indigo-600 px-4 text-sm font-semibold text-white transition-colors hover:bg-indigo-700 whitespace-nowrap shrink-0"
-            >
-              <Plus className="h-4 w-4" />
-              <span>Buat Baru</span>
-            </button>
-          </div>
-        </div>
-      </header>
+      <AppHeader
+        currentPath="/"
+        onNavigate={onNavigate}
+        rightSlot={
+          <button
+            type="button"
+            onClick={() => setCreateOpen(true)}
+            className="inline-flex h-9 items-center gap-1.5 rounded-lg bg-indigo-600 px-3.5 text-xs font-semibold text-white transition-colors hover:bg-indigo-700 whitespace-nowrap shrink-0 sm:h-10 sm:px-4 sm:text-sm"
+          >
+            <Plus className="h-4 w-4" />
+            <span>Buat Baru</span>
+          </button>
+        }
+      />
 
       <input
         ref={importInputRef}
@@ -329,44 +409,54 @@ export function DashboardPage({ onOpenEditor }: DashboardPageProps) {
       />
 
       <main className="mx-auto max-w-7xl px-4 py-8 sm:px-6 lg:px-8">
-        {/* Studio Header & Local Storage Indicator */}
-        <section className="flex flex-col gap-6 border-b border-zinc-200 pb-6 lg:flex-row lg:items-end lg:justify-between dark:border-zinc-800">
-          <div className="max-w-2xl">
+        {/* Studio Header & Dual Storage Meters */}
+        <section className="space-y-5 border-b border-zinc-200 pb-6 dark:border-zinc-800">
+          <div className="max-w-3xl">
             <h1 className="text-2xl font-bold tracking-tight text-zinc-900 sm:text-3xl dark:text-zinc-100 [text-wrap:balance]">
-              Studio Template Sertifikat &amp; Piagam
+              Studio Template Sertifikat &amp; Piagam myCertiCraft
             </h1>
             <p className="mt-2 text-sm leading-relaxed text-zinc-600 dark:text-zinc-400">
-              Desain satu kali, cetak satuan atau ratusan lembar massal dari Excel dengan hasil PDF
-              duplex dan PNG resolusi tinggi langsung di browser Anda — tanpa login dan tanpa watermark.
+              Desain satu kali, cetak satuan hingga 2 lembar/hari gratis pada 300 DPI tanpa
+              watermark, atau aktifkan Pro &amp; Instansi untuk ekspor massal Excel, sinkronisasi
+              Cloud, Verifikasi QR, dan Portal Peserta.
             </p>
           </div>
 
-          {/* Storage Usage Meter (IndexedDB) */}
-          <div className="w-full rounded-xl border border-zinc-200 bg-white p-4 lg:w-80 dark:border-zinc-800 dark:bg-zinc-900">
-            <div className="flex items-center justify-between text-xs">
-              <span className="flex items-center gap-1.5 font-medium text-zinc-700 dark:text-zinc-300">
-                <HardDrive className="h-3.5 w-3.5 text-zinc-500" />
-                Penyimpanan Lokal (IndexedDB)
-              </span>
-              <span className="font-mono font-medium text-zinc-900 tabular-nums dark:text-zinc-100">
-                {storage ? formatBytes(storage.usedBytes) : '—'}
-              </span>
+          <div className="grid grid-cols-1 gap-4 lg:grid-cols-2">
+            {/* Local Storage Meter (IndexedDB) */}
+            <div className="rounded-xl border border-zinc-200 bg-white p-4 dark:border-zinc-800 dark:bg-zinc-900">
+              <div className="flex items-center justify-between text-xs">
+                <span className="flex items-center gap-1.5 font-medium text-zinc-700 dark:text-zinc-300">
+                  <HardDrive className="h-3.5 w-3.5 text-zinc-500" />
+                  Penyimpanan Lokal Browser (IndexedDB)
+                </span>
+                <span className="font-mono font-medium text-zinc-900 tabular-nums dark:text-zinc-100">
+                  {storage ? formatBytes(storage.usedBytes) : '—'}
+                </span>
+              </div>
+              <div className="mt-2.5 h-1.5 w-full overflow-hidden rounded-full bg-zinc-100 dark:bg-zinc-800">
+                <div
+                  className="h-full rounded-full bg-indigo-600 transition-all"
+                  style={{ width: `${Math.max(2, usedPercent)}%` }}
+                />
+              </div>
+              {storage && (
+                <p className="mt-2 flex flex-wrap gap-x-2 text-[11px] text-zinc-500 tabular-nums dark:text-zinc-400">
+                  <span>Aset {formatBytes(storage.breakdown.assetsBytes)}</span>
+                  <span>·</span>
+                  <span>Font {formatBytes(storage.breakdown.fontsBytes)}</span>
+                  <span>·</span>
+                  <span>Sesi {formatBytes(storage.breakdown.sessionsBytes)}</span>
+                </p>
+              )}
             </div>
-            <div className="mt-2.5 h-1.5 w-full overflow-hidden rounded-full bg-zinc-100 dark:bg-zinc-800">
-              <div
-                className="h-full rounded-full bg-indigo-600 transition-all"
-                style={{ width: `${Math.max(2, usedPercent)}%` }}
-              />
-            </div>
-            {storage && (
-              <p className="mt-2 flex flex-wrap gap-x-2 text-[11px] text-zinc-500 tabular-nums dark:text-zinc-400">
-                <span>Aset {formatBytes(storage.breakdown.assetsBytes)}</span>
-                <span>·</span>
-                <span>Font {formatBytes(storage.breakdown.fontsBytes)}</span>
-                <span>·</span>
-                <span>Sesi {formatBytes(storage.breakdown.sessionsBytes)}</span>
-              </p>
-            )}
+
+            {/* Cloud Storage Meter */}
+            <CloudStorageCard
+              onOpenPricing={() => onNavigate('/paket')}
+              onOpenCloudDrawer={() => setCloudModalOpen(true)}
+              onSignIn={() => void signInWithGoogle()}
+            />
           </div>
         </section>
 
@@ -509,12 +599,18 @@ export function DashboardPage({ onOpenEditor }: DashboardPageProps) {
                   onDuplicate={handleDuplicate}
                   onExportPack={handleExportPack}
                   onDelete={setDeleteTarget}
+                  onSyncCloud={handleSyncToCloud}
+                  onPublishPublic={setPublishTarget}
+                  isSyncedToCloud={syncedIdSet.has(tpl.id.replace(/[^a-zA-Z0-9_-]/g, ''))}
+                  syncing={syncingId === tpl.id}
                 />
               ))}
             </div>
           )}
         </section>
       </main>
+
+      <AppFooter onNavigate={onNavigate} />
 
       {/* Modal Buat Template Baru */}
       <Modal
@@ -806,6 +902,86 @@ export function DashboardPage({ onOpenEditor }: DashboardPageProps) {
           </div>
         </div>
       </Modal>
+
+      {/* Modal Kelola Template Cloud */}
+      <Modal
+        open={cloudModalOpen}
+        onClose={() => setCloudModalOpen(false)}
+        title="Template Tersimpan di Cloud myCertiCraft"
+        subtitle="Tarik template ke perangkat ini atau hapus salinan Cloud untuk membebaskan kuota penyimpanan."
+        maxWidthClass="max-w-xl"
+        footer={
+          <button
+            type="button"
+            onClick={() => setCloudModalOpen(false)}
+            className="h-9 rounded-lg border border-zinc-200 px-4 text-xs font-medium dark:border-zinc-700"
+          >
+            Tutup
+          </button>
+        }
+      >
+        {cloudTemplates.length === 0 ? (
+          <div className="flex flex-col items-center py-8 text-center text-xs text-zinc-500">
+            <Cloud className="h-8 w-8 text-zinc-400" />
+            <p className="mt-2">
+              Belum ada template di Cloud. Klik ikon awan pada kartu template lokal untuk
+              menyinkronkan.
+            </p>
+          </div>
+        ) : (
+          <div className="max-h-80 divide-y divide-zinc-200 overflow-y-auto text-xs dark:divide-zinc-800">
+            {cloudTemplates.map((ct) => (
+              <div key={ct.id} className="flex items-center justify-between gap-3 py-3">
+                <div className="min-w-0">
+                  <div className="truncate font-semibold text-zinc-900 dark:text-zinc-100">
+                    {ct.name}
+                  </div>
+                  <div className="mt-0.5 font-mono text-[11px] text-zinc-500 tabular-nums">
+                    {formatBytes(ct.sizeBytes)} ·{' '}
+                    {new Date(ct.updatedAt).toLocaleDateString('id-ID')}
+                  </div>
+                </div>
+                <div className="flex shrink-0 items-center gap-1.5">
+                  <button
+                    type="button"
+                    disabled={syncingId === ct.id}
+                    onClick={() => handlePullCloudTemplate(ct)}
+                    className="inline-flex h-8 items-center gap-1 rounded-md border border-zinc-200 px-2.5 text-[11px] font-semibold hover:bg-zinc-50 disabled:opacity-50 dark:border-zinc-700"
+                  >
+                    {syncingId === ct.id ? (
+                      <Loader2 className="h-3 w-3 animate-spin" />
+                    ) : (
+                      <CloudDownload className="h-3 w-3" />
+                    )}
+                    <span>Tarik ke Lokal</span>
+                  </button>
+                  <button
+                    type="button"
+                    disabled={syncingId === ct.id}
+                    onClick={() => handleDeleteCloudTemplate(ct)}
+                    title="Hapus dari Cloud"
+                    className="flex h-8 w-8 items-center justify-center rounded-md border border-red-200 text-red-600 hover:bg-red-50 disabled:opacity-50 dark:border-red-900/50"
+                  >
+                    <Trash2 className="h-3.5 w-3.5" />
+                  </button>
+                </div>
+              </div>
+            ))}
+          </div>
+        )}
+      </Modal>
+
+      <QuotaUpgradeModal
+        reason={upgradeReason}
+        onClose={() => setUpgradeReason(null)}
+        onNavigatePricing={() => onNavigate('/paket')}
+      />
+
+      <PublishPublicTemplateModal
+        template={publishTarget}
+        onClose={() => setPublishTarget(null)}
+        onNavigatePricing={() => onNavigate('/paket')}
+      />
     </div>
   );
 }

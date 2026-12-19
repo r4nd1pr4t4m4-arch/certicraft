@@ -71,7 +71,7 @@ export function LivePreviewPane() {
     const urlsToRevoke: string[] = [];
 
     const renderSinglePageDataUrl = async (
-      pageIdx: 0 | 1,
+      pageIdx: number,
       resolvedValues: Record<string, string>,
       assetUrls: Record<string, string>,
       dynamicPhotoUrls: Record<string, string>

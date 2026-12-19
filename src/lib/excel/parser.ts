@@ -4,18 +4,34 @@ import { getActiveVariableKeys, normalizeVariableKey } from '@/src/lib/variables
 import { formatCounter } from '@/src/lib/variables/counter';
 
 export interface ParsedWorkbookInfo {
+  fileName?: string;
   sheetNames: string[];
   sheets: Record<string, unknown[][]>;
 }
 
+const MAX_EXCEL_FILE_BYTES = 15 * 1024 * 1024; // 15 MB safety cap
+const MAX_EXCEL_ROWS = 25000;
+const FORBIDDEN_HEADER_KEYS = new Set(['__proto__', 'constructor', 'prototype']);
+
+function sanitizeHeaderKey(raw: string, fallbackIndex: number): string {
+  const trimmed = raw.trim().slice(0, 120);
+  if (!trimmed || FORBIDDEN_HEADER_KEYS.has(trimmed.toLowerCase())) {
+    return `Kolom_${fallbackIndex + 1}`;
+  }
+  return trimmed;
+}
+
 export async function parseExcelFile(file: File): Promise<ParsedWorkbookInfo> {
+  if (file.size > MAX_EXCEL_FILE_BYTES) {
+    throw new Error('Ukuran file Excel melebihi batas aman 15 MB. Silakan pecah menjadi beberapa berkas lebih kecil.');
+  }
   const buffer = await file.arrayBuffer();
   const wb = XLSX.read(buffer, { type: 'array', raw: true });
   const sheets: Record<string, unknown[][]> = {};
   for (const name of wb.SheetNames) {
     const ws = wb.Sheets[name];
     const rows = XLSX.utils.sheet_to_json<unknown[]>(ws, { header: 1, defval: '' });
-    sheets[name] = rows;
+    sheets[name] = rows.slice(0, MAX_EXCEL_ROWS);
   }
   return {
     sheetNames: wb.SheetNames,
@@ -30,10 +46,9 @@ export function extractHeadersAndRows(
   headers: string[];
   dataRows: Array<Record<string, string>>;
 } {
-  const rawHeaders = (matrix[headerRowIndex] ?? []).map((cell, idx) => {
-    const text = String(cell ?? '').trim();
-    return text || `Kolom_${idx + 1}`;
-  });
+  const rawHeaders = (matrix[headerRowIndex] ?? []).map((cell, idx) =>
+    sanitizeHeaderKey(String(cell ?? ''), idx)
+  );
 
   // Ensure unique header names
   const seen = new Map<string, number>();
@@ -44,14 +59,21 @@ export function extractHeadersAndRows(
   });
 
   const dataRows: Array<Record<string, string>> = [];
-  for (let i = headerRowIndex + 1; i < matrix.length; i++) {
+  const maxEnd = Math.min(matrix.length, headerRowIndex + 1 + MAX_EXCEL_ROWS);
+  for (let i = headerRowIndex + 1; i < maxEnd; i++) {
     const row = matrix[i] ?? [];
     const hasAnyValue = row.some((v) => String(v ?? '').trim() !== '');
     if (!hasAnyValue) continue;
     const obj: Record<string, string> = {};
     headers.forEach((h, colIdx) => {
+      if (FORBIDDEN_HEADER_KEYS.has(h.toLowerCase())) return;
       const val = row[colIdx];
-      obj[h] = val === undefined || val === null ? '' : String(val).trim();
+      Object.defineProperty(obj, h, {
+        value: val === undefined || val === null ? '' : String(val).trim(),
+        enumerable: true,
+        writable: true,
+        configurable: true,
+      });
     });
     dataRows.push(obj);
   }

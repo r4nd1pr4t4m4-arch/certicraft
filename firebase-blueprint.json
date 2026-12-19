@@ -1,0 +1,576 @@
+{
+  "entities": {
+    "PricingConfig": {
+      "title": "PricingConfig",
+      "description": "Global dynamic pricing, storage quotas, renewal discounts, referral percentages, and payment settings managed by Admin.",
+      "type": "object",
+      "properties": {
+        "proMonthlyIdr": { "type": "number" },
+        "proYearlyIdr": { "type": "number" },
+        "instMonthlyIdr": { "type": "number" },
+        "instYearlyIdr": { "type": "number" },
+        "freeCloudStorageMb": { "type": "number" },
+        "proCloudStorageMb": { "type": "number" },
+        "instCloudStorageMb": { "type": "number" },
+        "proMaxCloudTemplates": { "type": "number" },
+        "proMonthlyCertQuota": { "type": "number" },
+        "instMonthlyCertQuota": { "type": "number" },
+        "addonPricePerMbIdr": { "type": "number" },
+        "addonBlock100MbIdr": { "type": "number" },
+        "addonBlock500MbIdr": { "type": "number" },
+        "addonBlock1024MbIdr": { "type": "number" },
+        "proRenewalMonthlyPct": { "type": "number" },
+        "proRenewalYearlyPct": { "type": "number" },
+        "instRenewalMonthlyPct": { "type": "number" },
+        "instRenewalYearlyPct": { "type": "number" },
+        "maxCombinedDiscountPct": { "type": "number" },
+        "referralNewUserDiscountPct": { "type": "number" },
+        "referralCommissionPct": { "type": "number" },
+        "manualBankName": { "type": "string", "maxLength": 120 },
+        "manualBankAccount": { "type": "string", "maxLength": 80 },
+        "manualBankHolder": { "type": "string", "maxLength": 120 },
+        "manualQrisNote": { "type": "string", "maxLength": 300 },
+        "midtransEnabled": { "type": "boolean" },
+        "freeTemplateCommissionIdr": { "type": "number" },
+        "freeTemplateMonthlyCapIdr": { "type": "number" },
+        "paidTemplateCreatorSharePct": { "type": "number" },
+        "paidTemplateMinPriceIdr": { "type": "number" },
+        "paidTemplateMaxPriceIdr": { "type": "number" },
+        "updatedAt": { "type": "string", "maxLength": 64 }
+      },
+      "required": [
+        "proMonthlyIdr",
+        "proYearlyIdr",
+        "instMonthlyIdr",
+        "instYearlyIdr",
+        "freeCloudStorageMb",
+        "proCloudStorageMb",
+        "instCloudStorageMb",
+        "updatedAt"
+      ]
+    },
+    "LegalConfig": {
+      "title": "LegalConfig",
+      "description": "Dynamic operator identity, DPO privacy contact, and address displayed on Terms, Privacy, and Security pages.",
+      "type": "object",
+      "properties": {
+        "brandName": { "type": "string", "maxLength": 100 },
+        "operatorName": { "type": "string", "maxLength": 150 },
+        "supportEmail": { "type": "string", "maxLength": 150 },
+        "privacyEmail": { "type": "string", "maxLength": 150 },
+        "whatsappSupport": { "type": "string", "maxLength": 40 },
+        "businessAddress": { "type": "string", "maxLength": 300 },
+        "effectiveDate": { "type": "string", "maxLength": 40 },
+        "updatedAt": { "type": "string", "maxLength": 64 }
+      },
+      "required": ["brandName", "operatorName", "supportEmail", "privacyEmail", "effectiveDate", "updatedAt"]
+    },
+    "AdminRecord": {
+      "title": "AdminRecord",
+      "description": "Verified administrator role record.",
+      "type": "object",
+      "properties": {
+        "uid": { "type": "string", "maxLength": 128 },
+        "email": { "type": "string", "maxLength": 160 },
+        "role": { "type": "string", "enum": ["superadmin", "admin"] },
+        "createdAt": { "type": "string", "maxLength": 64 }
+      },
+      "required": ["uid", "email", "role", "createdAt"]
+    },
+    "UserProfile": {
+      "title": "UserProfile",
+      "description": "User profile, unique referral code, and immutable referredBy link.",
+      "type": "object",
+      "properties": {
+        "uid": { "type": "string", "maxLength": 128 },
+        "displayName": { "type": "string", "maxLength": 120 },
+        "email": { "type": "string", "maxLength": 160 },
+        "photoURL": { "type": "string", "maxLength": 500 },
+        "referralCode": { "type": "string", "maxLength": 32 },
+        "referredBy": { "type": "string", "maxLength": 128 },
+        "referralBonusClaimed": { "type": "boolean" },
+        "createdAt": { "type": "string", "maxLength": 64 },
+        "updatedAt": { "type": "string", "maxLength": 64 }
+      },
+      "required": ["uid", "displayName", "email", "referralCode", "referralBonusClaimed", "createdAt", "updatedAt"]
+    },
+    "ReferralCodeLookup": {
+      "title": "ReferralCodeLookup",
+      "description": "Public non-PII lookup from referral code to referrer UID.",
+      "type": "object",
+      "properties": {
+        "code": { "type": "string", "maxLength": 32 },
+        "ownerUid": { "type": "string", "maxLength": 128 },
+        "ownerName": { "type": "string", "maxLength": 120 },
+        "active": { "type": "boolean" },
+        "createdAt": { "type": "string", "maxLength": 64 }
+      },
+      "required": ["code", "ownerUid", "ownerName", "active", "createdAt"]
+    },
+    "Subscription": {
+      "title": "Subscription",
+      "description": "User subscription tier, billing cycle, expiration, permanent cloud storage add-ons, and monthly issued counters.",
+      "type": "object",
+      "properties": {
+        "uid": { "type": "string", "maxLength": 128 },
+        "tier": { "type": "string", "enum": ["free", "pro", "institution"] },
+        "billingCycle": { "type": "string", "enum": ["none", "monthly", "yearly"] },
+        "status": { "type": "string", "enum": ["active", "expired"] },
+        "expiresAt": { "type": "string", "maxLength": 64 },
+        "hasSubscribedBefore": { "type": "boolean" },
+        "permanentAddonMb": { "type": "number" },
+        "adminBonusMb": { "type": "number" },
+        "monthlyIssuedCount": { "type": "number" },
+        "monthlyIssuedPeriod": { "type": "string", "maxLength": 16 },
+        "activatedVia": { "type": "string", "enum": ["free", "voucher", "wallet", "manual_admin", "midtrans"] },
+        "lastVoucherCode": { "type": "string", "maxLength": 64 },
+        "updatedAt": { "type": "string", "maxLength": 64 }
+      },
+      "required": [
+        "uid",
+        "tier",
+        "billingCycle",
+        "status",
+        "hasSubscribedBefore",
+        "permanentAddonMb",
+        "adminBonusMb",
+        "monthlyIssuedCount",
+        "monthlyIssuedPeriod",
+        "activatedVia",
+        "updatedAt"
+      ]
+    },
+    "DailyQuota": {
+      "title": "DailyQuota",
+      "description": "Monotonically increasing daily single-download counter for free accounts.",
+      "type": "object",
+      "properties": {
+        "uid": { "type": "string", "maxLength": 128 },
+        "dateKey": { "type": "string", "maxLength": 16, "pattern": "^[0-9]{4}-[0-9]{2}-[0-9]{2}$" },
+        "count": { "type": "number" },
+        "updatedAt": { "type": "string", "maxLength": 64 }
+      },
+      "required": ["uid", "dateKey", "count", "updatedAt"]
+    },
+    "CloudUsage": {
+      "title": "CloudUsage",
+      "description": "Tracked cloud storage consumption in bytes broken down by templates, assets, and published batches.",
+      "type": "object",
+      "properties": {
+        "uid": { "type": "string", "maxLength": 128 },
+        "templatesBytes": { "type": "number" },
+        "assetsBytes": { "type": "number" },
+        "batchesBytes": { "type": "number" },
+        "totalBytes": { "type": "number" },
+        "updatedAt": { "type": "string", "maxLength": 64 }
+      },
+      "required": ["uid", "templatesBytes", "assetsBytes", "batchesBytes", "totalBytes", "updatedAt"]
+    },
+    "Wallet": {
+      "title": "Wallet",
+      "description": "Non-withdrawable user credit balance in IDR funded via top-ups and referral commissions.",
+      "type": "object",
+      "properties": {
+        "uid": { "type": "string", "maxLength": 128 },
+        "balanceIdr": { "type": "number" },
+        "totalEarnedReferralIdr": { "type": "number" },
+        "totalEarnedCreatorIdr": { "type": "number" },
+        "lastCommissionTemplateId": { "type": "string", "maxLength": 128 },
+        "totalTopupIdr": { "type": "number" },
+        "totalSpentIdr": { "type": "number" },
+        "updatedAt": { "type": "string", "maxLength": 64 }
+      },
+      "required": ["uid", "balanceIdr", "totalEarnedReferralIdr", "totalTopupIdr", "totalSpentIdr", "updatedAt"]
+    },
+    "WalletTransaction": {
+      "title": "WalletTransaction",
+      "description": "Immutable financial ledger record for account balance changes.",
+      "type": "object",
+      "properties": {
+        "id": { "type": "string", "maxLength": 128 },
+        "uid": { "type": "string", "maxLength": 128 },
+        "type": { "type": "string", "enum": ["topup", "referral_commission", "creator_commission", "template_purchase", "subscription_payment", "addon_payment", "admin_adjustment"] },
+        "amountIdr": { "type": "number" },
+        "description": { "type": "string", "maxLength": 240 },
+        "referenceId": { "type": "string", "maxLength": 128 },
+        "createdAt": { "type": "string", "maxLength": 64 }
+      },
+      "required": ["id", "uid", "type", "amountIdr", "description", "createdAt"]
+    },
+    "Voucher": {
+      "title": "Voucher",
+      "description": "Admin-issued activation voucher code for instant plan upgrades.",
+      "type": "object",
+      "properties": {
+        "code": { "type": "string", "maxLength": 48 },
+        "tier": { "type": "string", "enum": ["pro", "institution"] },
+        "billingCycle": { "type": "string", "enum": ["monthly", "yearly"] },
+        "durationDays": { "type": "number" },
+        "status": { "type": "string", "enum": ["active", "redeemed", "disabled"] },
+        "createdBy": { "type": "string", "maxLength": 128 },
+        "redeemedBy": { "type": "string", "maxLength": 128 },
+        "redeemedAt": { "type": "string", "maxLength": 64 },
+        "note": { "type": "string", "maxLength": 200 },
+        "createdAt": { "type": "string", "maxLength": 64 }
+      },
+      "required": ["code", "tier", "billingCycle", "durationDays", "status", "createdBy", "createdAt"]
+    },
+    "Coupon": {
+      "title": "Coupon",
+      "description": "Promotional discount coupon stackable with renewal/referral discounts up to the configured cap.",
+      "type": "object",
+      "properties": {
+        "code": { "type": "string", "maxLength": 48 },
+        "discountType": { "type": "string", "enum": ["percent", "fixed"] },
+        "discountValue": { "type": "number" },
+        "applicableTier": { "type": "string", "enum": ["all", "pro", "institution"] },
+        "maxUses": { "type": "number" },
+        "usedCount": { "type": "number" },
+        "expiresAt": { "type": "string", "maxLength": 64 },
+        "active": { "type": "boolean" },
+        "note": { "type": "string", "maxLength": 200 },
+        "createdAt": { "type": "string", "maxLength": 64 },
+        "updatedAt": { "type": "string", "maxLength": 64 }
+      },
+      "required": ["code", "discountType", "discountValue", "applicableTier", "maxUses", "usedCount", "active", "createdAt", "updatedAt"]
+    },
+    "PaymentRequest": {
+      "title": "PaymentRequest",
+      "description": "Order record for subscription upgrade, permanent cloud storage add-on, or wallet top-up.",
+      "type": "object",
+      "properties": {
+        "id": { "type": "string", "maxLength": 128 },
+        "uid": { "type": "string", "maxLength": 128 },
+        "userEmail": { "type": "string", "maxLength": 160 },
+        "userName": { "type": "string", "maxLength": 120 },
+        "kind": { "type": "string", "enum": ["subscription", "storage_addon", "wallet_topup", "template_purchase"] },
+        "targetTier": { "type": "string", "enum": ["none", "pro", "institution"] },
+        "billingCycle": { "type": "string", "enum": ["none", "monthly", "yearly"] },
+        "addonMb": { "type": "number" },
+        "publicTemplateId": { "type": "string", "maxLength": 128 },
+        "publicTemplateTitle": { "type": "string", "maxLength": 160 },
+        "creatorUid": { "type": "string", "maxLength": 128 },
+        "baseAmountIdr": { "type": "number" },
+        "autoDiscountPct": { "type": "number" },
+        "couponCode": { "type": "string", "maxLength": 48 },
+        "couponDiscountIdr": { "type": "number" },
+        "totalDiscountIdr": { "type": "number" },
+        "walletUsedIdr": { "type": "number" },
+        "finalPayableIdr": { "type": "number" },
+        "method": { "type": "string", "enum": ["midtrans", "manual_transfer", "wallet"] },
+        "status": { "type": "string", "enum": ["pending", "approved", "rejected"] },
+        "paymentReference": { "type": "string", "maxLength": 200 },
+        "adminNote": { "type": "string", "maxLength": 300 },
+        "createdAt": { "type": "string", "maxLength": 64 },
+        "updatedAt": { "type": "string", "maxLength": 64 }
+      },
+      "required": [
+        "id",
+        "uid",
+        "userEmail",
+        "kind",
+        "baseAmountIdr",
+        "walletUsedIdr",
+        "finalPayableIdr",
+        "method",
+        "status",
+        "createdAt",
+        "updatedAt"
+      ]
+    },
+    "ReferralRecord": {
+      "title": "ReferralRecord",
+      "description": "Tracks referral sign-ups and commission payout status.",
+      "type": "object",
+      "properties": {
+        "id": { "type": "string", "maxLength": 128 },
+        "referrerUid": { "type": "string", "maxLength": 128 },
+        "referredUid": { "type": "string", "maxLength": 128 },
+        "referredName": { "type": "string", "maxLength": 120 },
+        "referralCode": { "type": "string", "maxLength": 32 },
+        "status": { "type": "string", "enum": ["registered", "converted"] },
+        "commissionIdr": { "type": "number" },
+        "orderId": { "type": "string", "maxLength": 128 },
+        "createdAt": { "type": "string", "maxLength": 64 },
+        "convertedAt": { "type": "string", "maxLength": 64 }
+      },
+      "required": ["id", "referrerUid", "referredUid", "referralCode", "status", "commissionIdr", "createdAt"]
+    },
+    "AccountDeletionRequest": {
+      "title": "AccountDeletionRequest",
+      "description": "UU PDP user account and cloud data deletion ticket verified by Admin within 24 hours.",
+      "type": "object",
+      "properties": {
+        "id": { "type": "string", "maxLength": 128 },
+        "uid": { "type": "string", "maxLength": 128 },
+        "userEmail": { "type": "string", "maxLength": 160 },
+        "userName": { "type": "string", "maxLength": 120 },
+        "reason": { "type": "string", "maxLength": 500 },
+        "status": { "type": "string", "enum": ["pending", "completed", "cancelled"] },
+        "adminNote": { "type": "string", "maxLength": 300 },
+        "createdAt": { "type": "string", "maxLength": 64 },
+        "updatedAt": { "type": "string", "maxLength": 64 }
+      },
+      "required": ["id", "uid", "userEmail", "status", "createdAt", "updatedAt"]
+    },
+    "CloudTemplate": {
+      "title": "CloudTemplate",
+      "description": "Synced certificate template schema owned by a user.",
+      "type": "object",
+      "properties": {
+        "id": { "type": "string", "maxLength": 128 },
+        "ownerId": { "type": "string", "maxLength": 128 },
+        "name": { "type": "string", "maxLength": 160 },
+        "sizeBytes": { "type": "number" },
+        "templateData": { "type": "object" },
+        "updatedAt": { "type": "string", "maxLength": 64 }
+      },
+      "required": ["id", "ownerId", "name", "sizeBytes", "templateData", "updatedAt"]
+    },
+    "IssuanceBatch": {
+      "title": "IssuanceBatch",
+      "description": "Organizer record of a published certificate batch.",
+      "type": "object",
+      "properties": {
+        "id": { "type": "string", "maxLength": 128 },
+        "ownerId": { "type": "string", "maxLength": 128 },
+        "templateId": { "type": "string", "maxLength": 128 },
+        "templateName": { "type": "string", "maxLength": 160 },
+        "eventTitle": { "type": "string", "maxLength": 200 },
+        "issuerName": { "type": "string", "maxLength": 160 },
+        "issuerLogoDataUrl": { "type": "string", "maxLength": 120000 },
+        "portalSlug": { "type": "string", "maxLength": 80 },
+        "allowPdfDownload": { "type": "boolean" },
+        "totalIssued": { "type": "number" },
+        "revokedCount": { "type": "number" },
+        "sizeBytes": { "type": "number" },
+        "createdAt": { "type": "string", "maxLength": 64 },
+        "updatedAt": { "type": "string", "maxLength": 64 }
+      },
+      "required": ["id", "ownerId", "templateId", "eventTitle", "issuerName", "portalSlug", "allowPdfDownload", "totalIssued", "revokedCount", "createdAt", "updatedAt"]
+    },
+    "PublicPortal": {
+      "title": "PublicPortal",
+      "description": "Public participant self-service portal metadata and lightweight render snapshot.",
+      "type": "object",
+      "properties": {
+        "slug": { "type": "string", "maxLength": 80 },
+        "batchId": { "type": "string", "maxLength": 128 },
+        "ownerId": { "type": "string", "maxLength": 128 },
+        "eventTitle": { "type": "string", "maxLength": 200 },
+        "issuerName": { "type": "string", "maxLength": 160 },
+        "issuerLogoDataUrl": { "type": "string", "maxLength": 120000 },
+        "allowPdfDownload": { "type": "boolean" },
+        "templateSnapshot": { "type": "object" },
+        "createdAt": { "type": "string", "maxLength": 64 },
+        "updatedAt": { "type": "string", "maxLength": 64 }
+      },
+      "required": ["slug", "batchId", "ownerId", "eventTitle", "issuerName", "allowPdfDownload", "createdAt", "updatedAt"]
+    },
+    "IssuedCertificate": {
+      "title": "IssuedCertificate",
+      "description": "Individual verifiable certificate record readable publicly by verification code only.",
+      "type": "object",
+      "properties": {
+        "code": { "type": "string", "maxLength": 64 },
+        "batchId": { "type": "string", "maxLength": 128 },
+        "portalSlug": { "type": "string", "maxLength": 80 },
+        "ownerId": { "type": "string", "maxLength": 128 },
+        "recipientName": { "type": "string", "maxLength": 180 },
+        "serialNumber": { "type": "string", "maxLength": 120 },
+        "eventTitle": { "type": "string", "maxLength": 200 },
+        "issuerName": { "type": "string", "maxLength": 160 },
+        "issuerLogoDataUrl": { "type": "string", "maxLength": 120000 },
+        "issueDate": { "type": "string", "maxLength": 64 },
+        "status": { "type": "string", "enum": ["active", "revoked"] },
+        "revokedReason": { "type": "string", "maxLength": 240 },
+        "allowPdfDownload": { "type": "boolean" },
+        "publicValues": { "type": "object" },
+        "createdAt": { "type": "string", "maxLength": 64 },
+        "updatedAt": { "type": "string", "maxLength": 64 }
+      },
+      "required": ["code", "batchId", "portalSlug", "ownerId", "recipientName", "eventTitle", "issuerName", "issueDate", "status", "allowPdfDownload", "createdAt", "updatedAt"]
+    },
+    "PortalLookup": {
+      "title": "PortalLookup",
+      "description": "Privacy-preserving SHA-256 hash index mapping normalized portal queries to a verification code.",
+      "type": "object",
+      "properties": {
+        "hash": { "type": "string", "maxLength": 80 },
+        "portalSlug": { "type": "string", "maxLength": 80 },
+        "batchId": { "type": "string", "maxLength": 128 },
+        "ownerId": { "type": "string", "maxLength": 128 },
+        "certCode": { "type": "string", "maxLength": 64 },
+        "createdAt": { "type": "string", "maxLength": 64 }
+      },
+      "required": ["hash", "portalSlug", "batchId", "ownerId", "certCode", "createdAt"]
+    },
+    "PublicTemplate": {
+      "title": "PublicTemplate",
+      "description": "Curated public community template with creator commission and remix protection.",
+      "type": "object",
+      "properties": {
+        "id": { "type": "string", "maxLength": 128 },
+        "creatorUid": { "type": "string", "maxLength": 128 },
+        "creatorName": { "type": "string", "maxLength": 120 },
+        "title": { "type": "string", "maxLength": 140 },
+        "category": { "type": "string", "enum": ["seminar", "pelatihan", "lomba", "akademik", "korporat", "lainnya"] },
+        "description": { "type": "string", "maxLength": 600 },
+        "thumbnailDataUrl": { "type": "string", "maxLength": 220000 },
+        "templatePayload": { "type": "object" },
+        "accessType": { "type": "string", "enum": ["free", "paid"] },
+        "priceIdr": { "type": "number" },
+        "status": { "type": "string", "enum": ["pending_review", "approved", "rejected", "hidden"] },
+        "rejectionReason": { "type": "string", "maxLength": 300 },
+        "usageCount": { "type": "number" },
+        "purchaseCount": { "type": "number" },
+        "totalEarnedIdr": { "type": "number" },
+        "monthlyEarnedMap": { "type": "object" },
+        "paperLabel": { "type": "string", "maxLength": 60 },
+        "pageCount": { "type": "number" },
+        "createdAt": { "type": "string", "maxLength": 64 },
+        "updatedAt": { "type": "string", "maxLength": 64 }
+      },
+      "required": ["id", "creatorUid", "creatorName", "title", "category", "description", "thumbnailDataUrl", "templatePayload", "accessType", "priceIdr", "status", "usageCount", "purchaseCount", "totalEarnedIdr", "paperLabel", "pageCount", "createdAt", "updatedAt"]
+    },
+    "TemplatePurchase": {
+      "title": "TemplatePurchase",
+      "description": "Permanent purchase receipt for a paid public template.",
+      "type": "object",
+      "properties": {
+        "id": { "type": "string", "maxLength": 128 },
+        "publicTemplateId": { "type": "string", "maxLength": 128 },
+        "buyerUid": { "type": "string", "maxLength": 128 },
+        "creatorUid": { "type": "string", "maxLength": 128 },
+        "priceIdr": { "type": "number" },
+        "creatorEarnedIdr": { "type": "number" },
+        "platformFeeIdr": { "type": "number" },
+        "method": { "type": "string", "enum": ["wallet", "manual_transfer", "midtrans"] },
+        "createdAt": { "type": "string", "maxLength": 64 }
+      },
+      "required": ["id", "publicTemplateId", "buyerUid", "creatorUid", "priceIdr", "creatorEarnedIdr", "platformFeeIdr", "method", "createdAt"]
+    },
+    "TemplateUsageClaim": {
+      "title": "TemplateUsageClaim",
+      "description": "One-time anti-farming creator incentive claim per (template, user) pair.",
+      "type": "object",
+      "properties": {
+        "id": { "type": "string", "maxLength": 128 },
+        "publicTemplateId": { "type": "string", "maxLength": 128 },
+        "userUid": { "type": "string", "maxLength": 128 },
+        "creatorUid": { "type": "string", "maxLength": 128 },
+        "commissionIdr": { "type": "number" },
+        "periodKey": { "type": "string", "maxLength": 7 },
+        "ipHash": { "type": "string", "maxLength": 64 },
+        "createdAt": { "type": "string", "maxLength": 64 }
+      },
+      "required": ["id", "publicTemplateId", "userUid", "creatorUid", "commissionIdr", "periodKey", "ipHash", "createdAt"]
+    },
+    "TemplateIpLock": {
+      "title": "TemplateIpLock",
+      "description": "Permanent HMAC-SHA256 IP lock record preventing repeat commission claims per (template, IP).",
+      "type": "object",
+      "properties": {
+        "id": { "type": "string", "maxLength": 128 },
+        "publicTemplateId": { "type": "string", "maxLength": 128 },
+        "ipHash": { "type": "string", "maxLength": 64 },
+        "createdAt": { "type": "string", "maxLength": 64 }
+      },
+      "required": ["id", "publicTemplateId", "ipHash", "createdAt"]
+    }
+  },
+  "firestore": {
+    "/appConfig/{docId}": {
+      "schema": { "$ref": "#/entities/PricingConfig" },
+      "description": "Global dynamic pricing and legal configuration documents (docId: pricing | legal)."
+    },
+    "/admins/{uid}": {
+      "schema": { "$ref": "#/entities/AdminRecord" },
+      "description": "Verified administrator accounts."
+    },
+    "/userProfiles/{uid}": {
+      "schema": { "$ref": "#/entities/UserProfile" },
+      "description": "Private user profiles and referral metadata."
+    },
+    "/referralCodes/{code}": {
+      "schema": { "$ref": "#/entities/ReferralCodeLookup" },
+      "description": "Public lookup table mapping referral code to owner UID without PII."
+    },
+    "/subscriptions/{uid}": {
+      "schema": { "$ref": "#/entities/Subscription" },
+      "description": "User subscription entitlements and permanent cloud storage add-ons."
+    },
+    "/dailyQuotas/{quotaId}": {
+      "schema": { "$ref": "#/entities/DailyQuota" },
+      "description": "Per-day single download counters for free accounts."
+    },
+    "/cloudUsage/{uid}": {
+      "schema": { "$ref": "#/entities/CloudUsage" },
+      "description": "Tracked cloud storage usage per account."
+    },
+    "/wallets/{uid}": {
+      "schema": { "$ref": "#/entities/Wallet" },
+      "description": "User non-withdrawable IDR account balance."
+    },
+    "/wallets/{uid}/transactions/{txId}": {
+      "schema": { "$ref": "#/entities/WalletTransaction" },
+      "description": "Immutable wallet credit/debit ledger."
+    },
+    "/vouchers/{code}": {
+      "schema": { "$ref": "#/entities/Voucher" },
+      "description": "Admin-issued plan activation vouchers."
+    },
+    "/coupons/{code}": {
+      "schema": { "$ref": "#/entities/Coupon" },
+      "description": "Admin-managed promo discount coupons."
+    },
+    "/paymentRequests/{reqId}": {
+      "schema": { "$ref": "#/entities/PaymentRequest" },
+      "description": "Subscription, storage add-on, wallet top-up, and paid template purchase orders."
+    },
+    "/referrals/{refId}": {
+      "schema": { "$ref": "#/entities/ReferralRecord" },
+      "description": "Referral registration and commission conversion history."
+    },
+    "/accountDeletionRequests/{reqId}": {
+      "schema": { "$ref": "#/entities/AccountDeletionRequest" },
+      "description": "UU PDP 24-hour verified account deletion tickets."
+    },
+    "/users/{uid}/templates/{templateId}": {
+      "schema": { "$ref": "#/entities/CloudTemplate" },
+      "description": "Cloud-synced certificate templates owned by a user."
+    },
+    "/issuanceBatches/{batchId}": {
+      "schema": { "$ref": "#/entities/IssuanceBatch" },
+      "description": "Published certificate batch logs owned by organizers."
+    },
+    "/portals/{portalSlug}": {
+      "schema": { "$ref": "#/entities/PublicPortal" },
+      "description": "Public participant self-service portals."
+    },
+    "/certificates/{certCode}": {
+      "schema": { "$ref": "#/entities/IssuedCertificate" },
+      "description": "Publicly verifiable certificate records addressable only by unique verification code."
+    },
+    "/portalLookups/{lookupHash}": {
+      "schema": { "$ref": "#/entities/PortalLookup" },
+      "description": "Privacy-preserving SHA-256 lookup index for participant portal search."
+    },
+    "/publicTemplates/{publicId}": {
+      "schema": { "$ref": "#/entities/PublicTemplate" },
+      "description": "Curated community public templates."
+    },
+    "/templatePurchases/{purchaseId}": {
+      "schema": { "$ref": "#/entities/TemplatePurchase" },
+      "description": "Permanent paid template purchase receipts."
+    },
+    "/templateUsageClaims/{claimId}": {
+      "schema": { "$ref": "#/entities/TemplateUsageClaim" },
+      "description": "Unique anti-farming usage claims for free public templates."
+    },
+    "/templateIpLocks/{lockId}": {
+      "schema": { "$ref": "#/entities/TemplateIpLock" },
+      "description": "Permanent HMAC-SHA256 IP locks per (template, IP)."
+    }
+  }
+}

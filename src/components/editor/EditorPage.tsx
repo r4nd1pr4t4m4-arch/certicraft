@@ -11,9 +11,10 @@ import { ExportTab } from './export/ExportTab';
 interface EditorPageProps {
   templateId: string;
   onBackDashboard: () => void;
+  onNavigate: (path: string) => void;
 }
 
-export function EditorPage({ templateId, onBackDashboard }: EditorPageProps) {
+export function EditorPage({ templateId, onBackDashboard, onNavigate }: EditorPageProps) {
   const { template, activeTab, loadTemplate } = useEditorStore();
   const { loadSession } = useSessionStore();
   const { toast } = useUiStore();
@@ -74,11 +75,11 @@ export function EditorPage({ templateId, onBackDashboard }: EditorPageProps) {
 
   return (
     <div className="flex h-dvh flex-col overflow-hidden bg-[#F6F6F4] text-zinc-900 dark:bg-[#0D1015] dark:text-zinc-100">
-      <TopBar onBackDashboard={onBackDashboard} />
+      <TopBar onBackDashboard={onBackDashboard} onNavigate={onNavigate} />
       <main className="flex min-h-0 flex-1 overflow-hidden">
         {activeTab === 'design' && <DesignTab />}
-        {activeTab === 'data' && <DataTab />}
-        {activeTab === 'export' && <ExportTab />}
+        {activeTab === 'data' && <DataTab onNavigate={onNavigate} />}
+        {activeTab === 'export' && <ExportTab onNavigate={onNavigate} />}
       </main>
     </div>
   );

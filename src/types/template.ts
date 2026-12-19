@@ -31,6 +31,7 @@ export interface BaseElement {
   opacity: number;
   locked: boolean;
   visible: boolean;
+  groupId?: string;
 }
 
 export interface TextElement extends BaseElement {
@@ -107,7 +108,7 @@ export type PageBackground =
 
 export interface PageSchema {
   id: string;
-  index: 0 | 1;
+  index: number;
   background: PageBackground;
   elements: CanvasElement[];
 }
@@ -134,6 +135,12 @@ export interface VariableConfig {
   dateConfig?: DateConfig;
 }
 
+export interface PrintProductionOptions {
+  bleedMm: 0 | 3;
+  cropMarks: boolean;
+  nUp: 1 | 2 | 4;
+}
+
 export interface TemplateRecord {
   id: string;
   schemaVersion: number;
@@ -145,9 +152,13 @@ export interface TemplateRecord {
   paper: PaperConfig;
   pages: PageSchema[];
   variables: Record<string, VariableConfig>;
+  isRemixLocked?: boolean;
+  sourcePublicTemplateId?: string;
+  sourcePublicTemplateTitle?: string;
   exportSettings: {
     filenamePattern: string;
     defaultDpi: 150 | 300;
+    printOptions?: PrintProductionOptions;
   };
 }
 

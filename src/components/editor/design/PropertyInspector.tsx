@@ -610,6 +610,35 @@ export function PropertyInspector({ onOpenFontManager }: PropertyInspectorProps)
                 }
                 className="mt-1 w-full rounded-md border border-zinc-200 bg-white p-2 font-mono text-xs dark:border-zinc-700 dark:bg-zinc-900"
               />
+              <div className="mt-2 rounded-lg border border-indigo-200/70 bg-indigo-50/50 p-2 dark:border-indigo-900/50 dark:bg-indigo-950/30">
+                <div className="text-[10px] font-semibold text-indigo-700 dark:text-indigo-300">
+                  Verifikasi QR Resmi myCertiCraft
+                </div>
+                <div className="mt-1.5 flex flex-wrap gap-1">
+                  <button
+                    type="button"
+                    onClick={() =>
+                      updateElement(el.id, {
+                        content: '{{url_verifikasi}}',
+                      } as Partial<QrElement>)
+                    }
+                    className="rounded border border-indigo-300 bg-white px-1.5 py-0.5 font-mono text-[10px] font-semibold text-indigo-700 hover:bg-indigo-50 dark:border-indigo-700 dark:bg-zinc-900 dark:text-indigo-300"
+                  >
+                    Pakai {'{{url_verifikasi}}'}
+                  </button>
+                  <button
+                    type="button"
+                    onClick={() =>
+                      updateElement(el.id, {
+                        content: '{{kode_verifikasi}}',
+                      } as Partial<QrElement>)
+                    }
+                    className="rounded border border-indigo-300 bg-white px-1.5 py-0.5 font-mono text-[10px] font-semibold text-indigo-700 hover:bg-indigo-50 dark:border-indigo-700 dark:bg-zinc-900 dark:text-indigo-300"
+                  >
+                    Pakai {'{{kode_verifikasi}}'}
+                  </button>
+                </div>
+              </div>
               {existingVarKeys.length > 0 && (
                 <div className="mt-1.5 flex flex-wrap gap-1">
                   {existingVarKeys.slice(0, 6).map((k) => (

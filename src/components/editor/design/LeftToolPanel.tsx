@@ -20,6 +20,7 @@ import {
   Trash2,
   ALargeSmall,
   FileText,
+  PenTool,
 } from 'lucide-react';
 import type {
   AssetRecord,
@@ -41,6 +42,7 @@ import {
 import { storageRepo } from '@/src/lib/storage';
 import { createId } from '@/src/lib/utils/id';
 import { Modal } from '@/src/components/ui/Modal';
+import { SignatureStampModal } from './SignatureStampModal';
 
 interface LeftToolPanelProps {
   onOpenFontManager: () => void;
@@ -72,6 +74,7 @@ export function LeftToolPanel({
   const [subTab, setSubTab] = useState<'elements' | 'background' | 'layers'>(defaultSubTab);
   const [uploadingBg, setUploadingBg] = useState(false);
   const [pdfModal, setPdfModal] = useState<PdfInspectionResult | null>(null);
+  const [sigModalOpen, setSigModalOpen] = useState(false);
   const [customMmW, setCustomMmW] = useState(template?.paper.widthMm ?? 297);
   const [customMmH, setCustomMmH] = useState(template?.paper.heightMm ?? 210);
 
@@ -188,6 +191,50 @@ export function LeftToolPanel({
     } catch (err) {
       toast(err instanceof Error ? err.message : 'Gagal memuat gambar', 'error');
     }
+  };
+
+  const handleInsertSignaturePng = async (
+    blob: Blob,
+    width: number,
+    height: number,
+    label: string
+  ) => {
+    const assetId = createId();
+    await storageRepo.saveAsset({
+      id: assetId,
+      templateId: template.id,
+      kind: 'image',
+      mimeType: 'image/png',
+      width,
+      height,
+      blob,
+      sizeBytes: blob.size,
+      createdAt: new Date().toISOString(),
+    });
+    const ratio = width / Math.max(1, height);
+    const w = Math.min(220, Math.round(template.paper.logicalWidth * 0.22));
+    const h = Math.max(24, Math.round(w / ratio));
+    addElement({
+      id: createId(),
+      name: label,
+      type: 'image',
+      mode: 'static',
+      assetId,
+      frameShape: 'free',
+      emptyBehavior: 'outline',
+      borderColor: '#334155',
+      borderWidth: 0,
+      x: Math.max(40, cx - Math.round(w / 2)),
+      y: Math.max(40, cy - Math.round(h / 2)),
+      width: w,
+      height: h,
+      rotation: 0,
+      opacity: 1,
+      locked: false,
+      visible: true,
+    });
+    toast(`${label} transparan berhasil dipasang ke kanvas.`, 'success');
+    onActionDone?.();
   };
 
   const addQr = () => {
@@ -578,6 +625,22 @@ export function LeftToolPanel({
 
                 <button
                   type="button"
+                  onClick={() => setSigModalOpen(true)}
+                  className="col-span-2 flex items-center gap-2.5 rounded-lg border border-zinc-200 bg-white p-3 text-left transition-colors hover:border-indigo-500 hover:bg-indigo-50/40 dark:border-zinc-800 dark:bg-zinc-900 dark:hover:border-indigo-400"
+                >
+                  <PenTool className="h-4 w-4 shrink-0 text-indigo-600 dark:text-indigo-400" />
+                  <div>
+                    <div className="text-xs font-semibold text-zinc-900 dark:text-zinc-100">
+                      Tanda Tangan &amp; Stempel
+                    </div>
+                    <div className="text-[11px] text-zinc-500 dark:text-zinc-400">
+                      Gambar langsung atau hapus latar putih otomatis
+                    </div>
+                  </div>
+                </button>
+
+                <button
+                  type="button"
                   onClick={addTable}
                   className="col-span-2 flex items-center gap-2.5 rounded-lg border border-zinc-200 bg-white p-3 text-left transition-colors hover:border-indigo-500 hover:bg-indigo-50/40 dark:border-zinc-800 dark:bg-zinc-900 dark:hover:border-indigo-400"
                 >
@@ -690,9 +753,9 @@ export function LeftToolPanel({
                 <h3 className="text-xs font-semibold text-zinc-500 dark:text-zinc-400">
                   Ukuran Cetak Fisik (mm)
                 </h3>
-                {activePageIndex === 1 && (
+                {activePageIndex >= 1 && (
                   <span className="text-[10px] text-amber-600 dark:text-amber-400">
-                    Ikut Hal. 1 (Duplex)
+                    Ikut Hal. 1 (Presisi)
                   </span>
                 )}
               </div>
@@ -1069,6 +1132,11 @@ export function LeftToolPanel({
           </div>
         )}
       </Modal>
+      <SignatureStampModal
+        open={sigModalOpen}
+        onClose={() => setSigModalOpen(false)}
+        onInsertPng={handleInsertSignaturePng}
+      />
     </aside>
   );
 }

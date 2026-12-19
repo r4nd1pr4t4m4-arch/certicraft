@@ -1,4 +1,4 @@
-import { useEffect, useMemo, useState } from 'react';
+import React, { useEffect, useMemo, useState } from 'react';
 import {
   FileDown,
   FileArchive,
@@ -12,10 +12,21 @@ import {
   ListChecks,
   Layers,
   Search,
+  Lock,
+  Crown,
+  QrCode,
+  Copy,
+  ExternalLink,
+  Upload,
+  Scissors,
+  HardDriveUpload,
+  Mail,
 } from 'lucide-react';
+import type { PrintProductionOptions } from '@/src/types/template';
 import { useEditorStore } from '@/src/store/useEditorStore';
 import { useSessionStore } from '@/src/store/useSessionStore';
 import { useUiStore } from '@/src/store/useThemeStore';
+import { useAccountStore } from '@/src/store/useAccountStore';
 import {
   MAX_BATCH_SIZE,
   renderRecipientsBatch,
@@ -32,7 +43,17 @@ import {
   triggerBlobDownload,
 } from '@/src/lib/export/filename';
 import { getActiveVariableKeys, resolveCertificateValues } from '@/src/lib/variables/parser';
+import { FREE_DAILY_DOWNLOAD_LIMIT } from '@/src/lib/cloud/pricing-engine';
+import {
+  publishCertificateBatch,
+  type PublishRecipientInput,
+} from '@/src/lib/cloud/cloud-service';
+import { claimFreeTemplateUsageAfterExport } from '@/src/lib/cloud/public-gallery-service';
+import { buildPortalUrl, buildVerifyUrl, slugifyPortalName } from '@/src/lib/cloud/crypto-hash';
+import { QuotaUpgradeModal, type UpgradeReason } from '@/src/components/cloud/QuotaUpgradeModal';
 import { Modal } from '@/src/components/ui/Modal';
+import { GoogleDriveArchiveModal } from '@/src/components/workspace/GoogleDriveArchiveModal';
+import { GmailBulkSenderModal } from '@/src/components/workspace/GmailBulkSenderModal';
 
 interface BatchDescriptor {
   batchNumber: number;
@@ -41,7 +62,11 @@ interface BatchDescriptor {
   count: number;
 }
 
-export function ExportTab() {
+interface ExportTabProps {
+  onNavigate: (path: string) => void;
+}
+
+export function ExportTab({ onNavigate }: ExportTabProps) {
   const {
     template,
     updateExportSettings,
@@ -51,15 +76,48 @@ export function ExportTab() {
   } = useEditorStore();
   const { mode, singleValues, singlePhotoAssets, bulkRows, bulkPhotoMap } = useSessionStore();
   const { toast } = useUiStore();
+  const {
+    user,
+    profile,
+    subscription,
+    pricing,
+    refreshAccount,
+    recordSingleDownloadIfFree,
+    getEffectiveTier,
+    isPaidActive,
+    canExportBulk,
+    canDownloadSingleToday,
+    remainingFreeDownloadsToday,
+    getCloudUsageBytes,
+  } = useAccountStore();
 
   const [busyKey, setBusyKey] = useState<string | null>(null);
   const [progress, setProgress] = useState<RenderProgressEvent | null>(null);
   const [doneKeys, setDoneKeys] = useState<Record<string, boolean>>({});
+  const [upgradeReason, setUpgradeReason] = useState<UpgradeReason | null>(null);
 
   // Selective Export modal state
   const [selectiveOpen, setSelectiveOpen] = useState(false);
   const [selectiveQuery, setSelectiveQuery] = useState('');
   const [selectedRowIds, setSelectedRowIds] = useState<Record<string, boolean>>({});
+
+  // Publish to Cloud (QR Verification & Portal) modal state
+  const [publishOpen, setPublishOpen] = useState(false);
+  const [pubEventTitle, setPubEventTitle] = useState('');
+  const [pubIssuerName, setPubIssuerName] = useState('');
+  const [pubPortalSlug, setPubPortalSlug] = useState('');
+  const [pubAllowPdf, setPubAllowPdf] = useState(true);
+  const [pubLogoDataUrl, setPubLogoDataUrl] = useState('');
+  const [publishing, setPublishing] = useState(false);
+  const [publishedResult, setPublishedResult] = useState<{
+    portalUrl: string;
+    sampleVerifyUrl: string;
+    total: number;
+  } | null>(null);
+
+  // Google Workspace modals (Fase 3)
+  const [driveArchiveOpen, setDriveArchiveOpen] = useState(false);
+  const [gmailSenderOpen, setGmailSenderOpen] = useState(false);
 
   const dpi = template?.exportSettings.defaultDpi || 300;
 
@@ -105,6 +163,74 @@ export function ExportTab() {
     }
   }
 
+  const effectiveTier = getEffectiveTier();
+  const isInstansi = effectiveTier === 'institution';
+  const paidActive = isPaidActive();
+  const bulkAllowed = canExportBulk();
+  const remainingFree = remainingFreeDownloadsToday();
+
+  const savedPrintOpts: PrintProductionOptions = template.exportSettings.printOptions ?? {
+    bleedMm: 0,
+    cropMarks: false,
+    nUp: 1,
+  };
+  const effectivePrintOpts: PrintProductionOptions = isInstansi
+    ? savedPrintOpts
+    : { bleedMm: 0, cropMarks: false, nUp: 1 };
+
+  const updatePrintOption = (patch: Partial<PrintProductionOptions>) => {
+    if (!isInstansi) {
+      toast('Alat Percetakan (Bleed 3 mm, Crop Marks, & N-up) khusus paket Instansi / Percetakan.', 'info');
+      return;
+    }
+    updateExportSettings({
+      printOptions: { ...savedPrintOpts, ...patch },
+    });
+  };
+
+  const workspaceRecipients: ExportRecipientInput[] =
+    mode === 'bulk'
+      ? bulkRows.map((row, idx) => ({
+          rowIndex: idx,
+          values: row.values,
+          bulkPhotoMap,
+        }))
+      : [
+          {
+            rowIndex: 0,
+            values: singleValues,
+            directPhotoBlobs: singlePhotoAssets,
+          },
+        ];
+
+  const handleOpenDriveArchive = () => {
+    if (!paidActive) {
+      toast('Arsip Google Drive & tautan WhatsApp tersedia di paket Pro & Instansi.', 'info');
+      onNavigate('/paket');
+      return;
+    }
+    if (workspaceRecipients.length === 0) {
+      toast('Muat minimal 1 data peserta di Tab 2 terlebih dahulu.', 'info');
+      setActiveTab('data');
+      return;
+    }
+    setDriveArchiveOpen(true);
+  };
+
+  const handleOpenGmailSender = () => {
+    if (!isInstansi) {
+      toast('Kirim Massal PDF via Gmail khusus paket Instansi / Percetakan.', 'info');
+      onNavigate('/paket');
+      return;
+    }
+    if (workspaceRecipients.length === 0) {
+      toast('Muat minimal 1 data peserta di Tab 2 terlebih dahulu.', 'info');
+      setActiveTab('data');
+      return;
+    }
+    setGmailSenderOpen(true);
+  };
+
   const runExport = async (
     key: string,
     format: 'pdf' | 'png',
@@ -112,6 +238,18 @@ export function ExportTab() {
     batchLabel?: string
   ) => {
     if (busyKey) return;
+
+    // Anti-bypass entitlement gate
+    if (mode === 'bulk' || recipients.length > 1) {
+      if (!bulkAllowed) {
+        setUpgradeReason('bulk_locked');
+        return;
+      }
+    } else if (!canDownloadSingleToday()) {
+      setUpgradeReason(user ? 'free_daily_limit' : 'guest_daily_limit');
+      return;
+    }
+
     setBusyKey(key);
     setProgress({
       current: 0,
@@ -128,7 +266,7 @@ export function ExportTab() {
       }
 
       if (format === 'pdf') {
-        const blob = await buildDuplexPdfBlob(template.paper, rendered);
+        const blob = await buildDuplexPdfBlob(template.paper, rendered, effectivePrintOpts);
         const filename =
           recipients.length === 1
             ? `${buildRecipientBaseFilename(pattern, rendered[0].resolvedValues, recipients[0].rowIndex)}.pdf`
@@ -158,6 +296,16 @@ export function ExportTab() {
 
       if (mode === 'single') {
         incrementCountersAfterSingleDownload();
+        await recordSingleDownloadIfFree();
+      }
+      // Kreditkan komisi insentif kreator (jika template berasal dari Galeri Publik Gratis & memenuhi syarat IP Lock + Pro/Instansi)
+      if (template.sourcePublicTemplateId) {
+        void claimFreeTemplateUsageAfterExport({
+          template,
+          callerUid: user?.uid ?? null,
+          subscription,
+          pricing,
+        });
       }
       setDoneKeys((d) => ({ ...d, [key]: true }));
     } catch (err) {
@@ -171,6 +319,10 @@ export function ExportTab() {
   // Sequential "Ekspor Semua Batch Sekaligus"
   const runAllBatchesSequentially = async (format: 'pdf' | 'png') => {
     if (busyKey || batches.length === 0) return;
+    if (!bulkAllowed) {
+      setUpgradeReason('bulk_locked');
+      return;
+    }
     setBusyKey(`all-${format}`);
     try {
       for (const b of batches) {
@@ -199,7 +351,7 @@ export function ExportTab() {
         if (rendered.length === 0) continue;
 
         if (format === 'pdf') {
-          const blob = await buildDuplexPdfBlob(template.paper, rendered);
+          const blob = await buildDuplexPdfBlob(template.paper, rendered, effectivePrintOpts);
           triggerBlobDownload(blob, `${sanitizeFilename(template.name)}_${batchRangeLabel}.pdf`);
           setDoneKeys((d) => ({ ...d, [`batch-${b.batchNumber}-pdf`]: true }));
         } else {
@@ -213,6 +365,14 @@ export function ExportTab() {
 
         // Jeda singkat antar-unduhan agar browser tidak memblokir unduhan beruntun
         await new Promise((resolve) => setTimeout(resolve, 300));
+      }
+      if (template.sourcePublicTemplateId) {
+        void claimFreeTemplateUsageAfterExport({
+          template,
+          callerUid: user?.uid ?? null,
+          subscription,
+          pricing,
+        });
       }
       toast(`Seluruh ${batches.length} batch (${format.toUpperCase()}) selesai diunduh.`, 'success');
     } catch (err) {
@@ -253,6 +413,97 @@ export function ExportTab() {
     }
   };
 
+  const handleOpenPublishModal = () => {
+    if (!paidActive || !user || !subscription) {
+      setUpgradeReason('publish_locked');
+      return;
+    }
+    setPublishedResult(null);
+    setPubEventTitle(template.name);
+    setPubIssuerName(profile?.displayName || user.displayName || 'Penyelenggara Resmi');
+    setPubPortalSlug(slugifyPortalName(template.name));
+    setPubAllowPdf(true);
+    setPublishOpen(true);
+  };
+
+  const handleUploadIssuerLogo = (e: React.ChangeEvent<HTMLInputElement>) => {
+    const file = e.target.files?.[0];
+    e.target.value = '';
+    if (!file) return;
+    const reader = new FileReader();
+    reader.onload = () => {
+      const img = new Image();
+      img.onload = () => {
+        const scale = Math.min(1, 240 / Math.max(img.width || 1, img.height || 1));
+        const canvas = document.createElement('canvas');
+        canvas.width = Math.max(1, Math.round(img.width * scale));
+        canvas.height = Math.max(1, Math.round(img.height * scale));
+        const ctx = canvas.getContext('2d');
+        if (!ctx) return;
+        ctx.drawImage(img, 0, 0, canvas.width, canvas.height);
+        setPubLogoDataUrl(canvas.toDataURL('image/png'));
+      };
+      img.src = String(reader.result || '');
+    };
+    reader.readAsDataURL(file);
+  };
+
+  const handlePublishBatch = async () => {
+    if (!user || !subscription || !pubEventTitle.trim() || !pubIssuerName.trim()) return;
+    setPublishing(true);
+    try {
+      await persistNow();
+      const sourceRows =
+        mode === 'bulk' && bulkRows.length > 0
+          ? bulkRows.map((r, idx) => ({ idx, values: r.values }))
+          : [{ idx: 0, values: singleValues }];
+
+      const emailKey = activeVarKeys.find((k) => k.includes('email') || k.includes('surel'));
+      const serialKey = activeVarKeys.find(
+        (k) => k.includes('nomor') || k.includes('serial') || k.includes('no_')
+      );
+
+      const recipients: PublishRecipientInput[] = sourceRows.map(({ idx, values }) => {
+        const resolved = resolveCertificateValues(template, values, idx);
+        return {
+          recipientName:
+            (nameVarKey ? resolved[nameVarKey] : '') ||
+            Object.values(resolved).find((v) => v.trim().length > 0) ||
+            `Peserta #${idx + 1}`,
+          email: emailKey ? resolved[emailKey] : undefined,
+          serialNumber: serialKey ? resolved[serialKey] : undefined,
+          resolvedValues: resolved,
+        };
+      });
+
+      const res = await publishCertificateBatch({
+        uid: user.uid,
+        template,
+        subscription,
+        pricing,
+        currentUsageBytes: getCloudUsageBytes(),
+        eventTitle: pubEventTitle,
+        issuerName: pubIssuerName,
+        issuerLogoDataUrl: effectiveTier === 'institution' ? pubLogoDataUrl || undefined : undefined,
+        customPortalSlug: pubPortalSlug,
+        allowPdfDownload: pubAllowPdf,
+        recipients,
+      });
+
+      await refreshAccount();
+      setPublishedResult({
+        portalUrl: buildPortalUrl(res.portal.slug),
+        sampleVerifyUrl: res.certificates[0] ? buildVerifyUrl(res.certificates[0].code) : '',
+        total: res.certificates.length,
+      });
+      toast(`${res.certificates.length} sertifikat berhasil diterbitkan ke Cloud & QR aktif!`, 'success');
+    } catch (err) {
+      toast(err instanceof Error ? err.message : 'Gagal menerbitkan batch ke Cloud.', 'error');
+    } finally {
+      setPublishing(false);
+    }
+  };
+
   const selectedCount = bulkRows.filter((r) => selectedRowIds[r.rowId]).length;
   const totalPreflightWarnings =
     (preflight?.emptyCells.length ?? 0) +
@@ -284,6 +535,34 @@ export function ExportTab() {
             · {template.pages.length} Halaman
           </div>
         </div>
+
+        {/* Free Daily Quota Banner (Guests & Free Tier) */}
+        {!paidActive && (
+          <div className="flex flex-wrap items-center justify-between gap-3 rounded-xl border border-indigo-200 bg-white px-4 py-3 text-xs dark:border-indigo-900/60 dark:bg-zinc-900">
+            <div className="flex items-center gap-2.5">
+              <Crown className="h-4 w-4 shrink-0 text-indigo-600 dark:text-indigo-400" />
+              <div>
+                <span className="font-semibold text-zinc-900 dark:text-zinc-100">
+                  Sisa kuota gratis hari ini:{' '}
+                  <span className="font-mono text-indigo-600 tabular-nums dark:text-indigo-400">
+                    {remainingFree}/{FREE_DAILY_DOWNLOAD_LIMIT}
+                  </span>{' '}
+                  unduhan satuan (300 DPI)
+                </span>
+                <span className="ml-2 hidden text-zinc-500 sm:inline dark:text-zinc-400">
+                  · Ekspor massal &amp; Verifikasi QR tersedia di paket Pro &amp; Instansi.
+                </span>
+              </div>
+            </div>
+            <button
+              type="button"
+              onClick={() => onNavigate('/paket')}
+              className="h-8 rounded-lg bg-indigo-600 px-3 text-xs font-semibold text-white hover:bg-indigo-700"
+            >
+              Upgrade Paket
+            </button>
+          </div>
+        )}
 
         {/* Preflight Check Summary Banner */}
         {preflight && (
@@ -407,6 +686,84 @@ export function ExportTab() {
               </p>
             </div>
 
+            {/* 1B. Alat Percetakan (Instansi / Percetakan): Bleed 3mm, Crop Marks, N-up */}
+            <div className="rounded-xl border border-zinc-200 bg-white p-4 dark:border-zinc-800 dark:bg-zinc-900">
+              <div className="flex items-center justify-between gap-2">
+                <div className="flex items-center gap-2 text-xs font-semibold text-zinc-900 dark:text-zinc-100">
+                  <Scissors className="h-4 w-4 text-indigo-600 dark:text-indigo-400" />
+                  <span>Alat Percetakan (PDF Siap Potong)</span>
+                </div>
+                {!isInstansi && (
+                  <button
+                    type="button"
+                    onClick={() => onNavigate('/paket')}
+                    className="inline-flex items-center gap-1 text-[11px] font-semibold text-amber-600 hover:underline dark:text-amber-400"
+                  >
+                    <Lock className="h-3 w-3" />
+                    <span>Khusus Instansi</span>
+                  </button>
+                )}
+              </div>
+
+              <div className={`mt-3 space-y-2.5 text-xs ${!isInstansi ? 'opacity-60' : ''}`}>
+                <label className="flex cursor-pointer items-center justify-between rounded-lg border border-zinc-200 px-3 py-2 dark:border-zinc-800">
+                  <div>
+                    <div className="font-medium text-zinc-800 dark:text-zinc-200">
+                      Bleed Cetak 3 mm
+                    </div>
+                    <div className="text-[11px] text-zinc-500">
+                      Perluas tepi gambar +3 mm agar potong presisi tanpa garis putih.
+                    </div>
+                  </div>
+                  <input
+                    type="checkbox"
+                    checked={effectivePrintOpts.bleedMm === 3}
+                    onChange={(e) => updatePrintOption({ bleedMm: e.target.checked ? 3 : 0 })}
+                    className="h-4 w-4 accent-indigo-600"
+                  />
+                </label>
+
+                <label className="flex cursor-pointer items-center justify-between rounded-lg border border-zinc-200 px-3 py-2 dark:border-zinc-800">
+                  <div>
+                    <div className="font-medium text-zinc-800 dark:text-zinc-200">
+                      Crop Marks (Tanda Potong Sudut)
+                    </div>
+                    <div className="text-[11px] text-zinc-500">
+                      Tambahkan garis potong tipis 0,4 pt di keempat sudut trim.
+                    </div>
+                  </div>
+                  <input
+                    type="checkbox"
+                    checked={effectivePrintOpts.cropMarks}
+                    onChange={(e) => updatePrintOption({ cropMarks: e.target.checked })}
+                    className="h-4 w-4 accent-indigo-600"
+                  />
+                </label>
+
+                <div>
+                  <div className="mb-1.5 text-[11px] font-medium text-zinc-600 dark:text-zinc-400">
+                    Imposisi Lembar Cetak (N-up)
+                  </div>
+                  <div className="grid grid-cols-3 gap-1.5">
+                    {([1, 2, 4] as const).map((n) => (
+                      <button
+                        key={n}
+                        type="button"
+                        onClick={() => updatePrintOption({ nUp: n })}
+                        className={`h-8 rounded-lg border font-mono text-xs font-semibold transition-colors ${
+                          effectivePrintOpts.nUp === n
+                            ? 'border-indigo-600 bg-indigo-50 text-indigo-700 dark:border-indigo-400 dark:bg-indigo-950/40 dark:text-indigo-300'
+                            : 'border-zinc-200 text-zinc-700 hover:bg-zinc-50 dark:border-zinc-700 dark:text-zinc-300'
+                        }`}
+                      >
+                        {n}-up
+                      </button>
+                    ))}
+                  </div>
+                </div>
+              </div>
+            </div>
+
             {/* 2. Filename Pattern Input */}
             <div className="rounded-xl border border-zinc-200 bg-white p-4 dark:border-zinc-800 dark:bg-zinc-900">
               <div className="flex items-center gap-2 text-xs font-semibold text-zinc-900 dark:text-zinc-100">
@@ -452,7 +809,87 @@ export function ExportTab() {
               </div>
             </div>
 
-            {/* 3. Backup / Share .certpack */}
+            {/* 3. Publish to Cloud & QR Verification */}
+            <div className="rounded-xl border border-indigo-200 bg-white p-4 dark:border-indigo-900/60 dark:bg-zinc-900">
+              <div className="flex items-center justify-between gap-2">
+                <h3 className="flex items-center gap-1.5 text-xs font-semibold text-zinc-900 dark:text-zinc-100">
+                  <QrCode className="h-4 w-4 text-indigo-600 dark:text-indigo-400" />
+                  <span>Terbitkan ke Cloud &amp; Verifikasi QR</span>
+                </h3>
+                {!paidActive && <Lock className="h-3.5 w-3.5 text-zinc-400" />}
+              </div>
+              <p className="mt-1 text-xs leading-relaxed text-zinc-500 dark:text-zinc-400">
+                Terbitkan kode verifikasi resmi <code className="font-mono">MCC-YYYY-...</code> dan
+                Portal Peserta agar penerima dapat mengecek keaslian &amp; mengunduh PDF 300 DPI
+                secara mandiri.
+              </p>
+              <button
+                type="button"
+                disabled={Boolean(busyKey)}
+                onClick={handleOpenPublishModal}
+                className="mt-3 inline-flex h-9 w-full items-center justify-center gap-2 rounded-lg bg-indigo-600 text-xs font-semibold text-white transition-colors hover:bg-indigo-700 disabled:opacity-50"
+              >
+                <QrCode className="h-4 w-4" />
+                <span>
+                  {paidActive ? 'Terbitkan & Buat Portal Peserta' : 'Buka dengan Pro / Instansi'}
+                </span>
+              </button>
+            </div>
+
+            {/* 3B. Distribusi Google Workspace (Drive & Gmail) */}
+            <div className="rounded-xl border border-zinc-200 bg-white p-4 dark:border-zinc-800 dark:bg-zinc-900">
+              <div className="flex items-center justify-between gap-2">
+                <h3 className="flex items-center gap-1.5 text-xs font-semibold text-zinc-900 dark:text-zinc-100">
+                  <HardDriveUpload className="h-4 w-4 text-emerald-600 dark:text-emerald-400" />
+                  <span>Distribusi Google Workspace</span>
+                </h3>
+                <span className="text-[10px] font-medium text-zinc-500">Drive &amp; Gmail</span>
+              </div>
+              <p className="mt-1 text-xs leading-relaxed text-zinc-500 dark:text-zinc-400">
+                Arsipkan sertifikat PDF langsung ke folder Google Drive Anda beserta tautan siap
+                WhatsApp, atau kirim lampiran PDF massal via Gmail.
+              </p>
+
+              <div className="mt-3 space-y-2">
+                <button
+                  type="button"
+                  disabled={Boolean(busyKey)}
+                  onClick={handleOpenDriveArchive}
+                  className="inline-flex h-9 w-full items-center justify-between gap-2 rounded-lg border border-emerald-200 bg-emerald-50/70 px-3 text-xs font-semibold text-emerald-800 transition-colors hover:bg-emerald-100/80 disabled:opacity-50 dark:border-emerald-900/60 dark:bg-emerald-950/30 dark:text-emerald-300 dark:hover:bg-emerald-950/50"
+                >
+                  <span className="inline-flex items-center gap-2">
+                    <HardDriveUpload className="h-3.5 w-3.5 shrink-0" />
+                    <span>Arsip Google Drive &amp; Link WA</span>
+                  </span>
+                  {!paidActive && (
+                    <span className="inline-flex items-center gap-1 text-[10px] text-amber-700 dark:text-amber-400">
+                      <Lock className="h-3 w-3" />
+                      Pro+
+                    </span>
+                  )}
+                </button>
+
+                <button
+                  type="button"
+                  disabled={Boolean(busyKey)}
+                  onClick={handleOpenGmailSender}
+                  className="inline-flex h-9 w-full items-center justify-between gap-2 rounded-lg border border-zinc-200 bg-zinc-50 px-3 text-xs font-semibold text-zinc-800 transition-colors hover:border-indigo-300 hover:bg-indigo-50/50 hover:text-indigo-700 disabled:opacity-50 dark:border-zinc-700 dark:bg-zinc-800 dark:text-zinc-100 dark:hover:border-indigo-500 dark:hover:text-indigo-300"
+                >
+                  <span className="inline-flex items-center gap-2">
+                    <Mail className="h-3.5 w-3.5 shrink-0 text-indigo-600 dark:text-indigo-400" />
+                    <span>Kirim Massal PDF via Gmail</span>
+                  </span>
+                  {!isInstansi && (
+                    <span className="inline-flex items-center gap-1 text-[10px] text-amber-700 dark:text-amber-400">
+                      <Lock className="h-3 w-3" />
+                      Instansi
+                    </span>
+                  )}
+                </button>
+              </div>
+            </div>
+
+            {/* 4. Backup / Share .certpack */}
             <div className="rounded-xl border border-zinc-200 bg-white p-4 dark:border-zinc-800 dark:bg-zinc-900">
               <h3 className="text-xs font-semibold text-zinc-900 dark:text-zinc-100">
                 Bagikan / Cadangkan Template (.certpack)
@@ -559,13 +996,43 @@ export function ExportTab() {
                   <button
                     type="button"
                     disabled={Boolean(busyKey)}
-                    onClick={() => setSelectiveOpen(true)}
+                    onClick={() => {
+                      if (!bulkAllowed) {
+                        setUpgradeReason('bulk_locked');
+                        return;
+                      }
+                      setSelectiveOpen(true);
+                    }}
                     className="inline-flex h-9 w-full shrink-0 items-center justify-center gap-1.5 rounded-lg border border-zinc-200 bg-zinc-50 px-3 text-xs font-semibold text-zinc-800 hover:bg-zinc-100 disabled:opacity-45 whitespace-nowrap sm:w-auto dark:border-zinc-700 dark:bg-zinc-800 dark:text-zinc-100"
                   >
-                    <ListChecks className="h-3.5 w-3.5 text-indigo-600 dark:text-indigo-400" />
+                    {bulkAllowed ? (
+                      <ListChecks className="h-3.5 w-3.5 text-indigo-600 dark:text-indigo-400" />
+                    ) : (
+                      <Lock className="h-3.5 w-3.5 text-amber-600" />
+                    )}
                     <span>Pilih Peserta Tertentu</span>
                   </button>
                 </div>
+
+                {!bulkAllowed && (
+                  <div className="mt-4 flex flex-wrap items-center justify-between gap-3 rounded-lg border border-amber-200 bg-amber-50/70 p-3.5 text-xs text-amber-900 dark:border-amber-900/50 dark:bg-amber-950/30 dark:text-amber-200">
+                    <div className="flex items-start gap-2">
+                      <Lock className="mt-0.5 h-4 w-4 shrink-0" />
+                      <span>
+                        <strong>Ekspor Massal Terkunci:</strong> Akun Tamu &amp; Gratis hanya dapat
+                        mengunduh satuan (maks. 2/hari). Aktifkan paket Pro atau Instansi untuk
+                        mengunduh seluruh {bulkRows.length} peserta ini sekaligus.
+                      </span>
+                    </div>
+                    <button
+                      type="button"
+                      onClick={() => onNavigate('/paket')}
+                      className="h-8 shrink-0 rounded-lg bg-indigo-600 px-3 text-xs font-semibold text-white hover:bg-indigo-700"
+                    >
+                      Buka Ekspor Massal
+                    </button>
+                  </div>
+                )}
 
                 {/* Sequential Run All Batches */}
                 {batches.length > 1 && (
@@ -758,6 +1225,228 @@ export function ExportTab() {
           </div>
         </div>
       </Modal>
+
+      {/* Modal Terbitkan ke Cloud & Aktifkan Verifikasi QR */}
+      <Modal
+        open={publishOpen}
+        onClose={() => setPublishOpen(false)}
+        title="Terbitkan ke Cloud & Aktifkan Verifikasi QR"
+        subtitle={
+          mode === 'bulk' && bulkRows.length > 0
+            ? `Menerbitkan ${bulkRows.length} peserta ke database verifikasi myCertiCraft & Portal Peserta.`
+            : 'Menerbitkan 1 sertifikat satuan ke database verifikasi myCertiCraft & Portal Peserta.'
+        }
+        maxWidthClass="max-w-lg"
+        footer={
+          publishedResult ? (
+            <>
+              <button
+                type="button"
+                onClick={() => setPublishOpen(false)}
+                className="h-9 rounded-lg border border-zinc-200 px-3.5 text-xs font-medium dark:border-zinc-700"
+              >
+                Tutup
+              </button>
+              <button
+                type="button"
+                onClick={() => {
+                  setPublishOpen(false);
+                  onNavigate('/riwayat');
+                }}
+                className="inline-flex h-9 items-center gap-1.5 rounded-lg bg-indigo-600 px-4 text-xs font-semibold text-white hover:bg-indigo-700"
+              >
+                <ExternalLink className="h-3.5 w-3.5" />
+                <span>Buka Riwayat Terbit</span>
+              </button>
+            </>
+          ) : (
+            <>
+              <button
+                type="button"
+                onClick={() => setPublishOpen(false)}
+                className="h-9 rounded-lg border border-zinc-200 px-3.5 text-xs font-medium dark:border-zinc-700"
+              >
+                Batal
+              </button>
+              <button
+                type="button"
+                disabled={publishing || !pubEventTitle.trim() || !pubIssuerName.trim()}
+                onClick={handlePublishBatch}
+                className="inline-flex h-9 items-center gap-1.5 rounded-lg bg-indigo-600 px-4 text-xs font-semibold text-white hover:bg-indigo-700 disabled:opacity-50"
+              >
+                {publishing && <Loader2 className="h-3.5 w-3.5 animate-spin" />}
+                <span>{publishing ? 'Menerbitkan...' : 'Terbitkan Sekarang'}</span>
+              </button>
+            </>
+          )
+        }
+      >
+        {publishedResult ? (
+          <div className="space-y-4 text-xs">
+            <div className="rounded-lg border border-emerald-200 bg-emerald-50 p-3.5 text-emerald-900 dark:border-emerald-900/50 dark:bg-emerald-950/30 dark:text-emerald-200">
+              <strong>Berhasil!</strong> {publishedResult.total} sertifikat kini aktif dan dapat
+              diverifikasi secara online.
+            </div>
+            <div>
+              <label className="block font-semibold text-zinc-700 dark:text-zinc-300">
+                Tautan Portal Ambil Sertifikat Peserta
+              </label>
+              <div className="mt-1.5 flex gap-2">
+                <input
+                  type="text"
+                  readOnly
+                  value={publishedResult.portalUrl}
+                  className="h-9 min-w-0 flex-1 rounded-lg border border-zinc-200 bg-zinc-50 px-2.5 font-mono text-[11px] dark:border-zinc-700 dark:bg-zinc-950"
+                />
+                <button
+                  type="button"
+                  onClick={() => {
+                    void navigator.clipboard.writeText(publishedResult.portalUrl);
+                    toast('Tautan portal disalin.', 'success');
+                  }}
+                  className="inline-flex h-9 items-center gap-1 rounded-lg border border-zinc-200 px-3 font-semibold hover:bg-zinc-50 dark:border-zinc-700"
+                >
+                  <Copy className="h-3.5 w-3.5" />
+                  <span>Salin</span>
+                </button>
+              </div>
+            </div>
+            {publishedResult.sampleVerifyUrl && (
+              <div>
+                <label className="block font-semibold text-zinc-700 dark:text-zinc-300">
+                  Contoh Tautan Verifikasi QR (Peserta #1)
+                </label>
+                <div className="mt-1.5 flex gap-2">
+                  <input
+                    type="text"
+                    readOnly
+                    value={publishedResult.sampleVerifyUrl}
+                    className="h-9 min-w-0 flex-1 rounded-lg border border-zinc-200 bg-zinc-50 px-2.5 font-mono text-[11px] dark:border-zinc-700 dark:bg-zinc-950"
+                  />
+                  <button
+                    type="button"
+                    onClick={() => {
+                      void navigator.clipboard.writeText(publishedResult.sampleVerifyUrl);
+                      toast('Tautan verifikasi disalin.', 'success');
+                    }}
+                    className="inline-flex h-9 items-center gap-1 rounded-lg border border-zinc-200 px-3 font-semibold hover:bg-zinc-50 dark:border-zinc-700"
+                  >
+                    <Copy className="h-3.5 w-3.5" />
+                    <span>Salin</span>
+                  </button>
+                </div>
+              </div>
+            )}
+          </div>
+        ) : (
+          <div className="space-y-3.5 text-xs">
+            <label className="block space-y-1">
+              <span className="font-medium text-zinc-700 dark:text-zinc-300">
+                Nama Kegiatan / Judul Sertifikat
+              </span>
+              <input
+                type="text"
+                value={pubEventTitle}
+                onChange={(e) => setPubEventTitle(e.target.value)}
+                className="h-9 w-full rounded-lg border border-zinc-200 bg-white px-3 dark:border-zinc-700 dark:bg-zinc-950"
+              />
+            </label>
+            <label className="block space-y-1">
+              <span className="font-medium text-zinc-700 dark:text-zinc-300">
+                Nama Instansi / Penerbit Resmi
+              </span>
+              <input
+                type="text"
+                value={pubIssuerName}
+                onChange={(e) => setPubIssuerName(e.target.value)}
+                className="h-9 w-full rounded-lg border border-zinc-200 bg-white px-3 dark:border-zinc-700 dark:bg-zinc-950"
+              />
+            </label>
+            <label className="block space-y-1">
+              <span className="font-medium text-zinc-700 dark:text-zinc-300">
+                Slug URL Portal Peserta (/portal/...)
+              </span>
+              <input
+                type="text"
+                value={pubPortalSlug}
+                onChange={(e) => setPubPortalSlug(e.target.value.toLowerCase())}
+                className="h-9 w-full rounded-lg border border-zinc-200 bg-white px-3 font-mono dark:border-zinc-700 dark:bg-zinc-950"
+              />
+            </label>
+
+            {effectiveTier === 'institution' && (
+              <div className="rounded-lg border border-zinc-200 p-3 dark:border-zinc-800">
+                <div className="flex items-center justify-between gap-2">
+                  <div>
+                    <div className="font-semibold">Branding Logo Instansi (Eksklusif Instansi)</div>
+                    <div className="text-[11px] text-zinc-500">
+                      Ditampilkan di header halaman Verifikasi &amp; Portal Peserta.
+                    </div>
+                  </div>
+                  <label className="inline-flex h-8 cursor-pointer items-center gap-1.5 rounded-lg border border-zinc-200 px-2.5 text-[11px] font-semibold hover:bg-zinc-50 dark:border-zinc-700">
+                    <Upload className="h-3.5 w-3.5" />
+                    <span>{pubLogoDataUrl ? 'Ganti Logo' : 'Unggah Logo'}</span>
+                    <input
+                      type="file"
+                      accept="image/png,image/jpeg,image/webp"
+                      onChange={handleUploadIssuerLogo}
+                      className="hidden"
+                    />
+                  </label>
+                </div>
+                {pubLogoDataUrl && (
+                  <img
+                    src={pubLogoDataUrl}
+                    alt="Preview Logo Instansi"
+                    className="mt-2 h-10 rounded border border-zinc-200 bg-white object-contain p-1"
+                  />
+                )}
+              </div>
+            )}
+
+            <label className="flex cursor-pointer items-center justify-between rounded-lg border border-zinc-200 px-3 py-2.5 dark:border-zinc-800">
+              <div>
+                <div className="font-semibold">Izinkan Peserta Mengunduh PDF 300 DPI</div>
+                <div className="text-[11px] text-zinc-500">
+                  Snapshot desain disimpan ringan di portal agar peserta bisa unduh mandiri.
+                </div>
+              </div>
+              <input
+                type="checkbox"
+                checked={pubAllowPdf}
+                onChange={(e) => setPubAllowPdf(e.target.checked)}
+                className="h-4 w-4 accent-indigo-600"
+              />
+            </label>
+          </div>
+        )}
+      </Modal>
+
+      <GoogleDriveArchiveModal
+        open={driveArchiveOpen}
+        onClose={() => setDriveArchiveOpen(false)}
+        template={template}
+        recipients={workspaceRecipients}
+        dpi={dpi}
+        filenamePattern={pattern}
+        printOptions={effectivePrintOpts}
+      />
+
+      <GmailBulkSenderModal
+        open={gmailSenderOpen}
+        onClose={() => setGmailSenderOpen(false)}
+        template={template}
+        recipients={workspaceRecipients}
+        dpi={dpi}
+        filenamePattern={pattern}
+        printOptions={effectivePrintOpts}
+      />
+
+      <QuotaUpgradeModal
+        reason={upgradeReason}
+        onClose={() => setUpgradeReason(null)}
+        onNavigatePricing={() => onNavigate('/paket')}
+      />
     </div>
   );
 }

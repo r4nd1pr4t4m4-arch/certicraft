@@ -39,7 +39,7 @@ export function DesignTab() {
   return (
     <div className="relative flex min-h-0 flex-1 flex-col overflow-hidden lg:flex-row">
       {/* Desktop Left Panel */}
-      <div className="hidden lg:flex">
+      <div className="hidden min-h-0 shrink-0 lg:flex">
         <LeftToolPanel onOpenFontManager={() => setFontModalOpen(true)} />
       </div>
 
@@ -47,7 +47,7 @@ export function DesignTab() {
       <CanvasViewport />
 
       {/* Desktop Right Inspector */}
-      <div className="hidden lg:flex">
+      <div className="hidden min-h-0 shrink-0 lg:flex">
         <PropertyInspector onOpenFontManager={() => setFontModalOpen(true)} />
       </div>
 

@@ -11,7 +11,6 @@ import {
 } from 'fabric';
 import QRCode from 'qrcode';
 import type {
-  CanvasElement,
   ImageElement,
   PageBackground,
   PageSchema,

@@ -11,6 +11,8 @@ import {
   Database,
   Download,
   Check,
+  Globe,
+  Lock,
 } from 'lucide-react';
 import { useEditorStore, type EditorTab } from '@/src/store/useEditorStore';
 import { useSessionStore } from '@/src/store/useSessionStore';
@@ -19,12 +21,14 @@ import { buildCertpackBlob } from '@/src/lib/export/certpack';
 import { triggerBlobDownload } from '@/src/lib/export/filename';
 import { getActiveVariableKeys } from '@/src/lib/variables/parser';
 import { BrandLogo } from '@/src/components/ui/BrandLogo';
+import { PublishPublicTemplateModal } from '@/src/components/gallery/PublishPublicTemplateModal';
 
 interface TopBarProps {
   onBackDashboard: () => void;
+  onNavigate?: (path: string) => void;
 }
 
-export function TopBar({ onBackDashboard }: TopBarProps) {
+export function TopBar({ onBackDashboard, onNavigate }: TopBarProps) {
   const {
     template,
     activeTab,
@@ -40,6 +44,7 @@ export function TopBar({ onBackDashboard }: TopBarProps) {
   const [editingTitle, setEditingTitle] = useState(false);
   const [titleDraft, setTitleDraft] = useState('');
   const [exportingPack, setExportingPack] = useState(false);
+  const [publishOpen, setPublishOpen] = useState(false);
 
   const pastCount = useStore(useEditorStore.temporal, (s) => s.pastStates.length);
   const futureCount = useStore(useEditorStore.temporal, (s) => s.futureStates.length);
@@ -125,7 +130,7 @@ export function TopBar({ onBackDashboard }: TopBarProps) {
               await Promise.all([persistNow(), flushSessionSave()]);
               onBackDashboard();
             }}
-            title="Kembali ke Dashboard CertiCraft"
+            title="Kembali ke Dashboard myCertiCraft"
             className="group flex h-9 shrink-0 items-center gap-1.5 rounded-lg px-1.5 text-zinc-600 transition-colors hover:bg-zinc-100 hover:text-zinc-900 dark:text-zinc-400 dark:hover:bg-zinc-800 dark:hover:text-zinc-100"
           >
             <ArrowLeft className="h-4 w-4 transition-transform group-hover:-translate-x-0.5" />
@@ -259,6 +264,28 @@ export function TopBar({ onBackDashboard }: TopBarProps) {
 
           <button
             type="button"
+            disabled={!template}
+            onClick={async () => {
+              await persistNow();
+              setPublishOpen(true);
+            }}
+            title={
+              template?.isRemixLocked
+                ? 'Template dari Galeri Publik (Proteksi Remix aktif)'
+                : 'Bagikan template ke Galeri Publik & dapatkan komisi'
+            }
+            className="inline-flex h-8 items-center gap-1.5 rounded-lg border border-indigo-200 bg-indigo-50/70 px-2.5 text-xs font-semibold text-indigo-700 transition-colors hover:bg-indigo-100 disabled:opacity-50 whitespace-nowrap shrink-0 sm:h-9 sm:px-3 dark:border-indigo-900/60 dark:bg-indigo-950/40 dark:text-indigo-300 dark:hover:bg-indigo-950/70"
+          >
+            {template?.isRemixLocked ? (
+              <Lock className="h-3.5 w-3.5" />
+            ) : (
+              <Globe className="h-3.5 w-3.5" />
+            )}
+            <span className="hidden md:inline">Galeri</span>
+          </button>
+
+          <button
+            type="button"
             onClick={handleExportCertpack}
             disabled={exportingPack || !template}
             title="Ekspor template lengkap ke file .certpack"
@@ -299,6 +326,14 @@ export function TopBar({ onBackDashboard }: TopBarProps) {
           })}
         </nav>
       </div>
+      <PublishPublicTemplateModal
+        template={publishOpen ? template : null}
+        onClose={() => setPublishOpen(false)}
+        onNavigatePricing={() => {
+          setPublishOpen(false);
+          onNavigate?.('/paket');
+        }}
+      />
     </header>
   );
 }

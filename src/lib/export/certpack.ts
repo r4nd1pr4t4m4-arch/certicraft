@@ -157,7 +157,7 @@ export async function inspectCertpackFile(file: File): Promise<InspectedCertpack
 
   const manifest = parseSafeJson<CertpackManifest>(await manifestFile.async('string'));
   if (!manifest || manifest.format !== 'certicraft-pack') {
-    throw new Error('Format arsip tidak dikenali sebagai paket CertiCraft (.certpack).');
+    throw new Error('Format arsip tidak dikenali sebagai paket myCertiCraft (.certpack).');
   }
 
   const template = parseSafeJson<TemplateRecord>(await templateFile.async('string'));

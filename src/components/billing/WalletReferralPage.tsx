@@ -1,0 +1,719 @@
+import { useCallback, useEffect, useState } from 'react';
+import {
+  Wallet,
+  Gift,
+  Copy,
+  Check,
+  PlusCircle,
+  ArrowDownLeft,
+  ArrowUpRight,
+  Clock,
+  Trash2,
+  LogIn,
+  Loader2,
+  AlertTriangle,
+  Globe,
+  ExternalLink,
+} from 'lucide-react';
+import { AppHeader } from '@/src/components/layout/AppHeader';
+import { AppFooter } from '@/src/components/layout/AppFooter';
+import { Modal } from '@/src/components/ui/Modal';
+import { useAccountStore } from '@/src/store/useAccountStore';
+import { useUiStore } from '@/src/store/useThemeStore';
+import type {
+  AccountDeletionRequestRecord,
+  PaymentRequestRecord,
+  PublicTemplateRecord,
+  ReferralRecord,
+} from '@/src/types/cloud';
+import { formatIdr } from '@/src/lib/cloud/pricing-engine';
+import {
+  cancelAccountDeletionRequest,
+  fetchUserDeletionRequests,
+  fetchUserPaymentRequests,
+  fetchUserReferrals,
+  submitAccountDeletionRequest,
+  submitWalletTopupOrder,
+} from '@/src/lib/cloud/cloud-service';
+import { listCreatorPublicTemplates } from '@/src/lib/cloud/public-gallery-service';
+
+interface WalletReferralPageProps {
+  onNavigate: (path: string) => void;
+}
+
+export function WalletReferralPage({ onNavigate }: WalletReferralPageProps) {
+  const {
+    user,
+    profile,
+    wallet,
+    walletTransactions,
+    pricing,
+    signInWithGoogle,
+    refreshAccount,
+  } = useAccountStore();
+  const { toast } = useUiStore();
+
+  const [orders, setOrders] = useState<PaymentRequestRecord[]>([]);
+  const [referrals, setReferrals] = useState<ReferralRecord[]>([]);
+  const [creatorTemplates, setCreatorTemplates] = useState<PublicTemplateRecord[]>([]);
+  const [deletionReqs, setDeletionReqs] = useState<AccountDeletionRequestRecord[]>([]);
+  const [loadingLists, setLoadingLists] = useState(false);
+  const [copiedRef, setCopiedRef] = useState(false);
+
+  // Top-up modal
+  const [topupOpen, setTopupOpen] = useState(false);
+  const [topupAmount, setTopupAmount] = useState<number>(50000);
+  const [topupMethod, setTopupMethod] = useState<'midtrans' | 'manual_transfer'>('manual_transfer');
+  const [topupRef, setTopupRef] = useState('');
+  const [submittingTopup, setSubmittingTopup] = useState(false);
+
+  // Account Deletion modal (UU PDP 1x24 jam)
+  const [deleteOpen, setDeleteOpen] = useState(false);
+  const [deleteReason, setDeleteReason] = useState('');
+  const [submittingDelete, setSubmittingDelete] = useState(false);
+
+  const loadUserLists = useCallback(async () => {
+    if (!user) return;
+    setLoadingLists(true);
+    try {
+      const [ord, refs, dels, pubs] = await Promise.all([
+        fetchUserPaymentRequests(user.uid),
+        fetchUserReferrals(user.uid),
+        fetchUserDeletionRequests(user.uid),
+        listCreatorPublicTemplates(user.uid),
+      ]);
+      setOrders(ord);
+      setReferrals(refs);
+      setDeletionReqs(dels);
+      setCreatorTemplates(pubs);
+    } catch {
+      // Non-fatal
+    } finally {
+      setLoadingLists(false);
+    }
+  }, [user]);
+
+  useEffect(() => {
+    loadUserLists();
+  }, [loadUserLists]);
+
+  const referralUrl = profile
+    ? `${window.location.origin}/?ref=${encodeURIComponent(profile.referralCode)}`
+    : '';
+
+  const handleCopyRef = async () => {
+    if (!referralUrl) return;
+    try {
+      await navigator.clipboard.writeText(referralUrl);
+      setCopiedRef(true);
+      toast('Tautan referral berhasil disalin.', 'success');
+      setTimeout(() => setCopiedRef(false), 2000);
+    } catch {
+      toast('Gagal menyalin tautan.', 'error');
+    }
+  };
+
+  const handleTopupSubmit = async () => {
+    if (!user) return;
+    setSubmittingTopup(true);
+    try {
+      const res = await submitWalletTopupOrder({
+        uid: user.uid,
+        userEmail: user.email || '',
+        userName: profile?.displayName || user.displayName || 'Pengguna',
+        amountIdr: topupAmount,
+        preferredGateway: topupMethod,
+        manualReference: topupRef,
+      });
+      setTopupOpen(false);
+      setTopupRef('');
+      await Promise.all([refreshAccount(), loadUserLists()]);
+      if (res.midtransNotice) {
+        toast(res.midtransNotice, 'info');
+      } else {
+        toast(`Permintaan Top-Up ${formatIdr(topupAmount)} tercatat dan menunggu verifikasi.`, 'success');
+      }
+    } catch (err) {
+      toast(err instanceof Error ? err.message : 'Gagal membuat permintaan top-up.', 'error');
+    } finally {
+      setSubmittingTopup(false);
+    }
+  };
+
+  const handleSubmitDeletion = async () => {
+    if (!user) return;
+    setSubmittingDelete(true);
+    try {
+      await submitAccountDeletionRequest({
+        uid: user.uid,
+        userEmail: user.email || '',
+        userName: profile?.displayName || user.displayName || 'Pengguna',
+        reason: deleteReason,
+      });
+      setDeleteOpen(false);
+      setDeleteReason('');
+      await loadUserLists();
+      toast('Pengajuan penghapusan akun diterima. Admin akan memverifikasi maksimal 1×24 jam.', 'info');
+    } catch (err) {
+      toast(err instanceof Error ? err.message : 'Gagal mengajukan penghapusan akun.', 'error');
+    } finally {
+      setSubmittingDelete(false);
+    }
+  };
+
+  const handleCancelDeletion = async (reqId: string) => {
+    try {
+      await cancelAccountDeletionRequest(reqId);
+      await loadUserLists();
+      toast('Pengajuan penghapusan akun dibatalkan.', 'success');
+    } catch (err) {
+      toast(err instanceof Error ? err.message : 'Gagal membatalkan pengajuan.', 'error');
+    }
+  };
+
+  const pendingDeletion = deletionReqs.find((d) => d.status === 'pending');
+
+  return (
+    <div className="min-h-screen bg-[#F6F6F4] text-zinc-900 dark:bg-[#0D1015] dark:text-zinc-100">
+      <AppHeader currentPath="/dompet" onNavigate={onNavigate} />
+
+      <main className="mx-auto max-w-7xl px-4 py-8 sm:px-6 lg:px-8">
+        <section className="border-b border-zinc-200 pb-5 dark:border-zinc-800">
+          <h1 className="text-2xl font-bold tracking-tight sm:text-3xl">
+            Saldo Akun, Referral &amp; Pengaturan Privasi
+          </h1>
+          <p className="mt-1.5 text-sm text-zinc-600 dark:text-zinc-400">
+            Gunakan Saldo Akun dari Top-Up maupun komisi Referral untuk memotong atau melunasi
+            langganan Pro, Instansi, dan Add-On Kuota Cloud.
+          </p>
+        </section>
+
+        {!user ? (
+          <div className="mt-8 flex flex-col items-center justify-center rounded-xl border border-dashed border-zinc-300 bg-white px-6 py-16 text-center dark:border-zinc-800 dark:bg-zinc-900">
+            <Wallet className="h-9 w-9 text-indigo-600 dark:text-indigo-400" />
+            <h2 className="mt-3 text-base font-semibold">Masuk untuk Mengakses Saldo &amp; Referral</h2>
+            <p className="mt-1 max-w-md text-xs text-zinc-500 dark:text-zinc-400">
+              Dapatkan kode referral unik Anda, pantau komisi yang masuk ke saldo akun, dan kelola
+              riwayat pesanan pembayaran.
+            </p>
+            <button
+              type="button"
+              onClick={() => void signInWithGoogle()}
+              className="mt-5 inline-flex h-10 items-center gap-2 rounded-lg bg-indigo-600 px-5 text-xs font-semibold text-white hover:bg-indigo-700"
+            >
+              <LogIn className="h-4 w-4" />
+              <span>Masuk dengan Google</span>
+            </button>
+          </div>
+        ) : (
+          <div className="mt-6 space-y-6">
+            {/* Top Row: Wallet + Referral */}
+            <div className="grid grid-cols-1 gap-6 lg:grid-cols-12">
+              {/* Wallet Card */}
+              <div className="min-w-0 rounded-xl border border-zinc-200 bg-white p-5 sm:p-6 lg:col-span-6 dark:border-zinc-800 dark:bg-zinc-900">
+                <div className="flex flex-wrap items-start justify-between gap-3">
+                  <div className="min-w-0">
+                    <div className="flex items-center gap-2 text-xs font-semibold text-zinc-500 dark:text-zinc-400">
+                      <Wallet className="h-4 w-4 text-emerald-600 dark:text-emerald-400" />
+                      <span>Saldo Akun myCertiCraft</span>
+                    </div>
+                    <div className="mt-2 font-mono text-2xl font-bold tracking-tight tabular-nums sm:text-3xl">
+                      {formatIdr(wallet?.balanceIdr ?? 0)}
+                    </div>
+                    <p className="mt-1 text-[11px] text-zinc-500 dark:text-zinc-400">
+                      Kredit internal non-tunai untuk pembayaran paket &amp; Add-On Cloud.
+                    </p>
+                  </div>
+                  <button
+                    type="button"
+                    onClick={() => setTopupOpen(true)}
+                    className="inline-flex h-9 shrink-0 items-center gap-1.5 rounded-lg bg-indigo-600 px-3.5 text-xs font-semibold text-white hover:bg-indigo-700"
+                  >
+                    <PlusCircle className="h-3.5 w-3.5" />
+                    <span>Top-Up Saldo</span>
+                  </button>
+                </div>
+
+                <div className="mt-5 grid grid-cols-2 gap-3 border-t border-zinc-200 pt-4 text-xs sm:grid-cols-4 dark:border-zinc-800">
+                  <div>
+                    <div className="text-[11px] text-zinc-500">Total Top-Up</div>
+                    <div className="mt-0.5 font-mono font-semibold tabular-nums">
+                      {formatIdr(wallet?.totalTopupIdr ?? 0)}
+                    </div>
+                  </div>
+                  <div>
+                    <div className="text-[11px] text-zinc-500">Komisi Referral</div>
+                    <div className="mt-0.5 font-mono font-semibold text-emerald-600 tabular-nums dark:text-emerald-400">
+                      {formatIdr(wallet?.totalEarnedReferralIdr ?? 0)}
+                    </div>
+                  </div>
+                  <div>
+                    <div className="text-[11px] text-zinc-500">Komisi Kreator</div>
+                    <div className="mt-0.5 font-mono font-semibold text-indigo-600 tabular-nums dark:text-indigo-400">
+                      {formatIdr(wallet?.totalEarnedCreatorIdr ?? 0)}
+                    </div>
+                  </div>
+                  <div>
+                    <div className="text-[11px] text-zinc-500">Total Terpakai</div>
+                    <div className="mt-0.5 font-mono font-semibold tabular-nums">
+                      {formatIdr(wallet?.totalSpentIdr ?? 0)}
+                    </div>
+                  </div>
+                </div>
+              </div>
+
+              {/* Referral Card */}
+              <div className="min-w-0 rounded-xl border border-zinc-200 bg-white p-5 sm:p-6 lg:col-span-6 dark:border-zinc-800 dark:bg-zinc-900">
+                <div className="flex items-center gap-2 text-xs font-semibold text-indigo-600 dark:text-indigo-400">
+                  <Gift className="h-4 w-4" />
+                  <span>Program Referral myCertiCraft</span>
+                </div>
+                <h2 className="mt-1.5 text-base font-bold">
+                  Undang Teman, Dapatkan Komisi {pricing.referralCommissionPct}% ke Saldo
+                </h2>
+                <p className="mt-1 text-xs leading-relaxed text-zinc-500 dark:text-zinc-400">
+                  Pengguna baru yang mendaftar lewat tautan Anda mendapat diskon{' '}
+                  <strong>{pricing.referralNewUserDiscountPct}%</strong> di langganan pertama, dan
+                  komisi <strong>{pricing.referralCommissionPct}%</strong> langsung masuk ke Saldo
+                  Akun Anda saat pembayaran pertama mereka disetujui.
+                </p>
+
+                <div className="mt-4 flex items-center gap-2">
+                  <input
+                    type="text"
+                    readOnly
+                    value={referralUrl}
+                    className="h-10 min-w-0 flex-1 rounded-lg border border-zinc-200 bg-zinc-50 px-3 font-mono text-xs text-zinc-800 dark:border-zinc-700 dark:bg-zinc-950 dark:text-zinc-200"
+                  />
+                  <button
+                    type="button"
+                    onClick={handleCopyRef}
+                    className="inline-flex h-10 shrink-0 items-center gap-1.5 rounded-lg border border-zinc-200 bg-white px-3.5 text-xs font-semibold text-zinc-800 hover:bg-zinc-50 dark:border-zinc-700 dark:bg-zinc-800 dark:text-zinc-100"
+                  >
+                    {copiedRef ? (
+                      <Check className="h-3.5 w-3.5 text-emerald-600" />
+                    ) : (
+                      <Copy className="h-3.5 w-3.5" />
+                    )}
+                    <span>{copiedRef ? 'Tersalin' : 'Salin'}</span>
+                  </button>
+                </div>
+
+                <div className="mt-4 flex flex-wrap items-center gap-x-5 gap-y-1.5 text-xs text-zinc-500 dark:text-zinc-400">
+                  <span>
+                    Kode Anda:{' '}
+                    <strong className="font-mono text-zinc-900 dark:text-zinc-100">
+                      {profile?.referralCode || '—'}
+                    </strong>
+                  </span>
+                  <span>
+                    Terundang:{' '}
+                    <strong className="font-mono text-zinc-900 dark:text-zinc-100">
+                      {referrals.length}
+                    </strong>
+                  </span>
+                  <span>
+                    Berlangganan:{' '}
+                    <strong className="font-mono text-emerald-600 dark:text-emerald-400">
+                      {referrals.filter((r) => r.status === 'converted').length}
+                    </strong>
+                  </span>
+                </div>
+              </div>
+            </div>
+
+            {/* Middle Row: Wallet Ledger + Orders */}
+            <div className="grid grid-cols-1 gap-6 lg:grid-cols-12">
+              {/* Wallet Transactions */}
+              <div className="rounded-xl border border-zinc-200 bg-white p-5 lg:col-span-6 dark:border-zinc-800 dark:bg-zinc-900">
+                <h2 className="text-sm font-bold">Mutasi Saldo Akun</h2>
+                {walletTransactions.length === 0 ? (
+                  <p className="mt-4 text-xs text-zinc-500 dark:text-zinc-400">
+                    Belum ada mutasi saldo. Lakukan Top-Up atau bagikan tautan referral Anda.
+                  </p>
+                ) : (
+                  <div className="mt-3 divide-y divide-zinc-200 dark:divide-zinc-800">
+                    {walletTransactions.map((tx) => {
+                      const isCredit = tx.amountIdr >= 0;
+                      return (
+                        <div key={tx.id} className="flex items-center justify-between gap-3 py-3 text-xs">
+                          <div className="flex min-w-0 items-start gap-2.5">
+                            {isCredit ? (
+                              <ArrowDownLeft className="mt-0.5 h-4 w-4 shrink-0 text-emerald-600" />
+                            ) : (
+                              <ArrowUpRight className="mt-0.5 h-4 w-4 shrink-0 text-zinc-500" />
+                            )}
+                            <div className="min-w-0">
+                              <div className="truncate font-medium text-zinc-900 dark:text-zinc-100">
+                                {tx.description}
+                              </div>
+                              <div className="text-[11px] text-zinc-500">
+                                {new Date(tx.createdAt).toLocaleString('id-ID')}
+                              </div>
+                            </div>
+                          </div>
+                          <span
+                            className={`shrink-0 font-mono font-semibold tabular-nums ${
+                              isCredit
+                                ? 'text-emerald-600 dark:text-emerald-400'
+                                : 'text-zinc-700 dark:text-zinc-300'
+                            }`}
+                          >
+                            {isCredit ? '+' : '-'}
+                            {formatIdr(Math.abs(tx.amountIdr))}
+                          </span>
+                        </div>
+                      );
+                    })}
+                  </div>
+                )}
+              </div>
+
+              {/* Payment Orders */}
+              <div className="rounded-xl border border-zinc-200 bg-white p-5 lg:col-span-6 dark:border-zinc-800 dark:bg-zinc-900">
+                <div className="flex items-center justify-between">
+                  <h2 className="text-sm font-bold">Riwayat Pesanan Pembayaran</h2>
+                  {loadingLists && <Loader2 className="h-3.5 w-3.5 animate-spin text-zinc-400" />}
+                </div>
+                {orders.length === 0 ? (
+                  <p className="mt-4 text-xs text-zinc-500 dark:text-zinc-400">
+                    Belum ada pesanan langganan, Add-On, atau Top-Up.
+                  </p>
+                ) : (
+                  <div className="mt-3 divide-y divide-zinc-200 dark:divide-zinc-800">
+                    {orders.map((ord) => (
+                      <div key={ord.id} className="flex items-center justify-between gap-3 py-3 text-xs">
+                        <div className="min-w-0">
+                          <div className="font-medium text-zinc-900 dark:text-zinc-100">
+                            {ord.kind === 'wallet_topup'
+                              ? 'Top-Up Saldo Akun'
+                              : ord.kind === 'storage_addon'
+                                ? `Add-On Cloud +${ord.addonMb} MB`
+                                : ord.kind === 'template_purchase'
+                                  ? `Beli Template: ${ord.publicTemplateTitle || 'Galeri Publik'}`
+                                  : `Langganan ${ord.targetTier === 'institution' ? 'Instansi' : 'Pro'} (${ord.billingCycle === 'yearly' ? 'Tahunan' : 'Bulanan'})`}
+                          </div>
+                          <div className="mt-0.5 font-mono text-[11px] text-zinc-500">
+                            {ord.id} · {new Date(ord.createdAt).toLocaleDateString('id-ID')}
+                          </div>
+                        </div>
+                        <div className="shrink-0 text-right">
+                          <div className="font-mono font-semibold tabular-nums">
+                            {formatIdr(ord.finalPayableIdr > 0 ? ord.finalPayableIdr : ord.walletUsedIdr)}
+                          </div>
+                          <div
+                            className={`text-[11px] font-semibold ${
+                              ord.status === 'approved'
+                                ? 'text-emerald-600 dark:text-emerald-400'
+                                : ord.status === 'rejected'
+                                  ? 'text-red-600 dark:text-red-400'
+                                  : 'text-amber-600 dark:text-amber-400'
+                            }`}
+                          >
+                            {ord.status === 'approved'
+                              ? 'Disetujui'
+                              : ord.status === 'rejected'
+                                ? 'Ditolak'
+                                : 'Menunggu Verifikasi'}
+                          </div>
+                        </div>
+                      </div>
+                    ))}
+                  </div>
+                )}
+              </div>
+            </div>
+
+            {/* Creator Public Templates & Earnings */}
+            <section className="rounded-xl border border-zinc-200 bg-white p-6 dark:border-zinc-800 dark:bg-zinc-900">
+              <div className="flex flex-wrap items-center justify-between gap-3 border-b border-zinc-200 pb-4 dark:border-zinc-800">
+                <div>
+                  <div className="flex items-center gap-2 text-sm font-bold text-zinc-900 dark:text-zinc-100">
+                    <Globe className="h-4 w-4 text-indigo-600 dark:text-indigo-400" />
+                    <span>Karya &amp; Komisi Galeri Publik ({creatorTemplates.length})</span>
+                  </div>
+                  <p className="mt-1 text-xs text-zinc-500 dark:text-zinc-400">
+                    Template yang telah disetujui tetap tayang dan terus menghasilkan komisi ke
+                    Saldo Akun Anda bahkan bila masa langganan sempat kedaluwarsa.
+                  </p>
+                </div>
+                <button
+                  type="button"
+                  onClick={() => onNavigate('/galeri')}
+                  className="inline-flex h-9 items-center gap-1.5 rounded-lg border border-zinc-200 bg-zinc-50 px-3.5 text-xs font-semibold text-zinc-800 hover:bg-zinc-100 dark:border-zinc-700 dark:bg-zinc-800 dark:text-zinc-100"
+                >
+                  <span>Buka Galeri Publik</span>
+                  <ExternalLink className="h-3.5 w-3.5" />
+                </button>
+              </div>
+
+              {creatorTemplates.length === 0 ? (
+                <p className="mt-4 text-xs text-zinc-500 dark:text-zinc-400">
+                  Anda belum membagikan template ke Galeri Publik. Buka Dashboard Studio lalu klik
+                  ikon bola dunia (Bagikan ke Galeri) pada kartu template orisinal Anda.
+                </p>
+              ) : (
+                <div className="mt-4 divide-y divide-zinc-200 text-xs dark:divide-zinc-800">
+                  {creatorTemplates.map((ct) => (
+                    <div
+                      key={ct.id}
+                      className="flex flex-col gap-3 py-3 sm:flex-row sm:items-center sm:justify-between"
+                    >
+                      <div className="flex items-center gap-3 min-w-0">
+                        {ct.thumbnailDataUrl && (
+                          <img
+                            src={ct.thumbnailDataUrl}
+                            alt={ct.title}
+                            className="h-12 w-16 shrink-0 rounded border border-zinc-200 bg-zinc-50 object-contain dark:border-zinc-700"
+                          />
+                        )}
+                        <div className="min-w-0">
+                          <div className="truncate font-semibold text-zinc-900 dark:text-zinc-100">
+                            {ct.title}
+                          </div>
+                          <div className="mt-0.5 text-[11px] text-zinc-500">
+                            {ct.accessType === 'paid'
+                              ? `Berbayar ${formatIdr(ct.priceIdr)}`
+                              : 'Gratis (Insentif Platform)'}{' '}
+                            · Dipakai {ct.usageCount}× · Terjual {ct.purchaseCount}×
+                          </div>
+                          {ct.status === 'rejected' && ct.rejectionReason && (
+                            <div className="mt-0.5 text-[11px] text-red-600 dark:text-red-400">
+                              Catatan Kurator: {ct.rejectionReason}
+                            </div>
+                          )}
+                        </div>
+                      </div>
+                      <div className="flex shrink-0 items-center justify-between gap-4 sm:flex-col sm:items-end sm:gap-0.5">
+                        <span className="font-mono font-semibold text-emerald-600 tabular-nums dark:text-emerald-400">
+                          +{formatIdr(ct.totalEarnedIdr)}
+                        </span>
+                        <span
+                          className={`text-[11px] font-semibold ${
+                            ct.status === 'approved'
+                              ? 'text-emerald-600 dark:text-emerald-400'
+                              : ct.status === 'rejected'
+                                ? 'text-red-600 dark:text-red-400'
+                                : ct.status === 'hidden'
+                                  ? 'text-zinc-500'
+                                  : 'text-amber-600 dark:text-amber-400'
+                          }`}
+                        >
+                          {ct.status === 'approved'
+                            ? 'Tayang di Galeri'
+                            : ct.status === 'rejected'
+                              ? 'Ditolak Kurator'
+                              : ct.status === 'hidden'
+                                ? 'Disembunyikan'
+                                : 'Menunggu Review Admin'}
+                        </span>
+                      </div>
+                    </div>
+                  ))}
+                </div>
+              )}
+            </section>
+
+            {/* UU PDP Account Deletion Section */}
+            <section className="rounded-xl border border-zinc-200 bg-white p-6 dark:border-zinc-800 dark:bg-zinc-900">
+              <div className="flex flex-col gap-4 sm:flex-row sm:items-center sm:justify-between">
+                <div className="max-w-2xl">
+                  <div className="flex items-center gap-2 text-sm font-bold text-zinc-900 dark:text-zinc-100">
+                    <Trash2 className="h-4 w-4 text-red-600 dark:text-red-400" />
+                    <span>Hak Penghapusan Akun &amp; Data Cloud (UU PDP No. 27/2022)</span>
+                  </div>
+                  <p className="mt-1 text-xs leading-relaxed text-zinc-500 dark:text-zinc-400">
+                    Anda berhak meminta penghapusan permanen atas profil akun, template Cloud, dan
+                    data batch sertifikat Anda. Admin akan memverifikasi dan memproses permohonan
+                    maksimal dalam <strong>1×24 jam kerja</strong>.
+                  </p>
+                </div>
+
+                {pendingDeletion ? (
+                  <div className="flex flex-col items-start gap-2 sm:items-end">
+                    <div className="flex items-center gap-1.5 text-xs font-semibold text-amber-600 dark:text-amber-400">
+                      <Clock className="h-3.5 w-3.5" />
+                      <span>Pengajuan Hapus Sedang Diverifikasi (1×24 Jam)</span>
+                    </div>
+                    <button
+                      type="button"
+                      onClick={() => handleCancelDeletion(pendingDeletion.id)}
+                      className="h-8 rounded-lg border border-zinc-200 px-3 text-xs font-medium text-zinc-700 hover:bg-zinc-50 dark:border-zinc-700 dark:text-zinc-300"
+                    >
+                      Batalkan Pengajuan
+                    </button>
+                  </div>
+                ) : (
+                  <button
+                    type="button"
+                    onClick={() => setDeleteOpen(true)}
+                    className="h-9 shrink-0 rounded-lg border border-red-200 bg-red-50 px-4 text-xs font-semibold text-red-700 hover:bg-red-100 dark:border-red-900/50 dark:bg-red-950/30 dark:text-red-300"
+                  >
+                    Ajukan Hapus Akun
+                  </button>
+                )}
+              </div>
+            </section>
+          </div>
+        )}
+      </main>
+
+      <AppFooter onNavigate={onNavigate} />
+
+      {/* Top-Up Modal */}
+      <Modal
+        open={topupOpen}
+        onClose={() => setTopupOpen(false)}
+        title="Top-Up Saldo Akun myCertiCraft"
+        subtitle="Saldo akun digunakan untuk membayar atau memotong biaya langganan dan Add-On Cloud."
+        maxWidthClass="max-w-md"
+        footer={
+          <>
+            <button
+              type="button"
+              onClick={() => setTopupOpen(false)}
+              className="h-9 rounded-lg border border-zinc-200 px-3.5 text-xs font-medium text-zinc-700 dark:border-zinc-700 dark:text-zinc-300"
+            >
+              Batal
+            </button>
+            <button
+              type="button"
+              disabled={submittingTopup || topupAmount < 10000}
+              onClick={handleTopupSubmit}
+              className="inline-flex h-9 items-center gap-1.5 rounded-lg bg-indigo-600 px-4 text-xs font-semibold text-white hover:bg-indigo-700 disabled:opacity-50"
+            >
+              {submittingTopup && <Loader2 className="h-3.5 w-3.5 animate-spin" />}
+              <span>Lanjutkan Top-Up</span>
+            </button>
+          </>
+        }
+      >
+        <div className="space-y-4 text-xs">
+          <div>
+            <label className="block font-medium text-zinc-700 dark:text-zinc-300">
+              Pilih Nominal Top-Up
+            </label>
+            <div className="mt-2 grid grid-cols-2 gap-2">
+              {[25000, 50000, 100000, 250000].map((amt) => (
+                <button
+                  key={amt}
+                  type="button"
+                  onClick={() => setTopupAmount(amt)}
+                  className={`h-9 rounded-lg border font-mono font-semibold tabular-nums ${
+                    topupAmount === amt
+                      ? 'border-indigo-600 bg-indigo-50 text-indigo-700 dark:border-indigo-400 dark:bg-indigo-950/30 dark:text-indigo-300'
+                      : 'border-zinc-200 dark:border-zinc-800'
+                  }`}
+                >
+                  {formatIdr(amt)}
+                </button>
+              ))}
+            </div>
+            <input
+              type="number"
+              min={10000}
+              step={5000}
+              value={topupAmount}
+              onChange={(e) => setTopupAmount(Number(e.target.value) || 0)}
+              className="mt-2.5 h-9 w-full rounded-lg border border-zinc-200 bg-white px-3 font-mono text-xs tabular-nums dark:border-zinc-700 dark:bg-zinc-950"
+            />
+          </div>
+
+          <div className="grid grid-cols-2 gap-2">
+            <button
+              type="button"
+              onClick={() => setTopupMethod('midtrans')}
+              className={`h-9 rounded-lg border font-semibold ${
+                topupMethod === 'midtrans'
+                  ? 'border-indigo-600 bg-indigo-50/60 dark:border-indigo-400 dark:bg-indigo-950/30'
+                  : 'border-zinc-200 dark:border-zinc-800'
+              }`}
+            >
+              Midtrans
+            </button>
+            <button
+              type="button"
+              onClick={() => setTopupMethod('manual_transfer')}
+              className={`h-9 rounded-lg border font-semibold ${
+                topupMethod === 'manual_transfer'
+                  ? 'border-indigo-600 bg-indigo-50/60 dark:border-indigo-400 dark:bg-indigo-950/30'
+                  : 'border-zinc-200 dark:border-zinc-800'
+              }`}
+            >
+              Transfer Manual
+            </button>
+          </div>
+
+          {topupMethod === 'manual_transfer' && (
+            <div className="space-y-2 rounded-lg border border-zinc-200 bg-zinc-50 p-3 text-[11px] dark:border-zinc-800 dark:bg-zinc-950">
+              <div>
+                <strong>{pricing.manualBankName}</strong> ·{' '}
+                <span className="font-mono">{pricing.manualBankAccount}</span> (a.n.{' '}
+                {pricing.manualBankHolder})
+              </div>
+              <input
+                type="text"
+                value={topupRef}
+                onChange={(e) => setTopupRef(e.target.value)}
+                placeholder="Nama pengirim / berita transfer (opsional)"
+                className="h-8 w-full rounded-md border border-zinc-200 bg-white px-2.5 text-xs dark:border-zinc-700 dark:bg-zinc-900"
+              />
+            </div>
+          )}
+        </div>
+      </Modal>
+
+      {/* Account Deletion Confirmation Modal */}
+      <Modal
+        open={deleteOpen}
+        onClose={() => setDeleteOpen(false)}
+        title="Ajukan Penghapusan Akun & Data Cloud?"
+        subtitle="Sesuai UU PDP No. 27/2022, pengajuan Anda akan diverifikasi Admin maksimal 1×24 jam."
+        maxWidthClass="max-w-md"
+        footer={
+          <>
+            <button
+              type="button"
+              onClick={() => setDeleteOpen(false)}
+              className="h-9 rounded-lg border border-zinc-200 px-3.5 text-xs font-medium text-zinc-700 dark:border-zinc-700 dark:text-zinc-300"
+            >
+              Batal
+            </button>
+            <button
+              type="button"
+              disabled={submittingDelete}
+              onClick={handleSubmitDeletion}
+              className="inline-flex h-9 items-center gap-1.5 rounded-lg bg-red-600 px-4 text-xs font-semibold text-white hover:bg-red-700 disabled:opacity-50"
+            >
+              {submittingDelete && <Loader2 className="h-3.5 w-3.5 animate-spin" />}
+              <span>Kirim Pengajuan Hapus</span>
+            </button>
+          </>
+        }
+      >
+        <div className="space-y-3 text-xs">
+          <div className="flex items-start gap-2.5 rounded-lg bg-amber-50 p-3 text-amber-900 dark:bg-amber-950/40 dark:text-amber-200">
+            <AlertTriangle className="mt-0.5 h-4 w-4 shrink-0" />
+            <span>
+              Setelah diproses, template Cloud, riwayat terbit, portal peserta, dan sisa saldo non-tunai
+              pada akun ini akan dihapus permanen. Pastikan Anda sudah mencadangkan template ke{' '}
+              <code>.certpack</code>.
+            </span>
+          </div>
+          <div>
+            <label className="block font-medium text-zinc-700 dark:text-zinc-300">
+              Alasan penghapusan (opsional)
+            </label>
+            <textarea
+              rows={3}
+              value={deleteReason}
+              onChange={(e) => setDeleteReason(e.target.value)}
+              placeholder="Contoh: Sudah tidak membutuhkan akun Cloud..."
+              className="mt-1.5 w-full rounded-lg border border-zinc-200 bg-white p-2.5 text-xs dark:border-zinc-700 dark:bg-zinc-950"
+            />
+          </div>
+        </div>
+      </Modal>
+    </div>
+  );
+}

@@ -14,10 +14,17 @@ import { createId } from '@/src/lib/utils/id';
 
 export type EditorTab = 'design' | 'data' | 'export';
 
+export interface CustomGuide {
+  id: string;
+  axis: 'h' | 'v';
+  /** Posisi dalam koordinat logis kanvas (px) */
+  pos: number;
+}
+
 interface EditorState {
   template: TemplateRecord | null;
   activeTab: EditorTab;
-  activePageIndex: 0 | 1;
+  activePageIndex: number;
   selectedIds: string[];
   zoom: number;
   clipboard: CanvasElement[];
@@ -25,25 +32,34 @@ interface EditorState {
   richTextSheetElementId: string | null;
   showSafeMargin: boolean;
   showGrid: boolean;
+  showRulers: boolean;
+  customGuides: CustomGuide[];
   designPreviewSample: boolean;
 
   // Actions
   loadTemplate: (id: string) => Promise<TemplateRecord | null>;
   setActiveTab: (tab: EditorTab) => void;
-  setActivePageIndex: (idx: 0 | 1) => void;
+  setActivePageIndex: (idx: number) => void;
   setSelectedIds: (ids: string[]) => void;
   setZoom: (zoom: number) => void;
   setRichTextSheetElementId: (id: string | null) => void;
   toggleSafeMargin: () => void;
   toggleGrid: () => void;
+  toggleRulers: () => void;
+  addCustomGuide: (axis: 'h' | 'v', pos: number) => void;
+  removeCustomGuide: (id: string) => void;
+  clearCustomGuides: () => void;
   toggleDesignPreviewSample: () => void;
 
   // Template mutations (tracked in Zundo Undo/Redo)
   updateTemplateName: (name: string) => void;
   updatePaper: (newPaper: PaperConfig) => void;
+  addPage: (maxPages?: number) => boolean;
+  removePage: (idx: number) => void;
+  duplicatePage: (idx: number, maxPages?: number) => boolean;
   addSecondPage: () => void;
   removeSecondPage: () => void;
-  updatePageBackground: (pageIndex: 0 | 1, bg: PageBackground, resizePaper?: PaperConfig) => void;
+  updatePageBackground: (pageIndex: number, bg: PageBackground, resizePaper?: PaperConfig) => void;
   applyDuplexBackgrounds: (
     page1Bg: PageBackground,
     page2Bg: PageBackground,
@@ -60,6 +76,8 @@ interface EditorState {
   nudgeSelected: (dx: number, dy: number) => void;
   reorderElement: (id: string, direction: 'up' | 'down' | 'top' | 'bottom') => void;
   alignSelected: (alignment: 'left' | 'center-h' | 'right' | 'top' | 'center-v' | 'bottom') => void;
+  groupSelected: () => boolean;
+  ungroupSelected: () => boolean;
 
   // History (with persistence & state reconciliation)
   undoTemplate: () => void;
@@ -120,6 +138,8 @@ export const useEditorStore = create<EditorState>()(
         richTextSheetElementId: null,
         showSafeMargin: true,
         showGrid: false,
+        showRulers: false,
+        customGuides: [],
         designPreviewSample: false,
 
         loadTemplate: async (id: string) => {
@@ -164,7 +184,7 @@ export const useEditorStore = create<EditorState>()(
         setActivePageIndex: (idx) => {
           const tpl = get().template;
           if (!tpl) return;
-          if (idx === 1 && tpl.pages.length < 2) return;
+          if (idx < 0 || idx >= tpl.pages.length) return;
           set({ activePageIndex: idx, selectedIds: [], richTextSheetElementId: null });
         },
         setSelectedIds: (ids) => set({ selectedIds: ids }),
@@ -172,6 +192,16 @@ export const useEditorStore = create<EditorState>()(
         setRichTextSheetElementId: (id) => set({ richTextSheetElementId: id }),
         toggleSafeMargin: () => set((s) => ({ showSafeMargin: !s.showSafeMargin })),
         toggleGrid: () => set((s) => ({ showGrid: !s.showGrid })),
+        toggleRulers: () => set((s) => ({ showRulers: !s.showRulers })),
+        addCustomGuide: (axis, pos) =>
+          set((s) => ({
+            customGuides: [...s.customGuides, { id: createId(), axis, pos: Math.round(pos) }],
+          })),
+        removeCustomGuide: (id) =>
+          set((s) => ({
+            customGuides: s.customGuides.filter((g) => g.id !== id),
+          })),
+        clearCustomGuides: () => set({ customGuides: [] }),
         toggleDesignPreviewSample: () =>
           set((s) => ({ designPreviewSample: !s.designPreviewSample })),
 
@@ -200,32 +230,76 @@ export const useEditorStore = create<EditorState>()(
           });
         },
 
-        addSecondPage: () => {
+        addPage: (maxPages = 2) => {
           const tpl = get().template;
-          if (!tpl || tpl.pages.length >= 2) return;
+          if (!tpl || tpl.pages.length >= maxPages) return false;
+          const nextIdx = tpl.pages.length;
           mutateTemplate((t) => ({
             ...t,
             pages: [
               ...t.pages,
               {
                 id: createId(),
-                index: 1,
+                index: nextIdx,
                 background: { type: 'color', hex: '#FFFFFF' },
                 elements: [],
               },
             ],
           }));
-          set({ activePageIndex: 1, selectedIds: [] });
+          set({ activePageIndex: nextIdx, selectedIds: [] });
+          return true;
+        },
+
+        removePage: (idx) => {
+          const tpl = get().template;
+          if (!tpl || tpl.pages.length <= 1 || idx <= 0 || idx >= tpl.pages.length) return;
+          mutateTemplate((t) => {
+            const remaining = t.pages
+              .filter((_, i) => i !== idx)
+              .map((p, i) => ({ ...p, index: i }));
+            return { ...t, pages: remaining };
+          });
+          const currActive = get().activePageIndex;
+          const nextLen = tpl.pages.length - 1;
+          set({
+            activePageIndex: Math.min(currActive, nextLen - 1),
+            selectedIds: [],
+          });
+        },
+
+        duplicatePage: (idx, maxPages = 12) => {
+          const tpl = get().template;
+          if (!tpl || tpl.pages.length >= maxPages || idx < 0 || idx >= tpl.pages.length) {
+            return false;
+          }
+          const src = tpl.pages[idx];
+          const nextIdx = tpl.pages.length;
+          const clonedElements = src.elements.map((el) => ({
+            ...structuredClone(el),
+            id: createId(),
+          }));
+          mutateTemplate((t) => ({
+            ...t,
+            pages: [
+              ...t.pages,
+              {
+                id: createId(),
+                index: nextIdx,
+                background: structuredClone(src.background),
+                elements: clonedElements,
+              },
+            ],
+          }));
+          set({ activePageIndex: nextIdx, selectedIds: [] });
+          return true;
+        },
+
+        addSecondPage: () => {
+          get().addPage(2);
         },
 
         removeSecondPage: () => {
-          const tpl = get().template;
-          if (!tpl || tpl.pages.length < 2) return;
-          mutateTemplate((t) => ({
-            ...t,
-            pages: [t.pages[0]],
-          }));
-          set({ activePageIndex: 0, selectedIds: [] });
+          get().removePage(1);
         },
 
         updatePageBackground: (pageIndex, bg, resizePaper) => {
@@ -288,10 +362,12 @@ export const useEditorStore = create<EditorState>()(
                     elements: [],
                   };
 
+            const restPages = basePages.slice(2).map((p, i) => ({ ...p, index: i + 2 }));
+
             return {
               ...tpl,
               paper: nextPaper,
-              pages: [page1, page2],
+              pages: [page1, page2, ...restPages],
             };
           });
         },
@@ -501,6 +577,40 @@ export const useEditorStore = create<EditorState>()(
           get().updateMultipleElements(updates);
         },
 
+        groupSelected: () => {
+          const { template, activePageIndex, selectedIds } = get();
+          if (!template || selectedIds.length < 2) return false;
+          const page = template.pages[activePageIndex];
+          if (!page) return false;
+          const idSet = new Set(selectedIds);
+          const targets = page.elements.filter((e) => idSet.has(e.id) && !e.locked);
+          if (targets.length < 2) return false;
+          const newGroupId = `grp_${createId()}`;
+          get().updateMultipleElements(
+            targets.map((e) => ({ id: e.id, patch: { groupId: newGroupId } }))
+          );
+          return true;
+        },
+
+        ungroupSelected: () => {
+          const { template, activePageIndex, selectedIds } = get();
+          if (!template || selectedIds.length === 0) return false;
+          const page = template.pages[activePageIndex];
+          if (!page) return false;
+          const idSet = new Set(selectedIds);
+          const groupIds = new Set<string>();
+          page.elements.forEach((e) => {
+            if (idSet.has(e.id) && e.groupId) groupIds.add(e.groupId);
+          });
+          if (groupIds.size === 0) return false;
+          const updates = page.elements
+            .filter((e) => e.groupId && groupIds.has(e.groupId))
+            .map((e) => ({ id: e.id, patch: { groupId: undefined } }));
+          if (updates.length === 0) return false;
+          get().updateMultipleElements(updates);
+          return true;
+        },
+
         undoTemplate: () => {
           const temporalState = useEditorStore.temporal.getState();
           if (temporalState.pastStates.length === 0) return;
@@ -508,8 +618,7 @@ export const useEditorStore = create<EditorState>()(
           const st = get();
           const tpl = st.template;
           if (!tpl) return;
-          const nextPageIdx: 0 | 1 =
-            st.activePageIndex === 1 && tpl.pages.length < 2 ? 0 : st.activePageIndex;
+          const nextPageIdx = Math.min(st.activePageIndex, Math.max(0, tpl.pages.length - 1));
           const pageElements = tpl.pages[nextPageIdx]?.elements ?? [];
           const validIds = new Set(pageElements.map((e) => e.id));
           set({
@@ -530,8 +639,7 @@ export const useEditorStore = create<EditorState>()(
           const st = get();
           const tpl = st.template;
           if (!tpl) return;
-          const nextPageIdx: 0 | 1 =
-            st.activePageIndex === 1 && tpl.pages.length < 2 ? 0 : st.activePageIndex;
+          const nextPageIdx = Math.min(st.activePageIndex, Math.max(0, tpl.pages.length - 1));
           const pageElements = tpl.pages[nextPageIdx]?.elements ?? [];
           const validIds = new Set(pageElements.map((e) => e.id));
           set({

@@ -1,0 +1,1143 @@
+rules_version = '2';
+service cloud.firestore {
+  match /databases/{database}/documents {
+    // Default-deny global safety net
+    match /{document=**} {
+      allow read, write: if false;
+    }
+
+    // --- Reusable Hardened Helpers ---
+    function isValidId(id) {
+      return id is string && id.size() >= 1 && id.size() <= 128 && id.matches('^[a-zA-Z0-9_\\-]+$');
+    }
+
+    function incoming() {
+      return request.resource.data;
+    }
+
+    function existing() {
+      return resource.data;
+    }
+
+    function isSignedIn() {
+      return request.auth != null;
+    }
+
+    function isVerifiedUser() {
+      return isSignedIn() && request.auth.token.email_verified == true;
+    }
+
+    function isVerifiedOwner(uid) {
+      return isVerifiedUser() && request.auth.uid == uid;
+    }
+
+    function isAdmin() {
+      return isVerifiedUser() && (
+        exists(/databases/$(database)/documents/admins/$(request.auth.uid)) ||
+        request.auth.token.email == 'r4nd1pr4t4m4@gmail.com'
+      );
+    }
+
+    function isValidIso(val) {
+      return val is string && val.size() <= 64;
+    }
+
+    function isValidPricingConfig(data) {
+      return data.keys().hasAll([
+        'proMonthlyIdr', 'proYearlyIdr', 'instMonthlyIdr', 'instYearlyIdr',
+        'freeCloudStorageMb', 'proCloudStorageMb', 'instCloudStorageMb', 'updatedAt'
+      ]) &&
+      data.keys().hasOnly([
+        'proMonthlyIdr', 'proYearlyIdr', 'instMonthlyIdr', 'instYearlyIdr',
+        'proMonthlyOriginalIdr', 'proYearlyOriginalIdr', 'instMonthlyOriginalIdr', 'instYearlyOriginalIdr',
+        'freeCloudStorageMb', 'proCloudStorageMb', 'instCloudStorageMb',
+        'proMaxCloudTemplates', 'proMonthlyCertQuota', 'instMonthlyCertQuota',
+        'addonPricePerMbIdr', 'addonBlock100MbIdr', 'addonBlock500MbIdr', 'addonBlock1024MbIdr',
+        'proRenewalMonthlyPct', 'proRenewalYearlyPct', 'instRenewalMonthlyPct', 'instRenewalYearlyPct',
+        'maxCombinedDiscountPct', 'referralNewUserDiscountPct', 'referralCommissionPct',
+        'manualBankName', 'manualBankAccount', 'manualBankHolder', 'manualQrisNote',
+        'midtransEnabled',
+        'freeTemplateCommissionIdr', 'freeTemplateMonthlyCapIdr',
+        'paidTemplateCreatorSharePct', 'paidTemplateMinPriceIdr', 'paidTemplateMaxPriceIdr',
+        'updatedAt'
+      ]) &&
+      data.proMonthlyIdr is number && data.proMonthlyIdr >= 0 &&
+      data.proYearlyIdr is number && data.proYearlyIdr >= 0 &&
+      data.instMonthlyIdr is number && data.instMonthlyIdr >= 0 &&
+      data.instYearlyIdr is number && data.instYearlyIdr >= 0 &&
+      (!('proMonthlyOriginalIdr' in data) || (data.proMonthlyOriginalIdr is number && data.proMonthlyOriginalIdr >= 0)) &&
+      (!('proYearlyOriginalIdr' in data) || (data.proYearlyOriginalIdr is number && data.proYearlyOriginalIdr >= 0)) &&
+      (!('instMonthlyOriginalIdr' in data) || (data.instMonthlyOriginalIdr is number && data.instMonthlyOriginalIdr >= 0)) &&
+      (!('instYearlyOriginalIdr' in data) || (data.instYearlyOriginalIdr is number && data.instYearlyOriginalIdr >= 0)) &&
+      data.freeCloudStorageMb is number && data.freeCloudStorageMb >= 0 &&
+      data.proCloudStorageMb is number && data.proCloudStorageMb >= 0 &&
+      data.instCloudStorageMb is number && data.instCloudStorageMb >= 0 &&
+      (!('manualBankName' in data) || (data.manualBankName is string && data.manualBankName.size() <= 120)) &&
+      (!('manualBankAccount' in data) || (data.manualBankAccount is string && data.manualBankAccount.size() <= 80)) &&
+      (!('manualBankHolder' in data) || (data.manualBankHolder is string && data.manualBankHolder.size() <= 120)) &&
+      (!('manualQrisNote' in data) || (data.manualQrisNote is string && data.manualQrisNote.size() <= 300)) &&
+      (!('midtransEnabled' in data) || data.midtransEnabled is bool) &&
+      (!('freeTemplateCommissionIdr' in data) || (data.freeTemplateCommissionIdr is number && data.freeTemplateCommissionIdr >= 0 && data.freeTemplateCommissionIdr <= 50000)) &&
+      (!('freeTemplateMonthlyCapIdr' in data) || (data.freeTemplateMonthlyCapIdr is number && data.freeTemplateMonthlyCapIdr >= 0 && data.freeTemplateMonthlyCapIdr <= 50000000)) &&
+      (!('paidTemplateCreatorSharePct' in data) || (data.paidTemplateCreatorSharePct is number && data.paidTemplateCreatorSharePct >= 10 && data.paidTemplateCreatorSharePct <= 95)) &&
+      (!('paidTemplateMinPriceIdr' in data) || (data.paidTemplateMinPriceIdr is number && data.paidTemplateMinPriceIdr >= 1000)) &&
+      (!('paidTemplateMaxPriceIdr' in data) || (data.paidTemplateMaxPriceIdr is number && data.paidTemplateMaxPriceIdr >= 1000)) &&
+      isValidIso(data.updatedAt);
+    }
+
+    function isValidLegalConfig(data) {
+      return data.keys().hasAll([
+        'brandName', 'operatorName', 'supportEmail', 'privacyEmail', 'effectiveDate', 'updatedAt'
+      ]) &&
+      data.keys().hasOnly([
+        'brandName', 'operatorName', 'supportEmail', 'privacyEmail',
+        'whatsappSupport', 'businessAddress', 'effectiveDate', 'updatedAt'
+      ]) &&
+      data.brandName is string && data.brandName.size() >= 1 && data.brandName.size() <= 100 &&
+      data.operatorName is string && data.operatorName.size() >= 1 && data.operatorName.size() <= 150 &&
+      data.supportEmail is string && data.supportEmail.size() >= 3 && data.supportEmail.size() <= 150 &&
+      data.privacyEmail is string && data.privacyEmail.size() >= 3 && data.privacyEmail.size() <= 150 &&
+      (!('whatsappSupport' in data) || (data.whatsappSupport is string && data.whatsappSupport.size() <= 40)) &&
+      (!('businessAddress' in data) || (data.businessAddress is string && data.businessAddress.size() <= 300)) &&
+      data.effectiveDate is string && data.effectiveDate.size() <= 40 &&
+      isValidIso(data.updatedAt);
+    }
+
+    function isValidAdminRecord(data) {
+      return data.keys().hasAll(['uid', 'email', 'role', 'createdAt']) &&
+        data.keys().hasOnly(['uid', 'email', 'role', 'createdAt']) &&
+        isValidId(data.uid) &&
+        data.email is string && data.email.size() <= 160 &&
+        data.role in ['superadmin', 'admin'] &&
+        isValidIso(data.createdAt);
+    }
+
+    function isValidUserProfile(data) {
+      return data.keys().hasAll(['uid', 'displayName', 'email', 'referralCode', 'referralBonusClaimed', 'createdAt', 'updatedAt']) &&
+        data.keys().hasOnly(['uid', 'displayName', 'email', 'photoURL', 'referralCode', 'referredBy', 'referralBonusClaimed', 'createdAt', 'updatedAt']) &&
+        isValidId(data.uid) &&
+        data.displayName is string && data.displayName.size() <= 120 &&
+        data.email is string && data.email.size() <= 160 &&
+        (!('photoURL' in data) || (data.photoURL is string && data.photoURL.size() <= 500)) &&
+        data.referralCode is string && data.referralCode.size() >= 4 && data.referralCode.size() <= 32 &&
+        (!('referredBy' in data) || data.referredBy == null || (data.referredBy is string && data.referredBy.size() <= 128)) &&
+        data.referralBonusClaimed is bool &&
+        isValidIso(data.createdAt) &&
+        isValidIso(data.updatedAt);
+    }
+
+    function isValidReferralCodeDoc(data) {
+      return data.keys().hasAll(['code', 'ownerUid', 'ownerName', 'active', 'createdAt']) &&
+        data.keys().hasOnly(['code', 'ownerUid', 'ownerName', 'active', 'createdAt']) &&
+        isValidId(data.code) && data.code.size() <= 32 &&
+        isValidId(data.ownerUid) &&
+        data.ownerName is string && data.ownerName.size() <= 120 &&
+        data.active is bool &&
+        isValidIso(data.createdAt);
+    }
+
+    function isValidSubscription(data) {
+      return data.keys().hasAll([
+        'uid', 'tier', 'billingCycle', 'status', 'hasSubscribedBefore',
+        'permanentAddonMb', 'adminBonusMb', 'monthlyIssuedCount',
+        'monthlyIssuedPeriod', 'activatedVia', 'updatedAt'
+      ]) &&
+      data.keys().hasOnly([
+        'uid', 'tier', 'billingCycle', 'status', 'expiresAt',
+        'hasSubscribedBefore', 'permanentAddonMb', 'adminBonusMb',
+        'monthlyIssuedCount', 'monthlyIssuedPeriod', 'activatedVia',
+        'lastVoucherCode', 'updatedAt'
+      ]) &&
+      isValidId(data.uid) &&
+      data.tier in ['free', 'pro', 'institution'] &&
+      data.billingCycle in ['none', 'monthly', 'yearly'] &&
+      data.status in ['active', 'expired'] &&
+      (!('expiresAt' in data) || (data.expiresAt is string && data.expiresAt.size() <= 64)) &&
+      data.hasSubscribedBefore is bool &&
+      data.permanentAddonMb is number && data.permanentAddonMb >= 0 && data.permanentAddonMb <= 102400 &&
+      data.adminBonusMb is number && data.adminBonusMb >= 0 && data.adminBonusMb <= 102400 &&
+      data.monthlyIssuedCount is number && data.monthlyIssuedCount >= 0 && data.monthlyIssuedCount <= 1000000 &&
+      data.monthlyIssuedPeriod is string && data.monthlyIssuedPeriod.size() <= 16 &&
+      data.activatedVia in ['free', 'voucher', 'wallet', 'manual_admin', 'midtrans'] &&
+      (!('lastVoucherCode' in data) || (data.lastVoucherCode is string && data.lastVoucherCode.size() <= 64)) &&
+      isValidIso(data.updatedAt);
+    }
+
+    function isValidDailyQuota(data) {
+      return data.keys().hasAll(['uid', 'dateKey', 'count', 'updatedAt']) &&
+        data.keys().hasOnly(['uid', 'dateKey', 'count', 'updatedAt']) &&
+        isValidId(data.uid) &&
+        data.dateKey is string && data.dateKey.size() == 10 && data.dateKey.matches('^[0-9]{4}-[0-9]{2}-[0-9]{2}$') &&
+        data.count is number && data.count >= 0 && data.count <= 2 &&
+        isValidIso(data.updatedAt);
+    }
+
+    function isValidCloudUsage(data) {
+      return data.keys().hasAll(['uid', 'templatesBytes', 'assetsBytes', 'batchesBytes', 'totalBytes', 'updatedAt']) &&
+        data.keys().hasOnly(['uid', 'templatesBytes', 'assetsBytes', 'batchesBytes', 'totalBytes', 'updatedAt']) &&
+        isValidId(data.uid) &&
+        data.templatesBytes is number && data.templatesBytes >= 0 &&
+        data.assetsBytes is number && data.assetsBytes >= 0 &&
+        data.batchesBytes is number && data.batchesBytes >= 0 &&
+        data.totalBytes is number && data.totalBytes >= 0 &&
+        isValidIso(data.updatedAt);
+    }
+
+    function isValidWallet(data) {
+      return data.keys().hasAll(['uid', 'balanceIdr', 'totalEarnedReferralIdr', 'totalTopupIdr', 'totalSpentIdr', 'updatedAt']) &&
+        data.keys().hasOnly(['uid', 'balanceIdr', 'totalEarnedReferralIdr', 'totalEarnedCreatorIdr', 'lastCommissionTemplateId', 'totalTopupIdr', 'totalSpentIdr', 'updatedAt']) &&
+        isValidId(data.uid) &&
+        data.balanceIdr is number && data.balanceIdr >= 0 &&
+        data.totalEarnedReferralIdr is number && data.totalEarnedReferralIdr >= 0 &&
+        (!('totalEarnedCreatorIdr' in data) || (data.totalEarnedCreatorIdr is number && data.totalEarnedCreatorIdr >= 0)) &&
+        (!('lastCommissionTemplateId' in data) || isValidId(data.lastCommissionTemplateId)) &&
+        data.totalTopupIdr is number && data.totalTopupIdr >= 0 &&
+        data.totalSpentIdr is number && data.totalSpentIdr >= 0 &&
+        isValidIso(data.updatedAt);
+    }
+
+    function isValidWalletTx(data) {
+      return data.keys().hasAll(['id', 'uid', 'type', 'amountIdr', 'description', 'createdAt']) &&
+        data.keys().hasOnly(['id', 'uid', 'type', 'amountIdr', 'description', 'referenceId', 'createdAt']) &&
+        isValidId(data.id) &&
+        isValidId(data.uid) &&
+        data.type in ['topup', 'referral_commission', 'creator_commission', 'template_purchase', 'subscription_payment', 'addon_payment', 'admin_adjustment'] &&
+        data.amountIdr is number &&
+        data.description is string && data.description.size() >= 1 && data.description.size() <= 240 &&
+        (!('referenceId' in data) || (data.referenceId is string && data.referenceId.size() <= 128)) &&
+        isValidIso(data.createdAt);
+    }
+
+    function isValidVoucher(data) {
+      return data.keys().hasAll(['code', 'tier', 'billingCycle', 'durationDays', 'status', 'createdBy', 'createdAt']) &&
+        data.keys().hasOnly(['code', 'tier', 'billingCycle', 'durationDays', 'status', 'createdBy', 'redeemedBy', 'redeemedAt', 'note', 'createdAt']) &&
+        isValidId(data.code) && data.code.size() <= 48 &&
+        data.tier in ['pro', 'institution'] &&
+        data.billingCycle in ['monthly', 'yearly'] &&
+        data.durationDays is number && data.durationDays >= 1 && data.durationDays <= 3650 &&
+        data.status in ['active', 'redeemed', 'disabled'] &&
+        isValidId(data.createdBy) &&
+        (!('redeemedBy' in data) || data.redeemedBy == null || isValidId(data.redeemedBy)) &&
+        (!('redeemedAt' in data) || data.redeemedAt == null || isValidIso(data.redeemedAt)) &&
+        (!('note' in data) || (data.note is string && data.note.size() <= 200)) &&
+        isValidIso(data.createdAt);
+    }
+
+    function isValidCoupon(data) {
+      return data.keys().hasAll(['code', 'discountType', 'discountValue', 'applicableTier', 'maxUses', 'usedCount', 'active', 'createdAt', 'updatedAt']) &&
+        data.keys().hasOnly(['code', 'discountType', 'discountValue', 'applicableTier', 'maxUses', 'usedCount', 'expiresAt', 'active', 'note', 'createdAt', 'updatedAt']) &&
+        isValidId(data.code) && data.code.size() <= 48 &&
+        data.discountType in ['percent', 'fixed'] &&
+        data.discountValue is number && data.discountValue > 0 &&
+        data.applicableTier in ['all', 'pro', 'institution'] &&
+        data.maxUses is number && data.maxUses >= 1 &&
+        data.usedCount is number && data.usedCount >= 0 &&
+        (!('expiresAt' in data) || (data.expiresAt is string && data.expiresAt.size() <= 64)) &&
+        data.active is bool &&
+        (!('note' in data) || (data.note is string && data.note.size() <= 200)) &&
+        isValidIso(data.createdAt) &&
+        isValidIso(data.updatedAt);
+    }
+
+    function isValidPaymentRequest(data) {
+      return data.keys().hasAll([
+        'id', 'uid', 'userEmail', 'kind', 'baseAmountIdr',
+        'walletUsedIdr', 'finalPayableIdr', 'method', 'status', 'createdAt', 'updatedAt'
+      ]) &&
+      data.keys().hasOnly([
+        'id', 'uid', 'userEmail', 'userName', 'kind', 'targetTier', 'billingCycle',
+        'addonMb', 'publicTemplateId', 'publicTemplateTitle', 'creatorUid',
+        'baseAmountIdr', 'autoDiscountPct', 'couponCode',
+        'couponDiscountIdr', 'totalDiscountIdr', 'walletUsedIdr', 'finalPayableIdr',
+        'method', 'status', 'paymentReference', 'adminNote', 'createdAt', 'updatedAt'
+      ]) &&
+      isValidId(data.id) &&
+      isValidId(data.uid) &&
+      data.userEmail is string && data.userEmail.size() <= 160 &&
+      (!('userName' in data) || (data.userName is string && data.userName.size() <= 120)) &&
+      data.kind in ['subscription', 'storage_addon', 'wallet_topup', 'template_purchase'] &&
+      (!('targetTier' in data) || data.targetTier in ['none', 'pro', 'institution']) &&
+      (!('billingCycle' in data) || data.billingCycle in ['none', 'monthly', 'yearly']) &&
+      (!('addonMb' in data) || (data.addonMb is number && data.addonMb >= 0 && data.addonMb <= 102400)) &&
+      (!('publicTemplateId' in data) || isValidId(data.publicTemplateId)) &&
+      (!('publicTemplateTitle' in data) || (data.publicTemplateTitle is string && data.publicTemplateTitle.size() <= 160)) &&
+      (!('creatorUid' in data) || isValidId(data.creatorUid)) &&
+      data.baseAmountIdr is number && data.baseAmountIdr >= 0 &&
+      (!('autoDiscountPct' in data) || (data.autoDiscountPct is number && data.autoDiscountPct >= 0 && data.autoDiscountPct <= 100)) &&
+      (!('couponCode' in data) || (data.couponCode is string && data.couponCode.size() <= 48)) &&
+      (!('couponDiscountIdr' in data) || (data.couponDiscountIdr is number && data.couponDiscountIdr >= 0)) &&
+      (!('totalDiscountIdr' in data) || (data.totalDiscountIdr is number && data.totalDiscountIdr >= 0)) &&
+      data.walletUsedIdr is number && data.walletUsedIdr >= 0 &&
+      data.finalPayableIdr is number && data.finalPayableIdr >= 0 &&
+      data.method in ['midtrans', 'manual_transfer', 'wallet'] &&
+      data.status in ['pending', 'approved', 'rejected'] &&
+      (!('paymentReference' in data) || (data.paymentReference is string && data.paymentReference.size() <= 200)) &&
+      (!('adminNote' in data) || (data.adminNote is string && data.adminNote.size() <= 300)) &&
+      isValidIso(data.createdAt) &&
+      isValidIso(data.updatedAt);
+    }
+
+    function isValidReferralRecord(data) {
+      return data.keys().hasAll(['id', 'referrerUid', 'referredUid', 'referralCode', 'status', 'commissionIdr', 'createdAt']) &&
+        data.keys().hasOnly(['id', 'referrerUid', 'referredUid', 'referredName', 'referralCode', 'status', 'commissionIdr', 'orderId', 'createdAt', 'convertedAt']) &&
+        isValidId(data.id) &&
+        isValidId(data.referrerUid) &&
+        isValidId(data.referredUid) &&
+        data.referrerUid != data.referredUid &&
+        (!('referredName' in data) || (data.referredName is string && data.referredName.size() <= 120)) &&
+        data.referralCode is string && data.referralCode.size() <= 32 &&
+        data.status in ['registered', 'converted'] &&
+        data.commissionIdr is number && data.commissionIdr >= 0 &&
+        (!('orderId' in data) || (data.orderId is string && data.orderId.size() <= 128)) &&
+        isValidIso(data.createdAt) &&
+        (!('convertedAt' in data) || isValidIso(data.convertedAt));
+    }
+
+    function isValidDeletionRequest(data) {
+      return data.keys().hasAll(['id', 'uid', 'userEmail', 'status', 'createdAt', 'updatedAt']) &&
+        data.keys().hasOnly(['id', 'uid', 'userEmail', 'userName', 'reason', 'status', 'adminNote', 'createdAt', 'updatedAt']) &&
+        isValidId(data.id) &&
+        isValidId(data.uid) &&
+        data.userEmail is string && data.userEmail.size() <= 160 &&
+        (!('userName' in data) || (data.userName is string && data.userName.size() <= 120)) &&
+        (!('reason' in data) || (data.reason is string && data.reason.size() <= 500)) &&
+        data.status in ['pending', 'completed', 'cancelled'] &&
+        (!('adminNote' in data) || (data.adminNote is string && data.adminNote.size() <= 300)) &&
+        isValidIso(data.createdAt) &&
+        isValidIso(data.updatedAt);
+    }
+
+    function isValidCloudTemplate(data) {
+      return data.keys().hasAll(['id', 'ownerId', 'name', 'sizeBytes', 'templateData', 'updatedAt']) &&
+        data.keys().hasOnly(['id', 'ownerId', 'name', 'sizeBytes', 'templateData', 'updatedAt']) &&
+        isValidId(data.id) &&
+        isValidId(data.ownerId) &&
+        data.name is string && data.name.size() >= 1 && data.name.size() <= 160 &&
+        data.sizeBytes is number && data.sizeBytes >= 0 && data.sizeBytes <= 950000 &&
+        data.templateData is map &&
+        isValidIso(data.updatedAt);
+    }
+
+    function isValidIssuanceBatch(data) {
+      return data.keys().hasAll([
+        'id', 'ownerId', 'templateId', 'eventTitle', 'issuerName',
+        'portalSlug', 'allowPdfDownload', 'totalIssued', 'revokedCount', 'createdAt', 'updatedAt'
+      ]) &&
+      data.keys().hasOnly([
+        'id', 'ownerId', 'templateId', 'templateName', 'eventTitle', 'issuerName',
+        'issuerLogoDataUrl', 'portalSlug', 'allowPdfDownload', 'totalIssued',
+        'revokedCount', 'sizeBytes', 'createdAt', 'updatedAt'
+      ]) &&
+      isValidId(data.id) &&
+      isValidId(data.ownerId) &&
+      isValidId(data.templateId) &&
+      (!('templateName' in data) || (data.templateName is string && data.templateName.size() <= 160)) &&
+      data.eventTitle is string && data.eventTitle.size() >= 1 && data.eventTitle.size() <= 200 &&
+      data.issuerName is string && data.issuerName.size() >= 1 && data.issuerName.size() <= 160 &&
+      (!('issuerLogoDataUrl' in data) || (data.issuerLogoDataUrl is string && data.issuerLogoDataUrl.size() <= 120000)) &&
+      isValidId(data.portalSlug) && data.portalSlug.size() <= 80 &&
+      data.allowPdfDownload is bool &&
+      data.totalIssued is number && data.totalIssued >= 0 &&
+      data.revokedCount is number && data.revokedCount >= 0 &&
+      (!('sizeBytes' in data) || (data.sizeBytes is number && data.sizeBytes >= 0)) &&
+      isValidIso(data.createdAt) &&
+      isValidIso(data.updatedAt);
+    }
+
+    function isValidPortal(data) {
+      return data.keys().hasAll(['slug', 'batchId', 'ownerId', 'eventTitle', 'issuerName', 'allowPdfDownload', 'createdAt', 'updatedAt']) &&
+        data.keys().hasOnly(['slug', 'batchId', 'ownerId', 'eventTitle', 'issuerName', 'issuerLogoDataUrl', 'allowPdfDownload', 'templateSnapshot', 'createdAt', 'updatedAt']) &&
+        isValidId(data.slug) && data.slug.size() <= 80 &&
+        isValidId(data.batchId) &&
+        isValidId(data.ownerId) &&
+        data.eventTitle is string && data.eventTitle.size() >= 1 && data.eventTitle.size() <= 200 &&
+        data.issuerName is string && data.issuerName.size() >= 1 && data.issuerName.size() <= 160 &&
+        (!('issuerLogoDataUrl' in data) || (data.issuerLogoDataUrl is string && data.issuerLogoDataUrl.size() <= 120000)) &&
+        data.allowPdfDownload is bool &&
+        (!('templateSnapshot' in data) || data.templateSnapshot is map) &&
+        isValidIso(data.createdAt) &&
+        isValidIso(data.updatedAt);
+    }
+
+    function isValidCertificate(data) {
+      return data.keys().hasAll([
+        'code', 'batchId', 'portalSlug', 'ownerId', 'recipientName',
+        'eventTitle', 'issuerName', 'issueDate', 'status', 'allowPdfDownload', 'createdAt', 'updatedAt'
+      ]) &&
+      data.keys().hasOnly([
+        'code', 'batchId', 'portalSlug', 'ownerId', 'recipientName', 'serialNumber',
+        'eventTitle', 'issuerName', 'issuerLogoDataUrl', 'issueDate', 'status',
+        'revokedReason', 'allowPdfDownload', 'publicValues', 'createdAt', 'updatedAt'
+      ]) &&
+      isValidId(data.code) && data.code.size() <= 64 &&
+      isValidId(data.batchId) &&
+      isValidId(data.portalSlug) && data.portalSlug.size() <= 80 &&
+      isValidId(data.ownerId) &&
+      data.recipientName is string && data.recipientName.size() >= 1 && data.recipientName.size() <= 180 &&
+      (!('serialNumber' in data) || (data.serialNumber is string && data.serialNumber.size() <= 120)) &&
+      data.eventTitle is string && data.eventTitle.size() >= 1 && data.eventTitle.size() <= 200 &&
+      data.issuerName is string && data.issuerName.size() >= 1 && data.issuerName.size() <= 160 &&
+      (!('issuerLogoDataUrl' in data) || (data.issuerLogoDataUrl is string && data.issuerLogoDataUrl.size() <= 120000)) &&
+      data.issueDate is string && data.issueDate.size() <= 64 &&
+      data.status in ['active', 'revoked'] &&
+      (!('revokedReason' in data) || (data.revokedReason is string && data.revokedReason.size() <= 240)) &&
+      data.allowPdfDownload is bool &&
+      (!('publicValues' in data) || data.publicValues is map) &&
+      isValidIso(data.createdAt) &&
+      isValidIso(data.updatedAt);
+    }
+
+    function isValidPortalLookup(data) {
+      return data.keys().hasAll(['hash', 'portalSlug', 'batchId', 'ownerId', 'certCode', 'createdAt']) &&
+        data.keys().hasOnly(['hash', 'portalSlug', 'batchId', 'ownerId', 'certCode', 'createdAt']) &&
+        isValidId(data.hash) && data.hash.size() <= 80 &&
+        isValidId(data.portalSlug) && data.portalSlug.size() <= 80 &&
+        isValidId(data.batchId) &&
+        isValidId(data.ownerId) &&
+        isValidId(data.certCode) && data.certCode.size() <= 64 &&
+        isValidIso(data.createdAt);
+    }
+
+    function callerHasActivePaidPlan() {
+      return isVerifiedUser() &&
+        exists(/databases/$(database)/documents/subscriptions/$(request.auth.uid)) &&
+        get(/databases/$(database)/documents/subscriptions/$(request.auth.uid)).data.tier in ['pro', 'institution'] &&
+        get(/databases/$(database)/documents/subscriptions/$(request.auth.uid)).data.status == 'active';
+    }
+
+    function isValidPublicTemplate(data) {
+      return data.keys().hasAll([
+        'id', 'creatorUid', 'creatorName', 'title', 'category', 'description',
+        'thumbnailDataUrl', 'templatePayload', 'accessType', 'priceIdr', 'status',
+        'usageCount', 'purchaseCount', 'totalEarnedIdr', 'paperLabel', 'pageCount',
+        'createdAt', 'updatedAt'
+      ]) &&
+      data.keys().hasOnly([
+        'id', 'creatorUid', 'creatorName', 'title', 'category', 'description',
+        'thumbnailDataUrl', 'templatePayload', 'accessType', 'priceIdr', 'status',
+        'rejectionReason', 'usageCount', 'purchaseCount', 'totalEarnedIdr',
+        'monthlyEarnedMap', 'paperLabel', 'pageCount', 'createdAt', 'updatedAt'
+      ]) &&
+      isValidId(data.id) &&
+      isValidId(data.creatorUid) &&
+      data.creatorName is string && data.creatorName.size() >= 1 && data.creatorName.size() <= 120 &&
+      data.title is string && data.title.size() >= 2 && data.title.size() <= 140 &&
+      data.category in ['seminar', 'pelatihan', 'lomba', 'akademik', 'korporat', 'lainnya'] &&
+      data.description is string && data.description.size() <= 600 &&
+      data.thumbnailDataUrl is string && data.thumbnailDataUrl.size() <= 220000 &&
+      data.templatePayload is map &&
+      data.accessType in ['free', 'paid'] &&
+      data.priceIdr is number && data.priceIdr >= 0 && data.priceIdr <= 1000000 &&
+      data.status in ['pending_review', 'approved', 'rejected', 'hidden'] &&
+      (!('rejectionReason' in data) || (data.rejectionReason is string && data.rejectionReason.size() <= 300)) &&
+      data.usageCount is number && data.usageCount >= 0 &&
+      data.purchaseCount is number && data.purchaseCount >= 0 &&
+      data.totalEarnedIdr is number && data.totalEarnedIdr >= 0 &&
+      (!('monthlyEarnedMap' in data) || data.monthlyEarnedMap is map) &&
+      data.paperLabel is string && data.paperLabel.size() <= 60 &&
+      data.pageCount is number && data.pageCount >= 1 && data.pageCount <= 20 &&
+      isValidIso(data.createdAt) &&
+      isValidIso(data.updatedAt);
+    }
+
+    function isValidTemplatePurchase(data) {
+      return data.keys().hasAll([
+        'id', 'publicTemplateId', 'buyerUid', 'creatorUid', 'priceIdr',
+        'creatorEarnedIdr', 'platformFeeIdr', 'method', 'createdAt'
+      ]) &&
+      data.keys().hasOnly([
+        'id', 'publicTemplateId', 'buyerUid', 'creatorUid', 'priceIdr',
+        'creatorEarnedIdr', 'platformFeeIdr', 'method', 'createdAt'
+      ]) &&
+      isValidId(data.id) &&
+      isValidId(data.publicTemplateId) &&
+      isValidId(data.buyerUid) &&
+      isValidId(data.creatorUid) &&
+      data.buyerUid != data.creatorUid &&
+      data.priceIdr is number && data.priceIdr >= 1000 &&
+      data.creatorEarnedIdr is number && data.creatorEarnedIdr >= 0 && data.creatorEarnedIdr <= data.priceIdr &&
+      data.platformFeeIdr is number && data.platformFeeIdr >= 0 &&
+      data.method in ['wallet', 'manual_transfer', 'midtrans'] &&
+      isValidIso(data.createdAt);
+    }
+
+    function isValidTemplateUsageClaim(data) {
+      return data.keys().hasAll([
+        'id', 'publicTemplateId', 'userUid', 'creatorUid',
+        'commissionIdr', 'periodKey', 'ipHash', 'createdAt'
+      ]) &&
+      data.keys().hasOnly([
+        'id', 'publicTemplateId', 'userUid', 'creatorUid',
+        'commissionIdr', 'periodKey', 'ipHash', 'createdAt'
+      ]) &&
+      isValidId(data.id) &&
+      isValidId(data.publicTemplateId) &&
+      isValidId(data.userUid) &&
+      isValidId(data.creatorUid) &&
+      data.userUid != data.creatorUid &&
+      data.commissionIdr is number && data.commissionIdr >= 0 && data.commissionIdr <= 50000 &&
+      data.periodKey is string && data.periodKey.size() == 7 &&
+      isValidId(data.ipHash) && data.ipHash.size() >= 16 && data.ipHash.size() <= 64 &&
+      isValidIso(data.createdAt);
+    }
+
+    function isValidTemplateIpLock(data) {
+      return data.keys().hasAll(['id', 'publicTemplateId', 'ipHash', 'createdAt']) &&
+        data.keys().hasOnly(['id', 'publicTemplateId', 'ipHash', 'createdAt']) &&
+        isValidId(data.id) &&
+        isValidId(data.publicTemplateId) &&
+        isValidId(data.ipHash) && data.ipHash.size() >= 16 && data.ipHash.size() <= 64 &&
+        isValidIso(data.createdAt);
+    }
+
+    function walletDebitAmount(uid) {
+      return get(/databases/$(database)/documents/wallets/$(uid)).data.balanceIdr -
+        getAfter(/databases/$(database)/documents/wallets/$(uid)).data.balanceIdr;
+    }
+
+    function hasPricingDoc() {
+      return exists(/databases/$(database)/documents/appConfig/pricing);
+    }
+
+    function pricingDoc() {
+      return get(/databases/$(database)/documents/appConfig/pricing).data;
+    }
+
+    function baseSubPriceIdr(tier, cycle) {
+      return hasPricingDoc()
+        ? (tier == 'institution'
+            ? (cycle == 'yearly' ? pricingDoc().instYearlyIdr : pricingDoc().instMonthlyIdr)
+            : (cycle == 'yearly' ? pricingDoc().proYearlyIdr : pricingDoc().proMonthlyIdr))
+        : (tier == 'institution'
+            ? (cycle == 'yearly' ? 1430000 : 149000)
+            : (cycle == 'yearly' ? 470000 : 49000));
+    }
+
+    function maxCombinedDiscountPct() {
+      return hasPricingDoc() && 'maxCombinedDiscountPct' in pricingDoc()
+        ? pricingDoc().maxCombinedDiscountPct
+        : 40;
+    }
+
+    function minSubPayableIdr(tier, cycle) {
+      return int((baseSubPriceIdr(tier, cycle) * (100 - maxCombinedDiscountPct())) / 100) - 1;
+    }
+
+    function expectedAddonPriceIdr(deltaMb) {
+      return hasPricingDoc()
+        ? (deltaMb == 100 && 'addonBlock100MbIdr' in pricingDoc()
+            ? pricingDoc().addonBlock100MbIdr
+            : (deltaMb == 500 && 'addonBlock500MbIdr' in pricingDoc()
+                ? pricingDoc().addonBlock500MbIdr
+                : (deltaMb == 1024 && 'addonBlock1024MbIdr' in pricingDoc()
+                    ? pricingDoc().addonBlock1024MbIdr
+                    : deltaMb * ('addonPricePerMbIdr' in pricingDoc() ? pricingDoc().addonPricePerMbIdr : 500))))
+        : (deltaMb == 100 ? 45000 : (deltaMb == 500 ? 200000 : (deltaMb == 1024 ? 380000 : deltaMb * 500)));
+    }
+
+    function freeTemplateCommissionLimit() {
+      return hasPricingDoc() && 'freeTemplateCommissionIdr' in pricingDoc()
+        ? pricingDoc().freeTemplateCommissionIdr
+        : 500;
+    }
+
+    function freeTemplateMonthlyCapLimit() {
+      return hasPricingDoc() && 'freeTemplateMonthlyCapIdr' in pricingDoc()
+        ? pricingDoc().freeTemplateMonthlyCapIdr
+        : 100000;
+    }
+
+    function paidTemplateSharePct() {
+      return hasPricingDoc() && 'paidTemplateCreatorSharePct' in pricingDoc()
+        ? pricingDoc().paidTemplateCreatorSharePct
+        : 80;
+    }
+
+    function paidTemplateMinPrice() {
+      return hasPricingDoc() && 'paidTemplateMinPriceIdr' in pricingDoc()
+        ? pricingDoc().paidTemplateMinPriceIdr
+        : 5000;
+    }
+
+    function paidTemplateMaxPrice() {
+      return hasPricingDoc() && 'paidTemplateMaxPriceIdr' in pricingDoc()
+        ? pricingDoc().paidTemplateMaxPriceIdr
+        : 100000;
+    }
+
+    function monthlyEarnedFor(pub, periodKey) {
+      return ('monthlyEarnedMap' in pub && periodKey in pub.monthlyEarnedMap)
+        ? pub.monthlyEarnedMap[periodKey]
+        : 0;
+    }
+
+    function isRemixLockedPayload(payload) {
+      return 'template' in payload &&
+        payload.template is map &&
+        'isRemixLocked' in payload.template &&
+        payload.template.isRemixLocked == true;
+    }
+
+    // --- Collection Rules ---
+
+    match /appConfig/{docId} {
+      allow get: if isValidId(docId) && (docId == 'pricing' || docId == 'legal');
+      allow create, update: if isAdmin() && isValidId(docId) && (
+        (docId == 'pricing' && isValidPricingConfig(incoming())) ||
+        (docId == 'legal' && isValidLegalConfig(incoming()))
+      );
+      allow delete, list: if false;
+    }
+
+    match /admins/{uid} {
+      allow get: if isSignedIn() && isValidId(uid) && (request.auth.uid == uid || isAdmin());
+      allow list: if isAdmin();
+      allow create, update: if isAdmin() && isValidId(uid) && isValidAdminRecord(incoming()) && incoming().uid == uid;
+      allow delete: if isAdmin() && isValidId(uid);
+    }
+
+    match /userProfiles/{uid} {
+      allow get: if isSignedIn() && isValidId(uid) && (request.auth.uid == uid || isAdmin());
+      allow list: if isAdmin();
+      allow create: if isVerifiedOwner(uid) && isValidId(uid) && isValidUserProfile(incoming()) &&
+        incoming().uid == uid &&
+        incoming().referralBonusClaimed == false;
+      allow update: if isValidId(uid) && isValidUserProfile(incoming()) && (
+        isAdmin() ||
+        (
+          isVerifiedOwner(uid) &&
+          incoming().uid == existing().uid &&
+          incoming().email == existing().email &&
+          incoming().referralCode == existing().referralCode &&
+          incoming().referralBonusClaimed == existing().referralBonusClaimed &&
+          incoming().createdAt == existing().createdAt &&
+          (!('referredBy' in existing()) || existing().referredBy == null || incoming().referredBy == existing().referredBy) &&
+          incoming().diff(existing()).affectedKeys().hasOnly(['displayName', 'photoURL', 'referredBy', 'updatedAt'])
+        )
+      );
+      allow delete: if isAdmin() && isValidId(uid);
+    }
+
+    match /referralCodes/{code} {
+      allow get: if isValidId(code);
+      allow list: if isAdmin();
+      allow create: if isVerifiedUser() && isValidId(code) && isValidReferralCodeDoc(incoming()) &&
+        incoming().code == code &&
+        incoming().ownerUid == request.auth.uid;
+      allow update, delete: if isAdmin() && isValidId(code);
+    }
+
+    match /subscriptions/{uid} {
+      allow get: if isSignedIn() && isValidId(uid) && (request.auth.uid == uid || isAdmin());
+      allow list: if isAdmin();
+      allow create: if isValidId(uid) && isValidSubscription(incoming()) && incoming().uid == uid && (
+        isAdmin() ||
+        (
+          isVerifiedOwner(uid) &&
+          incoming().tier == 'free' &&
+          incoming().billingCycle == 'none' &&
+          incoming().status == 'active' &&
+          incoming().hasSubscribedBefore == false &&
+          incoming().permanentAddonMb == 0 &&
+          incoming().adminBonusMb == 0 &&
+          incoming().monthlyIssuedCount == 0 &&
+          incoming().activatedVia == 'free'
+        )
+      );
+      allow update: if isValidId(uid) && isValidSubscription(incoming()) && incoming().uid == existing().uid && (
+        isAdmin() ||
+        // Action 1: Atomic activation via verified unused Voucher
+        (
+          isVerifiedOwner(uid) &&
+          incoming().activatedVia == 'voucher' &&
+          'lastVoucherCode' in incoming() &&
+          isValidId(incoming().lastVoucherCode) &&
+          get(/databases/$(database)/documents/vouchers/$(incoming().lastVoucherCode)).data.status == 'active' &&
+          getAfter(/databases/$(database)/documents/vouchers/$(incoming().lastVoucherCode)).data.status == 'redeemed' &&
+          getAfter(/databases/$(database)/documents/vouchers/$(incoming().lastVoucherCode)).data.redeemedBy == request.auth.uid &&
+          incoming().tier == get(/databases/$(database)/documents/vouchers/$(incoming().lastVoucherCode)).data.tier &&
+          incoming().billingCycle == get(/databases/$(database)/documents/vouchers/$(incoming().lastVoucherCode)).data.billingCycle &&
+          incoming().status == 'active' &&
+          incoming().permanentAddonMb == existing().permanentAddonMb &&
+          incoming().adminBonusMb == existing().adminBonusMb &&
+          incoming().diff(existing()).affectedKeys().hasOnly(['tier', 'billingCycle', 'status', 'expiresAt', 'hasSubscribedBefore', 'activatedVia', 'lastVoucherCode', 'updatedAt'])
+        ) ||
+        // Action 2a: Atomic full subscription payment via Wallet debit (validated against appConfig/pricing)
+        (
+          isVerifiedOwner(uid) &&
+          incoming().activatedVia == 'wallet' &&
+          incoming().tier in ['pro', 'institution'] &&
+          incoming().billingCycle in ['monthly', 'yearly'] &&
+          incoming().status == 'active' &&
+          incoming().permanentAddonMb == existing().permanentAddonMb &&
+          incoming().adminBonusMb == existing().adminBonusMb &&
+          walletDebitAmount(uid) >= 10000 &&
+          walletDebitAmount(uid) >= minSubPayableIdr(incoming().tier, incoming().billingCycle) &&
+          incoming().diff(existing()).affectedKeys().hasOnly(['tier', 'billingCycle', 'status', 'expiresAt', 'hasSubscribedBefore', 'activatedVia', 'updatedAt'])
+        ) ||
+        // Action 2b: Atomic permanent Cloud Add-On purchase via Wallet debit (Pro/Institution only, validated against appConfig/pricing)
+        (
+          isVerifiedOwner(uid) &&
+          existing().tier in ['pro', 'institution'] &&
+          existing().status == 'active' &&
+          incoming().tier == existing().tier &&
+          incoming().billingCycle == existing().billingCycle &&
+          incoming().status == existing().status &&
+          incoming().adminBonusMb == existing().adminBonusMb &&
+          incoming().permanentAddonMb > existing().permanentAddonMb &&
+          incoming().permanentAddonMb <= existing().permanentAddonMb + 10240 &&
+          walletDebitAmount(uid) >= expectedAddonPriceIdr(incoming().permanentAddonMb - existing().permanentAddonMb) &&
+          incoming().diff(existing()).affectedKeys().hasOnly(['permanentAddonMb', 'updatedAt'])
+        ) ||
+        // Action 3: Update monthly issued certificate counter during publish
+        (
+          isVerifiedOwner(uid) &&
+          incoming().tier == existing().tier &&
+          incoming().billingCycle == existing().billingCycle &&
+          incoming().status == existing().status &&
+          incoming().permanentAddonMb == existing().permanentAddonMb &&
+          incoming().adminBonusMb == existing().adminBonusMb &&
+          (
+            (incoming().monthlyIssuedPeriod == existing().monthlyIssuedPeriod && incoming().monthlyIssuedCount >= existing().monthlyIssuedCount) ||
+            incoming().monthlyIssuedPeriod != existing().monthlyIssuedPeriod
+          ) &&
+          incoming().diff(existing()).affectedKeys().hasOnly(['monthlyIssuedCount', 'monthlyIssuedPeriod', 'updatedAt'])
+        )
+      );
+      allow delete: if isAdmin() && isValidId(uid);
+    }
+
+    match /dailyQuotas/{quotaId} {
+      allow get: if isSignedIn() && isValidId(quotaId) && (
+        isAdmin() ||
+        quotaId.matches('^' + request.auth.uid + '_[0-9]{4}-[0-9]{2}-[0-9]{2}$')
+      );
+      allow list: if isAdmin();
+      allow create: if isVerifiedUser() && isValidId(quotaId) && isValidDailyQuota(incoming()) &&
+        incoming().uid == request.auth.uid &&
+        quotaId == (request.auth.uid + '_' + incoming().dateKey);
+      allow update: if isValidId(quotaId) && isValidDailyQuota(incoming()) && (
+        isAdmin() ||
+        (
+          isVerifiedUser() &&
+          existing().uid == request.auth.uid &&
+          incoming().uid == existing().uid &&
+          incoming().dateKey == existing().dateKey &&
+          incoming().count >= existing().count &&
+          incoming().diff(existing()).affectedKeys().hasOnly(['count', 'updatedAt'])
+        )
+      );
+      allow delete: if isAdmin() && isValidId(quotaId);
+    }
+
+    match /cloudUsage/{uid} {
+      allow get: if isSignedIn() && isValidId(uid) && (request.auth.uid == uid || isAdmin());
+      allow list: if isAdmin();
+      allow create, update: if isValidId(uid) && isValidCloudUsage(incoming()) && incoming().uid == uid && (isVerifiedOwner(uid) || isAdmin());
+      allow delete: if isAdmin() && isValidId(uid);
+    }
+
+    match /wallets/{uid} {
+      allow get: if isSignedIn() && isValidId(uid) && (request.auth.uid == uid || isAdmin());
+      allow list: if isAdmin();
+      allow create: if isValidId(uid) && isValidWallet(incoming()) && incoming().uid == uid && (
+        isAdmin() ||
+        (
+          isVerifiedOwner(uid) &&
+          incoming().balanceIdr == 0 &&
+          incoming().totalEarnedReferralIdr == 0 &&
+          incoming().totalTopupIdr == 0 &&
+          incoming().totalSpentIdr == 0
+        )
+      );
+      allow update: if isValidId(uid) && isValidWallet(incoming()) && incoming().uid == existing().uid && (
+        isAdmin() ||
+        (
+          isVerifiedOwner(uid) &&
+          incoming().balanceIdr < existing().balanceIdr &&
+          incoming().balanceIdr >= 0 &&
+          incoming().totalEarnedReferralIdr == existing().totalEarnedReferralIdr &&
+          incoming().totalTopupIdr == existing().totalTopupIdr &&
+          incoming().totalSpentIdr == existing().totalSpentIdr + (existing().balanceIdr - incoming().balanceIdr) &&
+          incoming().diff(existing()).affectedKeys().hasOnly(['balanceIdr', 'totalSpentIdr', 'updatedAt'])
+        ) ||
+        // Atomic creator commission payout (requires newly created purchase OR usage claim in the same transaction)
+        (
+          isVerifiedUser() &&
+          request.auth.uid != uid &&
+          'lastCommissionTemplateId' in incoming() &&
+          isValidId(incoming().lastCommissionTemplateId) &&
+          incoming().balanceIdr > existing().balanceIdr &&
+          (incoming().balanceIdr - existing().balanceIdr) <= 100000 &&
+          incoming().totalEarnedReferralIdr == existing().totalEarnedReferralIdr &&
+          incoming().totalTopupIdr == existing().totalTopupIdr &&
+          incoming().totalSpentIdr == existing().totalSpentIdr &&
+          incoming().totalEarnedCreatorIdr == existing().get('totalEarnedCreatorIdr', 0) + (incoming().balanceIdr - existing().balanceIdr) &&
+          incoming().diff(existing()).affectedKeys().hasOnly(['balanceIdr', 'totalEarnedCreatorIdr', 'lastCommissionTemplateId', 'updatedAt']) &&
+          (
+            (
+              !exists(/databases/$(database)/documents/templatePurchases/$(incoming().lastCommissionTemplateId + '_' + request.auth.uid)) &&
+              existsAfter(/databases/$(database)/documents/templatePurchases/$(incoming().lastCommissionTemplateId + '_' + request.auth.uid)) &&
+              getAfter(/databases/$(database)/documents/templatePurchases/$(incoming().lastCommissionTemplateId + '_' + request.auth.uid)).data.creatorUid == uid &&
+              getAfter(/databases/$(database)/documents/templatePurchases/$(incoming().lastCommissionTemplateId + '_' + request.auth.uid)).data.creatorEarnedIdr == (incoming().balanceIdr - existing().balanceIdr)
+            ) || (
+              !exists(/databases/$(database)/documents/templateUsageClaims/$(incoming().lastCommissionTemplateId + '_' + request.auth.uid)) &&
+              existsAfter(/databases/$(database)/documents/templateUsageClaims/$(incoming().lastCommissionTemplateId + '_' + request.auth.uid)) &&
+              getAfter(/databases/$(database)/documents/templateUsageClaims/$(incoming().lastCommissionTemplateId + '_' + request.auth.uid)).data.creatorUid == uid &&
+              getAfter(/databases/$(database)/documents/templateUsageClaims/$(incoming().lastCommissionTemplateId + '_' + request.auth.uid)).data.commissionIdr == (incoming().balanceIdr - existing().balanceIdr)
+            )
+          )
+        )
+      );
+      allow delete: if isAdmin() && isValidId(uid);
+
+      match /transactions/{txId} {
+        allow get, list: if isSignedIn() && (request.auth.uid == uid || isAdmin());
+        allow create: if isValidId(txId) && isValidWalletTx(incoming()) && incoming().uid == uid && (
+          isAdmin() ||
+          (
+            isVerifiedOwner(uid) &&
+            incoming().type in ['subscription_payment', 'addon_payment', 'template_purchase'] &&
+            incoming().amountIdr < 0
+          ) ||
+          (
+            isVerifiedUser() &&
+            request.auth.uid != uid &&
+            incoming().type == 'creator_commission' &&
+            incoming().amountIdr > 0 &&
+            incoming().amountIdr <= 100000 &&
+            'referenceId' in incoming() &&
+            isValidId(incoming().referenceId) &&
+            (
+              (
+                !exists(/databases/$(database)/documents/templatePurchases/$(incoming().referenceId)) &&
+                existsAfter(/databases/$(database)/documents/templatePurchases/$(incoming().referenceId)) &&
+                getAfter(/databases/$(database)/documents/templatePurchases/$(incoming().referenceId)).data.buyerUid == request.auth.uid &&
+                getAfter(/databases/$(database)/documents/templatePurchases/$(incoming().referenceId)).data.creatorUid == uid &&
+                getAfter(/databases/$(database)/documents/templatePurchases/$(incoming().referenceId)).data.creatorEarnedIdr == incoming().amountIdr
+              ) || (
+                !exists(/databases/$(database)/documents/templateUsageClaims/$(incoming().referenceId)) &&
+                existsAfter(/databases/$(database)/documents/templateUsageClaims/$(incoming().referenceId)) &&
+                getAfter(/databases/$(database)/documents/templateUsageClaims/$(incoming().referenceId)).data.userUid == request.auth.uid &&
+                getAfter(/databases/$(database)/documents/templateUsageClaims/$(incoming().referenceId)).data.creatorUid == uid &&
+                getAfter(/databases/$(database)/documents/templateUsageClaims/$(incoming().referenceId)).data.commissionIdr == incoming().amountIdr
+              )
+            )
+          )
+        );
+        allow update, delete: if false;
+      }
+    }
+
+    match /vouchers/{code} {
+      allow get: if isSignedIn() && isValidId(code);
+      allow list: if isAdmin();
+      allow create: if isAdmin() && isValidId(code) && isValidVoucher(incoming()) && incoming().code == code;
+      allow update: if isValidId(code) && isValidVoucher(incoming()) && (
+        isAdmin() ||
+        (
+          isVerifiedUser() &&
+          existing().status == 'active' &&
+          incoming().status == 'redeemed' &&
+          incoming().redeemedBy == request.auth.uid &&
+          incoming().code == existing().code &&
+          incoming().tier == existing().tier &&
+          incoming().billingCycle == existing().billingCycle &&
+          incoming().durationDays == existing().durationDays &&
+          incoming().createdBy == existing().createdBy &&
+          incoming().createdAt == existing().createdAt &&
+          incoming().diff(existing()).affectedKeys().hasOnly(['status', 'redeemedBy', 'redeemedAt'])
+        )
+      );
+      allow delete: if isAdmin() && isValidId(code);
+    }
+
+    match /coupons/{code} {
+      allow get: if isValidId(code);
+      allow list: if isAdmin();
+      allow create: if isAdmin() && isValidId(code) && isValidCoupon(incoming()) && incoming().code == code;
+      allow update: if isValidId(code) && isValidCoupon(incoming()) && (
+        isAdmin() ||
+        (
+          isVerifiedUser() &&
+          existing().active == true &&
+          incoming().usedCount == existing().usedCount + 1 &&
+          incoming().usedCount <= existing().maxUses &&
+          incoming().code == existing().code &&
+          incoming().discountType == existing().discountType &&
+          incoming().discountValue == existing().discountValue &&
+          incoming().applicableTier == existing().applicableTier &&
+          incoming().maxUses == existing().maxUses &&
+          incoming().active == existing().active &&
+          incoming().diff(existing()).affectedKeys().hasOnly(['usedCount', 'updatedAt'])
+        )
+      );
+      allow delete: if isAdmin() && isValidId(code);
+    }
+
+    match /paymentRequests/{reqId} {
+      allow get: if isSignedIn() && isValidId(reqId) && (resource.data.uid == request.auth.uid || isAdmin());
+      allow list: if isSignedIn() && (resource.data.uid == request.auth.uid || isAdmin());
+      allow create: if isVerifiedUser() && isValidId(reqId) && isValidPaymentRequest(incoming()) &&
+        incoming().id == reqId &&
+        incoming().uid == request.auth.uid &&
+        (
+          incoming().status == 'pending' ||
+          (
+            incoming().method == 'wallet' &&
+            incoming().status == 'approved' &&
+            incoming().finalPayableIdr == 0 &&
+            incoming().walletUsedIdr > 0 &&
+            walletDebitAmount(request.auth.uid) >= incoming().walletUsedIdr
+          )
+        );
+      allow update: if isAdmin() && isValidId(reqId) && isValidPaymentRequest(incoming()) && incoming().uid == existing().uid;
+      allow delete: if isAdmin() && isValidId(reqId);
+    }
+
+    match /referrals/{refId} {
+      allow get: if isSignedIn() && isValidId(refId) && (
+        resource.data.referrerUid == request.auth.uid ||
+        resource.data.referredUid == request.auth.uid ||
+        isAdmin()
+      );
+      allow list: if isSignedIn() && (
+        resource.data.referrerUid == request.auth.uid ||
+        resource.data.referredUid == request.auth.uid ||
+        isAdmin()
+      );
+      allow create: if isVerifiedUser() && isValidId(refId) && isValidReferralRecord(incoming()) && (
+        isAdmin() ||
+        (
+          incoming().id == refId &&
+          incoming().referredUid == request.auth.uid &&
+          incoming().referrerUid != request.auth.uid &&
+          incoming().status == 'registered' &&
+          incoming().commissionIdr == 0
+        )
+      );
+      allow update: if isAdmin() && isValidId(refId) && isValidReferralRecord(incoming());
+      allow delete: if isAdmin() && isValidId(refId);
+    }
+
+    match /accountDeletionRequests/{reqId} {
+      allow get: if isSignedIn() && isValidId(reqId) && (resource.data.uid == request.auth.uid || isAdmin());
+      allow list: if isSignedIn() && (resource.data.uid == request.auth.uid || isAdmin());
+      allow create: if isVerifiedUser() && isValidId(reqId) && isValidDeletionRequest(incoming()) &&
+        incoming().id == reqId &&
+        incoming().uid == request.auth.uid &&
+        incoming().status == 'pending';
+      allow update: if isValidId(reqId) && isValidDeletionRequest(incoming()) && incoming().uid == existing().uid && (
+        isAdmin() ||
+        (
+          isVerifiedUser() &&
+          existing().uid == request.auth.uid &&
+          existing().status == 'pending' &&
+          incoming().status == 'cancelled' &&
+          incoming().diff(existing()).affectedKeys().hasOnly(['status', 'updatedAt'])
+        )
+      );
+      allow delete: if isAdmin() && isValidId(reqId);
+    }
+
+    match /users/{uid}/templates/{templateId} {
+      allow get, list: if isSignedIn() && (request.auth.uid == uid || isAdmin());
+      allow create, update: if isValidId(templateId) && isValidCloudTemplate(incoming()) &&
+        incoming().id == templateId &&
+        incoming().ownerId == uid &&
+        (isVerifiedOwner(uid) || isAdmin());
+      allow delete: if isValidId(templateId) && (isVerifiedOwner(uid) || isAdmin());
+    }
+
+    match /issuanceBatches/{batchId} {
+      allow get: if isSignedIn() && isValidId(batchId) && (resource.data.ownerId == request.auth.uid || isAdmin());
+      allow list: if isSignedIn() && (resource.data.ownerId == request.auth.uid || isAdmin());
+      allow create: if isVerifiedUser() && isValidId(batchId) && isValidIssuanceBatch(incoming()) &&
+        incoming().id == batchId &&
+        incoming().ownerId == request.auth.uid;
+      allow update: if isValidId(batchId) && isValidIssuanceBatch(incoming()) &&
+        incoming().id == existing().id &&
+        incoming().ownerId == existing().ownerId &&
+        incoming().createdAt == existing().createdAt &&
+        ((isVerifiedUser() && existing().ownerId == request.auth.uid) || isAdmin());
+      allow delete: if isValidId(batchId) && ((isVerifiedUser() && resource.data.ownerId == request.auth.uid) || isAdmin());
+    }
+
+    match /portals/{portalSlug} {
+      allow get: if isValidId(portalSlug);
+      allow list: if isSignedIn() && (resource.data.ownerId == request.auth.uid || isAdmin());
+      allow create: if isVerifiedUser() && isValidId(portalSlug) && isValidPortal(incoming()) &&
+        incoming().slug == portalSlug &&
+        incoming().ownerId == request.auth.uid;
+      allow update: if isValidId(portalSlug) && isValidPortal(incoming()) &&
+        incoming().slug == existing().slug &&
+        incoming().ownerId == existing().ownerId &&
+        incoming().createdAt == existing().createdAt &&
+        ((isVerifiedUser() && existing().ownerId == request.auth.uid) || isAdmin());
+      allow delete: if isValidId(portalSlug) && ((isVerifiedUser() && resource.data.ownerId == request.auth.uid) || isAdmin());
+    }
+
+    match /certificates/{certCode} {
+      allow get: if isValidId(certCode);
+      allow list: if isSignedIn() && (resource.data.ownerId == request.auth.uid || isAdmin());
+      allow create: if isVerifiedUser() && isValidId(certCode) && isValidCertificate(incoming()) &&
+        incoming().code == certCode &&
+        incoming().ownerId == request.auth.uid;
+      allow update: if isValidId(certCode) && isValidCertificate(incoming()) &&
+        incoming().code == existing().code &&
+        incoming().ownerId == existing().ownerId &&
+        incoming().createdAt == existing().createdAt &&
+        ((isVerifiedUser() && existing().ownerId == request.auth.uid) || isAdmin());
+      allow delete: if isValidId(certCode) && ((isVerifiedUser() && resource.data.ownerId == request.auth.uid) || isAdmin());
+    }
+
+    match /portalLookups/{lookupHash} {
+      allow get: if isValidId(lookupHash);
+      allow list: if isSignedIn() && (resource.data.ownerId == request.auth.uid || isAdmin());
+      allow create: if isVerifiedUser() && isValidId(lookupHash) && isValidPortalLookup(incoming()) &&
+        incoming().hash == lookupHash &&
+        incoming().ownerId == request.auth.uid;
+      allow update: if isValidId(lookupHash) && isValidPortalLookup(incoming()) &&
+        incoming().hash == existing().hash &&
+        incoming().ownerId == existing().ownerId &&
+        incoming().createdAt == existing().createdAt &&
+        ((isVerifiedUser() && existing().ownerId == request.auth.uid) || isAdmin());
+      allow delete: if isValidId(lookupHash) && ((isVerifiedUser() && resource.data.ownerId == request.auth.uid) || isAdmin());
+    }
+
+    // --- Fase 2: Galeri Template Publik & Komisi Kreator ---
+
+    match /publicTemplates/{publicId} {
+      allow get, list: if resource.data.status == 'approved' ||
+        (isSignedIn() && resource.data.creatorUid == request.auth.uid) ||
+        isAdmin();
+      allow create: if callerHasActivePaidPlan() && isValidId(publicId) &&
+        isValidPublicTemplate(incoming()) &&
+        incoming().id == publicId &&
+        incoming().creatorUid == request.auth.uid &&
+        incoming().status == 'pending_review' &&
+        incoming().usageCount == 0 &&
+        incoming().purchaseCount == 0 &&
+        incoming().totalEarnedIdr == 0 &&
+        !isRemixLockedPayload(incoming().templatePayload) &&
+        (
+          (incoming().accessType == 'free' && incoming().priceIdr == 0) ||
+          (incoming().accessType == 'paid' && incoming().priceIdr >= paidTemplateMinPrice() && incoming().priceIdr <= paidTemplateMaxPrice())
+        );
+      allow update: if isValidId(publicId) && isValidPublicTemplate(incoming()) &&
+        incoming().id == existing().id &&
+        incoming().creatorUid == existing().creatorUid &&
+        incoming().createdAt == existing().createdAt && (
+          isAdmin() ||
+          // Creator editing metadata of own rejected/pending template (re-enters pending_review)
+          (
+            isVerifiedOwner(existing().creatorUid) &&
+            existing().status in ['pending_review', 'rejected'] &&
+            incoming().status == 'pending_review' &&
+            !isRemixLockedPayload(incoming().templatePayload) &&
+            incoming().usageCount == existing().usageCount &&
+            incoming().purchaseCount == existing().purchaseCount &&
+            incoming().totalEarnedIdr == existing().totalEarnedIdr
+          ) ||
+          // Atomic counter/earnings increment during newly created verified purchase or free usage claim
+          (
+            isVerifiedUser() &&
+            request.auth.uid != existing().creatorUid &&
+            existing().status == 'approved' &&
+            incoming().status == existing().status &&
+            incoming().accessType == existing().accessType &&
+            incoming().priceIdr == existing().priceIdr &&
+            incoming().diff(existing()).affectedKeys().hasOnly(['usageCount', 'purchaseCount', 'totalEarnedIdr', 'monthlyEarnedMap', 'updatedAt']) &&
+            (
+              (
+                !exists(/databases/$(database)/documents/templatePurchases/$(publicId + '_' + request.auth.uid)) &&
+                existsAfter(/databases/$(database)/documents/templatePurchases/$(publicId + '_' + request.auth.uid)) &&
+                incoming().purchaseCount == existing().purchaseCount + 1 &&
+                incoming().usageCount == existing().usageCount &&
+                incoming().totalEarnedIdr == existing().totalEarnedIdr + getAfter(/databases/$(database)/documents/templatePurchases/$(publicId + '_' + request.auth.uid)).data.creatorEarnedIdr
+              ) || (
+                !exists(/databases/$(database)/documents/templateUsageClaims/$(publicId + '_' + request.auth.uid)) &&
+                existsAfter(/databases/$(database)/documents/templateUsageClaims/$(publicId + '_' + request.auth.uid)) &&
+                incoming().usageCount == existing().usageCount + 1 &&
+                incoming().purchaseCount == existing().purchaseCount &&
+                incoming().totalEarnedIdr == existing().totalEarnedIdr + getAfter(/databases/$(database)/documents/templateUsageClaims/$(publicId + '_' + request.auth.uid)).data.commissionIdr
+              )
+            )
+          )
+        );
+      allow delete: if isValidId(publicId) && (
+        isAdmin() ||
+        (isVerifiedOwner(resource.data.creatorUid) && resource.data.status in ['pending_review', 'rejected'])
+      );
+    }
+
+    match /templatePurchases/{purchaseId} {
+      allow get, list: if isSignedIn() && (
+        resource.data.buyerUid == request.auth.uid ||
+        resource.data.creatorUid == request.auth.uid ||
+        isAdmin()
+      );
+      allow create: if isValidId(purchaseId) && isValidTemplatePurchase(incoming()) &&
+        incoming().id == purchaseId && (
+          isAdmin() ||
+          (
+            isVerifiedUser() &&
+            incoming().buyerUid == request.auth.uid &&
+            incoming().buyerUid != incoming().creatorUid &&
+            purchaseId == (incoming().publicTemplateId + '_' + request.auth.uid) &&
+            incoming().method == 'wallet' &&
+            exists(/databases/$(database)/documents/publicTemplates/$(incoming().publicTemplateId)) &&
+            get(/databases/$(database)/documents/publicTemplates/$(incoming().publicTemplateId)).data.status == 'approved' &&
+            get(/databases/$(database)/documents/publicTemplates/$(incoming().publicTemplateId)).data.accessType == 'paid' &&
+            get(/databases/$(database)/documents/publicTemplates/$(incoming().publicTemplateId)).data.creatorUid == incoming().creatorUid &&
+            incoming().priceIdr == get(/databases/$(database)/documents/publicTemplates/$(incoming().publicTemplateId)).data.priceIdr &&
+            incoming().creatorEarnedIdr + incoming().platformFeeIdr == incoming().priceIdr &&
+            incoming().creatorEarnedIdr <= int((incoming().priceIdr * paidTemplateSharePct()) / 100) + 1 &&
+            walletDebitAmount(request.auth.uid) >= incoming().priceIdr
+          )
+        );
+      allow update, delete: if false;
+    }
+
+    match /templateUsageClaims/{claimId} {
+      allow get: if isSignedIn() && isValidId(claimId) && (
+        resource == null ||
+        resource.data.userUid == request.auth.uid ||
+        resource.data.creatorUid == request.auth.uid ||
+        isAdmin()
+      );
+      allow list: if isSignedIn() && (
+        resource.data.userUid == request.auth.uid ||
+        resource.data.creatorUid == request.auth.uid ||
+        isAdmin()
+      );
+      allow create: if callerHasActivePaidPlan() && isValidId(claimId) &&
+        isValidTemplateUsageClaim(incoming()) &&
+        incoming().id == claimId &&
+        incoming().userUid == request.auth.uid &&
+        incoming().userUid != incoming().creatorUid &&
+        claimId == (incoming().publicTemplateId + '_' + request.auth.uid) &&
+        exists(/databases/$(database)/documents/publicTemplates/$(incoming().publicTemplateId)) &&
+        get(/databases/$(database)/documents/publicTemplates/$(incoming().publicTemplateId)).data.status == 'approved' &&
+        get(/databases/$(database)/documents/publicTemplates/$(incoming().publicTemplateId)).data.accessType == 'free' &&
+        get(/databases/$(database)/documents/publicTemplates/$(incoming().publicTemplateId)).data.creatorUid == incoming().creatorUid &&
+        incoming().commissionIdr <= freeTemplateCommissionLimit() &&
+        monthlyEarnedFor(get(/databases/$(database)/documents/publicTemplates/$(incoming().publicTemplateId)).data, incoming().periodKey) + incoming().commissionIdr <= freeTemplateMonthlyCapLimit() &&
+        !exists(/databases/$(database)/documents/templateIpLocks/$(incoming().publicTemplateId + '_' + incoming().ipHash)) &&
+        existsAfter(/databases/$(database)/documents/templateIpLocks/$(incoming().publicTemplateId + '_' + incoming().ipHash));
+      allow update, delete: if false;
+    }
+
+    match /templateIpLocks/{lockId} {
+      allow get: if isVerifiedUser() && isValidId(lockId);
+      allow list: if isAdmin();
+      allow create: if callerHasActivePaidPlan() && isValidId(lockId) &&
+        isValidTemplateIpLock(incoming()) &&
+        incoming().id == lockId &&
+        lockId == (incoming().publicTemplateId + '_' + incoming().ipHash) &&
+        existsAfter(/databases/$(database)/documents/templateUsageClaims/$(incoming().publicTemplateId + '_' + request.auth.uid)) &&
+        getAfter(/databases/$(database)/documents/templateUsageClaims/$(incoming().publicTemplateId + '_' + request.auth.uid)).data.ipHash == incoming().ipHash;
+      allow update, delete: if false;
+    }
+  }
+}

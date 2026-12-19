@@ -19,7 +19,7 @@ export interface ExportRecipientInput {
 
 export interface RenderedSheetPage {
   recipientIndex: number;
-  pageIndex: 0 | 1;
+  pageIndex: number;
   pngBytes: Uint8Array;
   resolvedValues: Record<string, string>;
 }
@@ -71,17 +71,21 @@ export async function renderRecipientsBatch(
   template: TemplateRecord,
   recipients: ExportRecipientInput[],
   targetDpi: 150 | 300,
-  onProgress?: (ev: RenderProgressEvent) => void
+  onProgress?: (ev: RenderProgressEvent) => void,
+  extraAssetUrls?: Record<string, string>
 ): Promise<RenderedSheetPage[]> {
   // 1. Font Gate: pastikan seluruh Google Fonts & Custom Fonts telah siap
   await hydrateAllCustomFonts();
   await ensureFontsLoaded(collectTemplateFontFamilies(template));
 
-  // 2. Muat seluruh aset template dari IndexedDB ke ObjectURL
+  // 2. Muat seluruh aset template dari IndexedDB ke ObjectURL + gabungkan inline cloud assets bila ada
   const templateAssets = await storageRepo.getAssetsByTemplate(template.id);
-  const assetUrls: Record<string, string> = {};
+  const assetUrls: Record<string, string> = { ...(extraAssetUrls ?? {}) };
+  const localObjectUrls: string[] = [];
   for (const a of templateAssets) {
-    assetUrls[a.id] = URL.createObjectURL(a.blob);
+    const objUrl = URL.createObjectURL(a.blob);
+    assetUrls[a.id] = objUrl;
+    localObjectUrls.push(objUrl);
   }
 
   const multiplier = computeExportMultiplier(template.paper, targetDpi);
@@ -164,7 +168,7 @@ export async function renderRecipientsBatch(
       }
     }
   } finally {
-    Object.values(assetUrls).forEach((u) => URL.revokeObjectURL(u));
+    localObjectUrls.forEach((u) => URL.revokeObjectURL(u));
   }
 
   return results;
@@ -175,7 +179,7 @@ export async function renderRecipientsBatch(
  */
 export async function renderTemplateThumbnailBlob(
   template: TemplateRecord,
-  pageIndex: 0 | 1 = 0
+  pageIndex = 0
 ): Promise<Blob | null> {
   try {
     await hydrateAllCustomFonts();

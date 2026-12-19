@@ -34,7 +34,7 @@ export function BrandLogo({
         fill="none"
         aria-hidden={variant === 'full'}
         role={variant === 'mark' ? 'img' : undefined}
-        aria-label={variant === 'mark' ? 'CertiCraft' : undefined}
+        aria-label={variant === 'mark' ? 'myCertiCraft' : undefined}
         className="shrink-0 drop-shadow-[0_1px_2px_rgba(79,70,229,0.22)]"
       >
         <defs>
@@ -104,6 +104,7 @@ export function BrandLogo({
 
       {variant === 'full' && (
         <span className={`${text} font-bold tracking-tight leading-none`}>
+          <span className="font-semibold text-indigo-600 dark:text-indigo-400">my</span>
           <span className="text-zinc-900 dark:text-zinc-50">Certi</span>
           <span className="text-indigo-600 dark:text-indigo-400">Craft</span>
         </span>

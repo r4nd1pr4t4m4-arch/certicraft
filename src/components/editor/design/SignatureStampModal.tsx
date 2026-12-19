@@ -1,0 +1,448 @@
+import React, { useEffect, useRef, useState } from 'react';
+import { PenTool, Stamp, Eraser, Upload, Check, Sparkles } from 'lucide-react';
+import { Modal } from '@/src/components/ui/Modal';
+
+interface SignatureStampModalProps {
+  open: boolean;
+  onClose: () => void;
+  onInsertPng: (blob: Blob, width: number, height: number, label: string) => Promise<void> | void;
+}
+
+const INK_COLORS = [
+  { hex: '#0F172A', label: 'Hitam Tinta' },
+  { hex: '#1E3A8A', label: 'Biru Bolpoin' },
+  { hex: '#000000', label: 'Hitam Pekat' },
+];
+
+export function SignatureStampModal({
+  open,
+  onClose,
+  onInsertPng,
+}: SignatureStampModalProps) {
+  const [tab, setTab] = useState<'draw' | 'upload'>('draw');
+
+  // Tab 1: Draw Signature
+  const drawCanvasRef = useRef<HTMLCanvasElement>(null);
+  const drawingRef = useRef(false);
+  const lastPtRef = useRef<{ x: number; y: number } | null>(null);
+  const [inkColor, setInkColor] = useState('#0F172A');
+  const [strokeWidth, setStrokeWidth] = useState(3.2);
+  const [hasStroke, setHasStroke] = useState(false);
+
+  // Tab 2: Upload + White Background Remover
+  const fileInputRef = useRef<HTMLInputElement>(null);
+  const previewCanvasRef = useRef<HTMLCanvasElement>(null);
+  const sourceImageRef = useRef<HTMLImageElement | null>(null);
+  const [uploadedName, setUploadedName] = useState('');
+  const [threshold, setThreshold] = useState(215);
+  const [softEdges, setSoftEdges] = useState(true);
+  const [hasUploadedImg, setHasUploadedImg] = useState(false);
+  const [saving, setSaving] = useState(false);
+
+  useEffect(() => {
+    if (!open) return;
+    setSaving(false);
+    // Reset draw canvas cleanly on open
+    const c = drawCanvasRef.current;
+    if (c) {
+      const ctx = c.getContext('2d');
+      ctx?.clearRect(0, 0, c.width, c.height);
+    }
+    setHasStroke(false);
+  }, [open]);
+
+  const getCanvasPoint = (e: React.PointerEvent<HTMLCanvasElement>) => {
+    const canvas = drawCanvasRef.current!;
+    const rect = canvas.getBoundingClientRect();
+    const scaleX = canvas.width / Math.max(1, rect.width);
+    const scaleY = canvas.height / Math.max(1, rect.height);
+    return {
+      x: (e.clientX - rect.left) * scaleX,
+      y: (e.clientY - rect.top) * scaleY,
+    };
+  };
+
+  const handlePointerDown = (e: React.PointerEvent<HTMLCanvasElement>) => {
+    e.currentTarget.setPointerCapture(e.pointerId);
+    drawingRef.current = true;
+    const pt = getCanvasPoint(e);
+    lastPtRef.current = pt;
+    const ctx = drawCanvasRef.current?.getContext('2d');
+    if (ctx) {
+      ctx.fillStyle = inkColor;
+      ctx.beginPath();
+      ctx.arc(pt.x, pt.y, strokeWidth / 2, 0, Math.PI * 2);
+      ctx.fill();
+      setHasStroke(true);
+    }
+  };
+
+  const handlePointerMove = (e: React.PointerEvent<HTMLCanvasElement>) => {
+    if (!drawingRef.current || !lastPtRef.current) return;
+    const ctx = drawCanvasRef.current?.getContext('2d');
+    if (!ctx) return;
+    const pt = getCanvasPoint(e);
+    ctx.strokeStyle = inkColor;
+    ctx.lineWidth = strokeWidth;
+    ctx.lineCap = 'round';
+    ctx.lineJoin = 'round';
+    ctx.beginPath();
+    ctx.moveTo(lastPtRef.current.x, lastPtRef.current.y);
+    ctx.lineTo(pt.x, pt.y);
+    ctx.stroke();
+    lastPtRef.current = pt;
+    setHasStroke(true);
+  };
+
+  const handlePointerUp = () => {
+    drawingRef.current = false;
+    lastPtRef.current = null;
+  };
+
+  const clearDrawCanvas = () => {
+    const c = drawCanvasRef.current;
+    if (!c) return;
+    c.getContext('2d')?.clearRect(0, 0, c.width, c.height);
+    setHasStroke(false);
+  };
+
+  // Render processed white-background-removed preview whenever threshold/image changes
+  const renderProcessedUpload = () => {
+    const img = sourceImageRef.current;
+    const canvas = previewCanvasRef.current;
+    if (!img || !canvas) return;
+
+    const maxDim = 960;
+    const scale = Math.min(1, maxDim / Math.max(img.width || 1, img.height || 1));
+    const w = Math.max(1, Math.round(img.width * scale));
+    const h = Math.max(1, Math.round(img.height * scale));
+    canvas.width = w;
+    canvas.height = h;
+    const ctx = canvas.getContext('2d', { willReadFrequently: true });
+    if (!ctx) return;
+
+    ctx.clearRect(0, 0, w, h);
+    ctx.drawImage(img, 0, 0, w, h);
+    const imgData = ctx.getImageData(0, 0, w, h);
+    const data = imgData.data;
+
+    const featherBand = softEdges ? 34 : 0;
+    const lowCut = Math.max(0, threshold - featherBand);
+
+    for (let i = 0; i < data.length; i += 4) {
+      const r = data[i];
+      const g = data[i + 1];
+      const b = data[i + 2];
+      const a = data[i + 3];
+      if (a === 0) continue;
+
+      // Hitung luminans + saturasi rendah (kertas putih/abu terang)
+      const lum = 0.299 * r + 0.587 * g + 0.114 * b;
+      const maxC = Math.max(r, g, b);
+      const minC = Math.min(r, g, b);
+      const chroma = maxC - minC;
+
+      // Jangan hapus stempel berwarna terang (chroma tinggi) terlalu agresif
+      const effectiveLum = lum - chroma * 0.35;
+
+      if (effectiveLum >= threshold) {
+        data[i + 3] = 0;
+      } else if (featherBand > 0 && effectiveLum > lowCut) {
+        const ratio = (threshold - effectiveLum) / featherBand;
+        data[i + 3] = Math.round(a * Math.max(0, Math.min(1, ratio)));
+      }
+    }
+
+    ctx.putImageData(imgData, 0, 0);
+  };
+
+  useEffect(() => {
+    if (tab === 'upload' && hasUploadedImg) {
+      renderProcessedUpload();
+    }
+    // eslint-disable-next-line react-hooks/exhaustive-deps
+  }, [threshold, softEdges, hasUploadedImg, tab]);
+
+  const handleUploadFile = (e: React.ChangeEvent<HTMLInputElement>) => {
+    const file = e.target.files?.[0];
+    e.target.value = '';
+    if (!file) return;
+    setUploadedName(file.name.replace(/\.[^.]+$/, '').slice(0, 24) || 'Stempel / TTD');
+    const url = URL.createObjectURL(file);
+    const img = new Image();
+    img.onload = () => {
+      sourceImageRef.current = img;
+      setHasUploadedImg(true);
+      URL.revokeObjectURL(url);
+      setTimeout(() => renderProcessedUpload(), 10);
+    };
+    img.onerror = () => {
+      URL.revokeObjectURL(url);
+    };
+    img.src = url;
+  };
+
+  /**
+   * Memotong area transparan berlebih agar bounding box TTD/Stempel rapat dan mudah diatur di kanvas.
+   */
+  const trimTransparentCanvas = (source: HTMLCanvasElement): HTMLCanvasElement => {
+    const ctx = source.getContext('2d', { willReadFrequently: true });
+    if (!ctx) return source;
+    const { width, height } = source;
+    const pixels = ctx.getImageData(0, 0, width, height).data;
+
+    let minX = width;
+    let minY = height;
+    let maxX = 0;
+    let maxY = 0;
+    let found = false;
+
+    for (let y = 0; y < height; y++) {
+      for (let x = 0; x < width; x++) {
+        const alpha = pixels[(y * width + x) * 4 + 3];
+        if (alpha > 12) {
+          if (x < minX) minX = x;
+          if (x > maxX) maxX = x;
+          if (y < minY) minY = y;
+          if (y > maxY) maxY = y;
+          found = true;
+        }
+      }
+    }
+
+    if (!found) return source;
+    const pad = 12;
+    const sx = Math.max(0, minX - pad);
+    const sy = Math.max(0, minY - pad);
+    const sw = Math.min(width - sx, maxX - minX + 1 + pad * 2);
+    const sh = Math.min(height - sy, maxY - minY + 1 + pad * 2);
+
+    const out = document.createElement('canvas');
+    out.width = Math.max(1, sw);
+    out.height = Math.max(1, sh);
+    out.getContext('2d')?.drawImage(source, sx, sy, sw, sh, 0, 0, sw, sh);
+    return out;
+  };
+
+  const handleConfirm = async () => {
+    const rawCanvas = tab === 'draw' ? drawCanvasRef.current : previewCanvasRef.current;
+    if (!rawCanvas) return;
+    setSaving(true);
+    try {
+      const trimmed = trimTransparentCanvas(rawCanvas);
+      const blob = await new Promise<Blob>((resolve, reject) => {
+        trimmed.toBlob(
+          (b) => (b ? resolve(b) : reject(new Error('Gagal menghasilkan PNG transparan.'))),
+          'image/png'
+        );
+      });
+      await onInsertPng(
+        blob,
+        trimmed.width,
+        trimmed.height,
+        tab === 'draw' ? 'Tanda Tangan Digital' : uploadedName || 'Stempel Transparan'
+      );
+      onClose();
+    } finally {
+      setSaving(false);
+    }
+  };
+
+  const canConfirm = tab === 'draw' ? hasStroke : hasUploadedImg;
+
+  return (
+    <Modal
+      open={open}
+      onClose={onClose}
+      title="Tanda Tangan Digital & Stempel Transparan"
+      subtitle="Gambar tanda tangan langsung atau unggah foto tanda tangan/stempel untuk menghapus latar kertas putih secara otomatis."
+      maxWidthClass="max-w-xl"
+      footer={
+        <>
+          <button
+            type="button"
+            onClick={onClose}
+            className="h-9 rounded-lg border border-zinc-200 px-3.5 text-xs font-medium text-zinc-700 hover:bg-zinc-50 dark:border-zinc-700 dark:text-zinc-300"
+          >
+            Batal
+          </button>
+          <button
+            type="button"
+            disabled={!canConfirm || saving}
+            onClick={handleConfirm}
+            className="inline-flex h-9 items-center gap-1.5 rounded-lg bg-indigo-600 px-4 text-xs font-semibold text-white hover:bg-indigo-700 disabled:opacity-45"
+          >
+            <Check className="h-3.5 w-3.5" />
+            <span>{saving ? 'Menyimpan...' : 'Pasang ke Kanvas'}</span>
+          </button>
+        </>
+      }
+    >
+      <div className="space-y-4">
+        {/* Sub-tab */}
+        <div className="grid grid-cols-2 gap-1.5 rounded-lg bg-zinc-100 p-1 text-xs font-semibold dark:bg-zinc-800">
+          <button
+            type="button"
+            onClick={() => setTab('draw')}
+            className={`inline-flex h-8 items-center justify-center gap-1.5 rounded-md transition-colors ${
+              tab === 'draw'
+                ? 'bg-white text-indigo-700 shadow-xs dark:bg-zinc-900 dark:text-indigo-300'
+                : 'text-zinc-600 dark:text-zinc-400'
+            }`}
+          >
+            <PenTool className="h-3.5 w-3.5" />
+            <span>Gambar Tanda Tangan</span>
+          </button>
+          <button
+            type="button"
+            onClick={() => setTab('upload')}
+            className={`inline-flex h-8 items-center justify-center gap-1.5 rounded-md transition-colors ${
+              tab === 'upload'
+                ? 'bg-white text-indigo-700 shadow-xs dark:bg-zinc-900 dark:text-indigo-300'
+                : 'text-zinc-600 dark:text-zinc-400'
+            }`}
+          >
+            <Stamp className="h-3.5 w-3.5" />
+            <span>Unggah &amp; Hapus Latar Putih</span>
+          </button>
+        </div>
+
+        {tab === 'draw' ? (
+          <div className="space-y-3">
+            <div className="flex flex-wrap items-center justify-between gap-2 text-xs">
+              <div className="flex items-center gap-2">
+                <span className="text-zinc-500">Tinta:</span>
+                {INK_COLORS.map((c) => (
+                  <button
+                    key={c.hex}
+                    type="button"
+                    onClick={() => setInkColor(c.hex)}
+                    title={c.label}
+                    className={`h-6 w-6 rounded-full border-2 transition-transform ${
+                      inkColor === c.hex
+                        ? 'scale-110 border-indigo-600'
+                        : 'border-zinc-300 dark:border-zinc-600'
+                    }`}
+                    style={{ backgroundColor: c.hex }}
+                  />
+                ))}
+              </div>
+              <div className="flex items-center gap-2">
+                <span className="text-zinc-500">Tebal:</span>
+                <input
+                  type="range"
+                  min={1.5}
+                  max={7}
+                  step={0.5}
+                  value={strokeWidth}
+                  onChange={(e) => setStrokeWidth(Number(e.target.value))}
+                  className="w-20 accent-indigo-600"
+                />
+                <button
+                  type="button"
+                  onClick={clearDrawCanvas}
+                  className="inline-flex h-7 items-center gap-1 rounded-md border border-zinc-200 px-2 text-[11px] font-medium text-zinc-600 hover:bg-zinc-50 dark:border-zinc-700 dark:text-zinc-300"
+                >
+                  <Eraser className="h-3 w-3" />
+                  <span>Bersihkan</span>
+                </button>
+              </div>
+            </div>
+
+            <div className="relative overflow-hidden rounded-xl border border-zinc-300 bg-white dark:border-zinc-700">
+              <canvas
+                ref={drawCanvasRef}
+                width={640}
+                height={260}
+                onPointerDown={handlePointerDown}
+                onPointerMove={handlePointerMove}
+                onPointerUp={handlePointerUp}
+                onPointerLeave={handlePointerUp}
+                className="h-52 w-full cursor-crosshair touch-none"
+              />
+              {!hasStroke && (
+                <div className="pointer-events-none absolute inset-0 flex items-center justify-center text-xs text-zinc-400">
+                  Goreskan tanda tangan Anda di area ini (mendukung mouse, stylus, &amp; layar sentuh)
+                </div>
+              )}
+            </div>
+          </div>
+        ) : (
+          <div className="space-y-3 text-xs">
+            <input
+              ref={fileInputRef}
+              type="file"
+              accept="image/png,image/jpeg,image/webp"
+              onChange={handleUploadFile}
+              className="hidden"
+            />
+            <button
+              type="button"
+              onClick={() => fileInputRef.current?.click()}
+              className="flex h-10 w-full items-center justify-center gap-2 rounded-lg border border-dashed border-zinc-300 bg-zinc-50 font-semibold text-zinc-700 hover:border-indigo-500 hover:text-indigo-600 dark:border-zinc-700 dark:bg-zinc-900 dark:text-zinc-200"
+            >
+              <Upload className="h-4 w-4" />
+              <span>
+                {hasUploadedImg
+                  ? 'Ganti Foto Tanda Tangan / Stempel'
+                  : 'Unggah Foto Tanda Tangan atau Stempel (JPG/PNG)'}
+              </span>
+            </button>
+
+            {hasUploadedImg && (
+              <>
+                <div className="space-y-2 rounded-lg border border-zinc-200 bg-zinc-50 p-3 dark:border-zinc-800 dark:bg-zinc-950">
+                  <div className="flex items-center justify-between">
+                    <span className="flex items-center gap-1.5 font-medium text-zinc-700 dark:text-zinc-300">
+                      <Sparkles className="h-3.5 w-3.5 text-indigo-600 dark:text-indigo-400" />
+                      Sensitivitas Hapus Latar Putih
+                    </span>
+                    <span className="font-mono text-[11px] font-semibold tabular-nums">
+                      {threshold}
+                    </span>
+                  </div>
+                  <input
+                    type="range"
+                    min={130}
+                    max={250}
+                    value={threshold}
+                    onChange={(e) => setThreshold(Number(e.target.value))}
+                    className="w-full accent-indigo-600"
+                  />
+                  <label className="flex items-center justify-between pt-1">
+                    <span className="text-[11px] text-zinc-500">
+                      Haluskan tepi tinta (Anti-Aliasing)
+                    </span>
+                    <input
+                      type="checkbox"
+                      checked={softEdges}
+                      onChange={(e) => setSoftEdges(e.target.checked)}
+                      className="h-3.5 w-3.5 accent-indigo-600"
+                    />
+                  </label>
+                </div>
+
+                {/* Checkered transparency preview */}
+                <div
+                  className="flex min-h-44 items-center justify-center overflow-hidden rounded-xl border border-zinc-200 p-3 dark:border-zinc-700"
+                  style={{
+                    backgroundImage:
+                      'linear-gradient(45deg, #e4e4e7 25%, transparent 25%), linear-gradient(-45deg, #e4e4e7 25%, transparent 25%), linear-gradient(45deg, transparent 75%, #e4e4e7 75%), linear-gradient(-45deg, transparent 75%, #e4e4e7 75%)',
+                    backgroundSize: '16px 16px',
+                    backgroundPosition: '0 0, 0 8px, 8px -8px, -8px 0px',
+                    backgroundColor: '#ffffff',
+                  }}
+                >
+                  <canvas
+                    ref={previewCanvasRef}
+                    className="max-h-48 max-w-full object-contain"
+                  />
+                </div>
+              </>
+            )}
+          </div>
+        )}
+      </div>
+    </Modal>
+  );
+}

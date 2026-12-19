@@ -14,9 +14,14 @@ import {
   PencilLine,
   Copy,
   Move,
+  Ruler,
+  Group,
+  Ungroup,
+  Crown,
 } from 'lucide-react';
 import type { TemplateRecord } from '@/src/types/template';
 import { useEditorStore } from '@/src/store/useEditorStore';
+import { useAccountStore } from '@/src/store/useAccountStore';
 import { useUiStore } from '@/src/store/useThemeStore';
 import { storageRepo } from '@/src/lib/storage';
 import { renderPageToFabricCanvas } from '@/src/lib/canvas/fabric-compiler';
@@ -67,12 +72,14 @@ export function CanvasViewport() {
     zoom,
     showSafeMargin,
     showGrid,
+    showRulers,
+    customGuides,
     designPreviewSample,
     setZoom,
     setSelectedIds,
     setActivePageIndex,
-    addSecondPage,
-    removeSecondPage,
+    addPage,
+    removePage,
     updateElement,
     updateMultipleElements,
     setRichTextSheetElementId,
@@ -81,10 +88,17 @@ export function CanvasViewport() {
     copySelected,
     pasteClipboard,
     nudgeSelected,
+    groupSelected,
+    ungroupSelected,
     toggleSafeMargin,
     toggleGrid,
+    toggleRulers,
+    addCustomGuide,
+    removeCustomGuide,
+    clearCustomGuides,
     toggleDesignPreviewSample,
   } = useEditorStore();
+  const { getEffectiveTier } = useAccountStore();
   const { toast } = useUiStore();
 
   const containerRef = useRef<HTMLDivElement>(null);
@@ -191,6 +205,20 @@ export function CanvasViewport() {
         duplicateElements(useEditorStore.getState().selectedIds);
         return;
       }
+      if (mod && e.key.toLowerCase() === 'g' && !e.shiftKey) {
+        e.preventDefault();
+        if (useEditorStore.getState().groupSelected()) {
+          toast('Elemen digabungkan menjadi grup (Ctrl+G).', 'info');
+        }
+        return;
+      }
+      if (mod && e.shiftKey && e.key.toLowerCase() === 'g') {
+        e.preventDefault();
+        if (useEditorStore.getState().ungroupSelected()) {
+          toast('Grup elemen dipisahkan (Ctrl+Shift+G).', 'info');
+        }
+        return;
+      }
       if (e.key === 'Delete' || e.key === 'Backspace') {
         const ids = useEditorStore.getState().selectedIds;
         if (ids.length > 0) {
@@ -285,9 +313,14 @@ export function CanvasViewport() {
         (el) => el.visible && !excludedIds.has(el.id)
       );
 
-      // Kumpulkan kandidat snap X dan Y
+      // Kumpulkan kandidat snap X dan Y (termasuk Custom Guides dari Penggaris)
       const xTargets: number[] = [W / 2, marginPx, W - marginPx];
       const yTargets: number[] = [H / 2, marginPx, H - marginPx];
+
+      for (const g of st.customGuides) {
+        if (g.axis === 'v') xTargets.push(g.pos);
+        else yTargets.push(g.pos);
+      }
 
       for (const s of siblings) {
         xTargets.push(s.x, s.x + s.width / 2, s.x + s.width);
@@ -347,10 +380,31 @@ export function CanvasViewport() {
     const syncSelection = () => {
       if (isSyncingRef.current) return;
       const activeObjs = canvas.getActiveObjects();
-      const ids = activeObjs
+      const rawIds = activeObjs
         .map((o) => (o as FabricObject & { data?: { elementId?: string } }).data?.elementId)
         .filter((id): id is string => Boolean(id));
-      setSelectedIds(ids);
+
+      // Perluas seleksi secara otomatis ke seluruh anggota groupId yang sama
+      const st = useEditorStore.getState();
+      const currPage = st.template?.pages[st.activePageIndex];
+      if (currPage && rawIds.length > 0) {
+        const groupIds = new Set<string>();
+        currPage.elements.forEach((el) => {
+          if (rawIds.includes(el.id) && el.groupId) groupIds.add(el.groupId);
+        });
+        if (groupIds.size > 0) {
+          const expanded = new Set<string>(rawIds);
+          currPage.elements.forEach((el) => {
+            if (el.groupId && groupIds.has(el.groupId) && !el.locked && el.visible) {
+              expanded.add(el.id);
+            }
+          });
+          setSelectedIds(Array.from(expanded));
+          return;
+        }
+      }
+
+      setSelectedIds(rawIds);
     };
 
     canvas.on('selection:created', syncSelection);
@@ -588,6 +642,46 @@ export function CanvasViewport() {
     Math.round((10 / template.paper.widthMm) * scaledW)
   );
 
+  const selectedElements = (page?.elements ?? []).filter((e) => selectedIds.includes(e.id));
+  const hasGroupedSelected = selectedElements.some((e) => Boolean(e.groupId));
+  const isInstansi = getEffectiveTier() === 'institution';
+  const maxAllowedPages = isInstansi ? 12 : 2;
+  const pxPerMmX = scaledW / Math.max(1, template.paper.widthMm);
+  const pxPerMmY = scaledH / Math.max(1, template.paper.heightMm);
+
+  const handleTopRulerClick = (e: React.MouseEvent<HTMLDivElement>) => {
+    const rect = e.currentTarget.getBoundingClientRect();
+    const screenX = Math.max(0, Math.min(scaledW, e.clientX - rect.left));
+    const logicalX = screenX / Math.max(0.05, zoom);
+    addCustomGuide('v', logicalX);
+    const mmVal = Math.round((logicalX / template.paper.logicalWidth) * template.paper.widthMm);
+    toast(`Guide vertikal dipasang di ${mmVal} mm.`, 'info');
+  };
+
+  const handleLeftRulerClick = (e: React.MouseEvent<HTMLDivElement>) => {
+    const rect = e.currentTarget.getBoundingClientRect();
+    const screenY = Math.max(0, Math.min(scaledH, e.clientY - rect.top));
+    const logicalY = screenY / Math.max(0.05, zoom);
+    addCustomGuide('h', logicalY);
+    const mmVal = Math.round((logicalY / template.paper.logicalHeight) * template.paper.heightMm);
+    toast(`Guide horizontal dipasang di ${mmVal} mm.`, 'info');
+  };
+
+  const handleAddNextPage = () => {
+    if (template.pages.length >= maxAllowedPages) {
+      if (!isInstansi) {
+        toast(
+          'Halaman 3+ (Multi-Halaman Bebas hingga 12 halaman) khusus paket Instansi / Percetakan.',
+          'info'
+        );
+      } else {
+        toast('Batas maksimal 12 halaman per template telah tercapai.', 'info');
+      }
+      return;
+    }
+    addPage(maxAllowedPages);
+  };
+
   return (
     <div className="relative flex min-h-0 min-w-0 flex-1 flex-col overflow-hidden">
       {/* Main Scrollable Studio Canvas Area (m-auto keeps centered when fit AND scrollable to all 4 edges when zoomed) */}
@@ -599,49 +693,188 @@ export function CanvasViewport() {
         className="studio-canvas-bg relative flex min-h-0 flex-1 overflow-auto p-4 sm:p-8"
       >
         <div
-          className="relative m-auto shrink-0 rounded-sm bg-white shadow-[0_8px_30px_rgba(0,0,0,0.12)] ring-1 ring-black/10 dark:shadow-[0_12px_40px_rgba(0,0,0,0.45)]"
-          style={{ width: scaledW, height: scaledH }}
+          className="relative m-auto shrink-0"
+          style={{
+            paddingTop: showRulers ? 22 : 0,
+            paddingLeft: showRulers ? 24 : 0,
+          }}
         >
-          <div
-            style={{
-              width: template.paper.logicalWidth,
-              height: template.paper.logicalHeight,
-              transform: `scale(${zoom})`,
-              transformOrigin: 'top left',
-            }}
-          >
-            <canvas ref={canvasElRef} />
-          </div>
+          {/* Top & Left Interactive Millimeter Rulers */}
+          {showRulers && (
+            <>
+              {/* Corner Unit Badge */}
+              <button
+                type="button"
+                onClick={() => {
+                  if (customGuides.length > 0) {
+                    clearCustomGuides();
+                    toast('Semua garis bantu (guides) dibersihkan.', 'info');
+                  }
+                }}
+                title={
+                  customGuides.length > 0
+                    ? `Klik untuk menghapus ${customGuides.length} guide`
+                    : 'Satuan milimeter (mm)'
+                }
+                className="absolute top-0 left-0 flex h-[22px] w-[24px] items-center justify-center border border-zinc-300 bg-zinc-100 font-mono text-[8px] font-semibold text-zinc-600 hover:bg-zinc-200 dark:border-zinc-700 dark:bg-zinc-900 dark:text-zinc-300"
+              >
+                mm
+              </button>
 
-          {/* Grid Overlay (non-printing) */}
-          {showGrid && (
-            <div
-              aria-hidden="true"
-              className="pointer-events-none absolute inset-0"
-              style={{
-                backgroundImage:
-                  'linear-gradient(to right, rgba(79,70,229,0.12) 1px, transparent 1px), linear-gradient(to bottom, rgba(79,70,229,0.12) 1px, transparent 1px)',
-                backgroundSize: `${Math.max(16, Math.round(scaledW / 12))}px ${Math.max(16, Math.round(scaledW / 12))}px`,
-              }}
-            />
+              {/* Top Horizontal Ruler (click to drop vertical guide) */}
+              <div
+                onClick={handleTopRulerClick}
+                title="Klik penggaris atas untuk menambah Guide vertikal"
+                className="absolute top-0 left-[24px] h-[22px] cursor-crosshair overflow-hidden border-y border-r border-zinc-300 bg-zinc-100/95 select-none dark:border-zinc-700 dark:bg-zinc-900/95"
+                style={{ width: scaledW }}
+              >
+                {Array.from(
+                  { length: Math.floor(template.paper.widthMm / 10) + 1 },
+                  (_, i) => i * 10
+                ).map((mm) => {
+                  const isMajor = mm % 50 === 0;
+                  return (
+                    <div
+                      key={mm}
+                      className="absolute bottom-0 border-l border-zinc-400/80 dark:border-zinc-600"
+                      style={{
+                        left: Math.round(mm * pxPerMmX),
+                        height: isMajor ? 11 : 5,
+                      }}
+                    >
+                      {isMajor && mm > 0 && (
+                        <span className="absolute -top-2.5 left-0.5 font-mono text-[8px] text-zinc-500 tabular-nums dark:text-zinc-400">
+                          {mm}
+                        </span>
+                      )}
+                    </div>
+                  );
+                })}
+              </div>
+
+              {/* Left Vertical Ruler (click to drop horizontal guide) */}
+              <div
+                onClick={handleLeftRulerClick}
+                title="Klik penggaris kiri untuk menambah Guide horizontal"
+                className="absolute top-[22px] left-0 w-[24px] cursor-crosshair overflow-hidden border-x border-b border-zinc-300 bg-zinc-100/95 select-none dark:border-zinc-700 dark:bg-zinc-900/95"
+                style={{ height: scaledH }}
+              >
+                {Array.from(
+                  { length: Math.floor(template.paper.heightMm / 10) + 1 },
+                  (_, i) => i * 10
+                ).map((mm) => {
+                  const isMajor = mm % 50 === 0;
+                  return (
+                    <div
+                      key={mm}
+                      className="absolute right-0 border-t border-zinc-400/80 dark:border-zinc-600"
+                      style={{
+                        top: Math.round(mm * pxPerMmY),
+                        width: isMajor ? 10 : 5,
+                      }}
+                    >
+                      {isMajor && mm > 0 && (
+                        <span className="absolute top-0.5 -left-3.5 font-mono text-[8px] text-zinc-500 tabular-nums dark:text-zinc-400">
+                          {mm}
+                        </span>
+                      )}
+                    </div>
+                  );
+                })}
+              </div>
+            </>
           )}
 
-          {/* Safe Print Margin Overlay 10mm (non-printing) */}
-          {showSafeMargin && (
+          <div
+            className="relative shrink-0 rounded-sm bg-white shadow-[0_8px_30px_rgba(0,0,0,0.12)] ring-1 ring-black/10 dark:shadow-[0_12px_40px_rgba(0,0,0,0.45)]"
+            style={{ width: scaledW, height: scaledH }}
+          >
             <div
-              aria-hidden="true"
-              className="pointer-events-none absolute border border-dashed border-sky-500/65"
               style={{
-                inset: `${safeMarginScreenPx}px`,
+                width: template.paper.logicalWidth,
+                height: template.paper.logicalHeight,
+                transform: `scale(${zoom})`,
+                transformOrigin: 'top left',
               }}
             >
-              <span className="absolute -top-4 left-1 text-[9px] font-medium text-sky-600/80 dark:text-sky-400">
-                Margin Aman Cetak (10 mm)
-              </span>
+              <canvas ref={canvasElRef} />
             </div>
-          )}
-        </div>
 
+            {/* Grid Overlay (non-printing) */}
+            {showGrid && (
+              <div
+                aria-hidden="true"
+                className="pointer-events-none absolute inset-0"
+                style={{
+                  backgroundImage:
+                    'linear-gradient(to right, rgba(79,70,229,0.12) 1px, transparent 1px), linear-gradient(to bottom, rgba(79,70,229,0.12) 1px, transparent 1px)',
+                  backgroundSize: `${Math.max(16, Math.round(scaledW / 12))}px ${Math.max(16, Math.round(scaledW / 12))}px`,
+                }}
+              />
+            )}
+
+            {/* Safe Print Margin Overlay 10mm (non-printing) */}
+            {showSafeMargin && (
+              <div
+                aria-hidden="true"
+                className="pointer-events-none absolute border border-dashed border-sky-500/65"
+                style={{
+                  inset: `${safeMarginScreenPx}px`,
+                }}
+              >
+                <span className="absolute -top-4 left-1 text-[9px] font-medium text-sky-600/80 dark:text-sky-400">
+                  Margin Aman Cetak (10 mm)
+                </span>
+              </div>
+            )}
+
+            {/* Custom Guides from Rulers (non-printing, click badge to delete) */}
+            {customGuides.map((g) => {
+              if (g.axis === 'v') {
+                const screenX = Math.round(g.pos * zoom);
+                const mmVal = Math.round(
+                  (g.pos / template.paper.logicalWidth) * template.paper.widthMm
+                );
+                return (
+                  <div
+                    key={g.id}
+                    className="pointer-events-none absolute top-0 bottom-0 border-l border-dashed border-cyan-500"
+                    style={{ left: screenX }}
+                  >
+                    <button
+                      type="button"
+                      onClick={() => removeCustomGuide(g.id)}
+                      title="Klik untuk menghapus guide vertikal ini"
+                      className="pointer-events-auto absolute top-1 left-0.5 rounded bg-cyan-600 px-1 py-0.5 font-mono text-[8px] font-bold text-white shadow hover:bg-red-600"
+                    >
+                      {mmVal}mm ×
+                    </button>
+                  </div>
+                );
+              }
+              const screenY = Math.round(g.pos * zoom);
+              const mmVal = Math.round(
+                (g.pos / template.paper.logicalHeight) * template.paper.heightMm
+              );
+              return (
+                <div
+                  key={g.id}
+                  className="pointer-events-none absolute right-0 left-0 border-t border-dashed border-cyan-500"
+                  style={{ top: screenY }}
+                >
+                  <button
+                    type="button"
+                    onClick={() => removeCustomGuide(g.id)}
+                    title="Klik untuk menghapus guide horizontal ini"
+                    className="pointer-events-auto absolute top-0.5 left-1 rounded bg-cyan-600 px-1 py-0.5 font-mono text-[8px] font-bold text-white shadow hover:bg-red-600"
+                  >
+                    {mmVal}mm ×
+                  </button>
+                </div>
+              );
+            })}
+          </div>
+        </div>
       </div>
 
       {/* Mobile Floating Quick-Action Bar + Toggleable D-Pad (sits cleanly ABOVE the h-11 Bottom Canvas Bar with zero overlap) */}
@@ -710,59 +943,102 @@ export function CanvasViewport() {
         </div>
       )}
 
-      {/* Bottom Canvas Bar: Page 1/2 Duplex Switcher + Precision Toggles + Zoom */}
+      {/* Bottom Canvas Bar: Multi-Page Switcher + Precision Toggles + Group/Ungroup + Zoom */}
       <div className="no-scrollbar flex h-11 shrink-0 items-center justify-between gap-2 overflow-x-auto border-t border-zinc-200 bg-white px-2.5 text-xs sm:px-3 dark:border-zinc-800 dark:bg-zinc-950">
-        {/* Pages */}
-        <div className="flex shrink-0 items-center gap-1.5">
-          <button
-            type="button"
-            onClick={() => setActivePageIndex(0)}
-            className={`h-7 rounded-md px-2.5 font-medium transition-colors whitespace-nowrap ${
-              activePageIndex === 0
-                ? 'bg-indigo-600 text-white'
-                : 'bg-zinc-100 text-zinc-700 hover:bg-zinc-200 dark:bg-zinc-800 dark:text-zinc-300'
-            }`}
-          >
-            Hal. 1
-          </button>
-
-          {template.pages.length >= 2 ? (
-            <div className="flex items-center gap-1">
+        {/* Multi-Page Tabs */}
+        <div className="flex shrink-0 items-center gap-1">
+          {template.pages.map((p, idx) => (
+            <div key={p.id} className="flex items-center gap-0.5">
               <button
                 type="button"
-                onClick={() => setActivePageIndex(1)}
+                onClick={() => setActivePageIndex(idx)}
                 className={`inline-flex h-7 items-center gap-1 rounded-md px-2.5 font-medium transition-colors whitespace-nowrap ${
-                  activePageIndex === 1
+                  activePageIndex === idx
                     ? 'bg-indigo-600 text-white'
                     : 'bg-zinc-100 text-zinc-700 hover:bg-zinc-200 dark:bg-zinc-800 dark:text-zinc-300'
                 }`}
               >
-                <span>Hal. 2</span>
-                <Lock className="h-3 w-3 opacity-70" />
+                <span>Hal. {idx + 1}</span>
+                {idx > 0 && <Lock className="h-2.5 w-2.5 opacity-70" />}
               </button>
-              <button
-                type="button"
-                onClick={removeSecondPage}
-                title="Hapus Halaman 2"
-                className="flex h-7 w-7 items-center justify-center rounded-md text-zinc-400 hover:bg-red-50 hover:text-red-600 dark:hover:bg-red-950/40"
-              >
-                <Trash2 className="h-3.5 w-3.5" />
-              </button>
+              {idx > 0 && activePageIndex === idx && (
+                <button
+                  type="button"
+                  onClick={() => removePage(idx)}
+                  title={`Hapus Halaman ${idx + 1}`}
+                  className="flex h-7 w-6 items-center justify-center rounded-md text-zinc-400 hover:bg-red-50 hover:text-red-600 dark:hover:bg-red-950/40"
+                >
+                  <Trash2 className="h-3.5 w-3.5" />
+                </button>
+              )}
             </div>
-          ) : (
+          ))}
+
+          {template.pages.length < 12 && (
             <button
               type="button"
-              onClick={addSecondPage}
+              onClick={handleAddNextPage}
+              title={
+                template.pages.length >= 2 && !isInstansi
+                  ? 'Halaman 3–12 tersedia pada paket Instansi / Percetakan'
+                  : `Tambah Halaman ${template.pages.length + 1}`
+              }
               className="inline-flex h-7 items-center gap-1 rounded-md border border-dashed border-zinc-300 px-2 font-medium text-zinc-600 hover:border-indigo-500 hover:text-indigo-600 whitespace-nowrap dark:border-zinc-700 dark:text-zinc-400"
             >
-              <Plus className="h-3.5 w-3.5" />
-              <span>Hal. 2</span>
+              {template.pages.length >= 2 && !isInstansi ? (
+                <Crown className="h-3 w-3 text-amber-500" />
+              ) : (
+                <Plus className="h-3.5 w-3.5" />
+              )}
+              <span>Hal. {template.pages.length + 1}</span>
             </button>
           )}
         </div>
 
-        {/* Center Studio Precision Toggles: Safe Margin + Grid + Long-Name Data Preview */}
+        {/* Center Studio Precision Toggles: Group/Ungroup + Rulers + Safe Margin + Grid + Long-Name Data Preview */}
         <div className="flex shrink-0 items-center gap-1">
+          {selectedIds.length >= 2 && (
+            <button
+              type="button"
+              onClick={() => {
+                if (groupSelected()) toast('Elemen digabungkan menjadi grup (Ctrl+G).', 'info');
+              }}
+              title="Gabungkan elemen terpilih menjadi grup (Ctrl+G)"
+              className="inline-flex h-7 items-center gap-1 rounded-md bg-indigo-50 px-2 text-[11px] font-semibold text-indigo-700 hover:bg-indigo-100 whitespace-nowrap dark:bg-indigo-950/60 dark:text-indigo-300"
+            >
+              <Group className="h-3.5 w-3.5" />
+              <span className="hidden sm:inline">Grup</span>
+            </button>
+          )}
+
+          {hasGroupedSelected && (
+            <button
+              type="button"
+              onClick={() => {
+                if (ungroupSelected()) toast('Grup elemen dipisahkan (Ctrl+Shift+G).', 'info');
+              }}
+              title="Pisahkan grup elemen (Ctrl+Shift+G)"
+              className="inline-flex h-7 items-center gap-1 rounded-md bg-amber-50 px-2 text-[11px] font-semibold text-amber-700 hover:bg-amber-100 whitespace-nowrap dark:bg-amber-950/60 dark:text-amber-300"
+            >
+              <Ungroup className="h-3.5 w-3.5" />
+              <span className="hidden sm:inline">Pisah</span>
+            </button>
+          )}
+
+          <button
+            type="button"
+            onClick={toggleRulers}
+            title="Tampilkan/Sembunyikan Penggaris (mm) & Guides"
+            className={`inline-flex h-7 items-center gap-1 rounded-md px-2 text-[11px] font-medium transition-colors whitespace-nowrap ${
+              showRulers
+                ? 'bg-cyan-50 text-cyan-700 dark:bg-cyan-950/50 dark:text-cyan-300'
+                : 'text-zinc-500 hover:bg-zinc-100 dark:text-zinc-400 dark:hover:bg-zinc-800'
+            }`}
+          >
+            <Ruler className="h-3.5 w-3.5" />
+            <span className="hidden md:inline">Penggaris</span>
+          </button>
+
           <button
             type="button"
             onClick={toggleSafeMargin}

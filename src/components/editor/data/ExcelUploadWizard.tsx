@@ -11,11 +11,13 @@ import {
   SlidersHorizontal,
   UserPlus,
   Loader2,
+  Lock,
 } from 'lucide-react';
 import type { BulkRow } from '@/src/types/session';
 import { useEditorStore } from '@/src/store/useEditorStore';
 import { useSessionStore } from '@/src/store/useSessionStore';
 import { useUiStore } from '@/src/store/useThemeStore';
+import { useAccountStore } from '@/src/store/useAccountStore';
 import {
   autoMatchColumns,
   downloadExcelTemplate,
@@ -36,9 +38,15 @@ import { getActiveVariableKeys } from '@/src/lib/variables/parser';
 import { createId } from '@/src/lib/utils/id';
 import { Modal } from '@/src/components/ui/Modal';
 import { PhotoMapperModal, type ZipSkippedSummary } from './PhotoMapperModal';
+import { GoogleSheetsImportModal } from '@/src/components/workspace/GoogleSheetsImportModal';
 
-export function ExcelUploadWizard() {
+interface ExcelUploadWizardProps {
+  onNavigate?: (path: string) => void;
+}
+
+export function ExcelUploadWizard({ onNavigate }: ExcelUploadWizardProps) {
   const { template } = useEditorStore();
+  const { isPaidActive } = useAccountStore();
   const {
     bulkRows,
     bulkPhotoMap,
@@ -66,6 +74,10 @@ export function ExcelUploadWizard() {
 
   // Empty cell validation modal
   const [emptyModalOpen, setEmptyModalOpen] = useState(false);
+
+  // Google Sheets direct import modal (Pro & Instansi)
+  const [sheetsModalOpen, setSheetsModalOpen] = useState(false);
+  const paidActive = isPaidActive();
 
   // Photo ZIP & Mapper state
   const [photoMapperOpen, setPhotoMapperOpen] = useState(false);
@@ -331,6 +343,35 @@ export function ExcelUploadWizard() {
             className="hidden"
           />
         </div>
+
+        {/* Direct Google Sheets Import (Pro & Instansi) */}
+        <button
+          type="button"
+          onClick={() => {
+            if (!paidActive) {
+              toast('Impor langsung Google Sheets tersedia di paket Pro & Instansi.', 'info');
+              onNavigate?.('/paket');
+              return;
+            }
+            setSheetsModalOpen(true);
+          }}
+          className="mt-2 inline-flex h-10 w-full items-center justify-between gap-2 rounded-lg border border-emerald-200 bg-emerald-50/70 px-3 text-xs font-semibold text-emerald-800 transition-colors hover:bg-emerald-100/80 dark:border-emerald-900/60 dark:bg-emerald-950/30 dark:text-emerald-300 dark:hover:bg-emerald-950/50"
+        >
+          <span className="inline-flex items-center gap-2">
+            <FileSpreadsheet className="h-4 w-4 shrink-0 text-emerald-600 dark:text-emerald-400" />
+            <span>Impor Langsung dari Google Sheets</span>
+          </span>
+          {!paidActive ? (
+            <span className="inline-flex items-center gap-1 text-[10px] font-semibold text-amber-700 dark:text-amber-400">
+              <Lock className="h-3 w-3" />
+              Pro / Instansi
+            </span>
+          ) : (
+            <span className="text-[10px] font-medium text-emerald-700/80 dark:text-emerald-400/80">
+              Siap
+            </span>
+          )}
+        </button>
 
         {bulkRows.length === 0 && (
           <button
@@ -600,6 +641,20 @@ export function ExcelUploadWizard() {
         onClose={() => setPhotoMapperOpen(false)}
         duplicateWarnings={zipDuplicates}
         skippedSummary={zipSkipped}
+      />
+
+      {/* Google Sheets Direct Import Modal (Pro & Instansi) */}
+      <GoogleSheetsImportModal
+        open={sheetsModalOpen}
+        onClose={() => setSheetsModalOpen(false)}
+        onWorkbookLoaded={(info) => {
+          const firstSheet = info.sheetNames[0];
+          setWbInfo(info);
+          setSelectedSheet(firstSheet);
+          setHeaderRowIdx(0);
+          setWizardStep('sheet');
+          toast(`Berhasil memuat "${info.fileName}" dari Google Sheets.`, 'success');
+        }}
       />
 
       {/* Wizard Modal: Sheet Picker + Header Row + Column Mapper */}

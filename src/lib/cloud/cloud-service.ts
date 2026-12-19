@@ -1,0 +1,2088 @@
+import {
+  collection,
+  deleteDoc,
+  doc,
+  getDoc,
+  getDocs,
+  limit,
+  orderBy,
+  query,
+  setDoc,
+  updateDoc,
+  where,
+  writeBatch,
+} from 'firebase/firestore';
+import { auth, db, handleFirestoreError, OperationType } from '@/src/firebase';
+import type {
+  AccountDeletionRequestRecord,
+  CloudTemplateRecord,
+  CloudUsageRecord,
+  CouponRecord,
+  IssuanceBatchRecord,
+  IssuedCertificateRecord,
+  LegalConfig,
+  PaymentRequestRecord,
+  PortalLookupRecord,
+  PricingConfig,
+  PublicPortalRecord,
+  ReferralRecord,
+  SubscriptionRecord,
+  UserProfileRecord,
+  VoucherRecord,
+  WalletRecord,
+} from '@/src/types/cloud';
+import type { AssetRecord, TemplateRecord } from '@/src/types/template';
+import {
+  calculateStorageAddonPrice,
+  calculateSubscriptionCheckout,
+  getCurrentPeriodKey,
+  getEffectiveCloudQuotaMb,
+  getEffectiveTier,
+  getMonthlyCertQuotaLimit,
+  isPaidSubscriptionActive,
+} from '@/src/lib/cloud/pricing-engine';
+import {
+  buildVerifyUrl,
+  computePortalLookupHash,
+  generateVerificationCode,
+  slugifyPortalName,
+} from '@/src/lib/cloud/crypto-hash';
+import { storageRepo } from '@/src/lib/storage';
+import { createId } from '@/src/lib/utils/id';
+
+function stripUndefined<T extends object>(obj: T): T {
+  const out: Record<string, unknown> = {};
+  for (const [k, v] of Object.entries(obj)) {
+    if (v !== undefined) {
+      out[k] = v;
+    }
+  }
+  return out as T;
+}
+
+function safeId(prefix: string): string {
+  return `${prefix}_${createId().replace(/[^a-zA-Z0-9_-]/g, '')}`.slice(0, 60);
+}
+
+function estimateJsonBytes(data: unknown): number {
+  try {
+    return new TextEncoder().encode(JSON.stringify(data)).length;
+  } catch {
+    return 0;
+  }
+}
+
+function computeExtendedExpiry(
+  currentExpiresAt: string | undefined,
+  durationDays: number
+): string {
+  const nowMs = Date.now();
+  const currentMs = currentExpiresAt ? Date.parse(currentExpiresAt) : 0;
+  const baseMs = Number.isFinite(currentMs) && currentMs > nowMs ? currentMs : nowMs;
+  return new Date(baseMs + durationDays * 86400 * 1000).toISOString();
+}
+
+async function blobToCompressedDataUrl(blob: Blob, maxEdge = 1200, quality = 0.72): Promise<string> {
+  if (typeof window === 'undefined') return '';
+  return new Promise((resolve) => {
+    const img = new Image();
+    const url = URL.createObjectURL(blob);
+    img.onload = () => {
+      try {
+        const scale = Math.min(1, maxEdge / Math.max(img.width || 1, img.height || 1));
+        const w = Math.max(1, Math.round(img.width * scale));
+        const h = Math.max(1, Math.round(img.height * scale));
+        const canvas = document.createElement('canvas');
+        canvas.width = w;
+        canvas.height = h;
+        const ctx = canvas.getContext('2d');
+        if (!ctx) {
+          resolve('');
+          return;
+        }
+        ctx.drawImage(img, 0, 0, w, h);
+        const isPng = blob.type === 'image/png' && blob.size < 120000;
+        const dataUrl = isPng
+          ? canvas.toDataURL('image/png')
+          : canvas.toDataURL('image/jpeg', quality);
+        resolve(dataUrl);
+      } catch {
+        resolve('');
+      } finally {
+        URL.revokeObjectURL(url);
+      }
+    };
+    img.onerror = () => {
+      URL.revokeObjectURL(url);
+      resolve('');
+    };
+    img.src = url;
+  });
+}
+
+export async function dataUrlToBlob(dataUrl: string): Promise<Blob> {
+  const res = await fetch(dataUrl);
+  return await res.blob();
+}
+
+/**
+ * Membangun payload ringan template + inlineAssets terkompresi (<= 800 KB) agar cocok disimpan di Firestore.
+ */
+export async function buildCloudTemplatePayload(template: TemplateRecord): Promise<{
+  payload: Record<string, unknown>;
+  sizeBytes: number;
+}> {
+  const assets = await storageRepo.getAssetsByTemplate(template.id);
+  const usedAssetIds = new Set<string>();
+  for (const page of template.pages) {
+    if (page.background.type === 'asset' && page.background.assetId) {
+      usedAssetIds.add(page.background.assetId);
+    }
+    for (const el of page.elements) {
+      if (el.type === 'image' && el.mode === 'static' && el.assetId) {
+        usedAssetIds.add(el.assetId);
+      }
+    }
+  }
+
+  const inlineAssets: Record<string, { dataUrl: string; mimeType: string; width: number; height: number; kind: AssetRecord['kind'] }> = {};
+  let runningBytes = estimateJsonBytes(template);
+
+  for (const asset of assets) {
+    if (!usedAssetIds.has(asset.id)) continue;
+    const dataUrl = await blobToCompressedDataUrl(asset.blob, 1100, 0.72);
+    if (!dataUrl) continue;
+    if (runningBytes + dataUrl.length > 780000) {
+      // Coba kompresi lebih ringan jika mendekati batas 1 MB dokumen Firestore
+      const smaller = await blobToCompressedDataUrl(asset.blob, 800, 0.58);
+      if (smaller && runningBytes + smaller.length <= 820000) {
+        inlineAssets[asset.id] = {
+          dataUrl: smaller,
+          mimeType: smaller.startsWith('data:image/png') ? 'image/png' : 'image/jpeg',
+          width: asset.width,
+          height: asset.height,
+          kind: asset.kind,
+        };
+        runningBytes += smaller.length;
+      }
+    } else {
+      inlineAssets[asset.id] = {
+        dataUrl,
+        mimeType: dataUrl.startsWith('data:image/png') ? 'image/png' : 'image/jpeg',
+        width: asset.width,
+        height: asset.height,
+        kind: asset.kind,
+      };
+      runningBytes += dataUrl.length;
+    }
+  }
+
+  const payload: Record<string, unknown> = {
+    template: JSON.parse(JSON.stringify(template)),
+    inlineAssets,
+  };
+  const sizeBytes = estimateJsonBytes(payload);
+  return { payload, sizeBytes };
+}
+
+// ============================================================================
+// 1. APP CONFIG (Pricing & Legal)
+// ============================================================================
+
+export async function savePricingConfig(config: PricingConfig): Promise<void> {
+  const clean: PricingConfig = {
+    proMonthlyIdr: Math.max(0, Math.round(config.proMonthlyIdr)),
+    proYearlyIdr: Math.max(0, Math.round(config.proYearlyIdr)),
+    instMonthlyIdr: Math.max(0, Math.round(config.instMonthlyIdr)),
+    instYearlyIdr: Math.max(0, Math.round(config.instYearlyIdr)),
+    proMonthlyOriginalIdr: Math.max(0, Math.round(config.proMonthlyOriginalIdr ?? 0)),
+    proYearlyOriginalIdr: Math.max(0, Math.round(config.proYearlyOriginalIdr ?? 0)),
+    instMonthlyOriginalIdr: Math.max(0, Math.round(config.instMonthlyOriginalIdr ?? 0)),
+    instYearlyOriginalIdr: Math.max(0, Math.round(config.instYearlyOriginalIdr ?? 0)),
+    freeCloudStorageMb: Math.max(0, Number(config.freeCloudStorageMb)),
+    proCloudStorageMb: Math.max(0, Number(config.proCloudStorageMb)),
+    instCloudStorageMb: Math.max(0, Number(config.instCloudStorageMb)),
+    proMaxCloudTemplates: Math.max(1, Math.round(config.proMaxCloudTemplates)),
+    proMonthlyCertQuota: Math.max(0, Math.round(config.proMonthlyCertQuota)),
+    instMonthlyCertQuota: Math.max(0, Math.round(config.instMonthlyCertQuota)),
+    addonPricePerMbIdr: Math.max(100, Math.round(config.addonPricePerMbIdr)),
+    addonBlock100MbIdr: Math.max(10000, Math.round(config.addonBlock100MbIdr)),
+    addonBlock500MbIdr: Math.max(50000, Math.round(config.addonBlock500MbIdr)),
+    addonBlock1024MbIdr: Math.max(102400, Math.round(config.addonBlock1024MbIdr)),
+    proRenewalMonthlyPct: Math.max(0, Math.min(80, Number(config.proRenewalMonthlyPct))),
+    proRenewalYearlyPct: Math.max(0, Math.min(80, Number(config.proRenewalYearlyPct))),
+    instRenewalMonthlyPct: Math.max(0, Math.min(80, Number(config.instRenewalMonthlyPct))),
+    instRenewalYearlyPct: Math.max(0, Math.min(80, Number(config.instRenewalYearlyPct))),
+    maxCombinedDiscountPct: Math.max(0, Math.min(90, Number(config.maxCombinedDiscountPct))),
+    referralNewUserDiscountPct: Math.max(0, Math.min(50, Number(config.referralNewUserDiscountPct))),
+    referralCommissionPct: Math.max(0, Math.min(50, Number(config.referralCommissionPct))),
+    manualBankName: config.manualBankName.trim().slice(0, 120),
+    manualBankAccount: config.manualBankAccount.trim().slice(0, 80),
+    manualBankHolder: config.manualBankHolder.trim().slice(0, 120),
+    manualQrisNote: config.manualQrisNote.trim().slice(0, 300),
+    midtransEnabled: Boolean(config.midtransEnabled),
+    freeTemplateCommissionIdr: Math.max(0, Math.min(50000, Math.round(config.freeTemplateCommissionIdr ?? 500))),
+    freeTemplateMonthlyCapIdr: Math.max(0, Math.min(50000000, Math.round(config.freeTemplateMonthlyCapIdr ?? 100000))),
+    paidTemplateCreatorSharePct: Math.max(10, Math.min(95, Math.round(config.paidTemplateCreatorSharePct ?? 80))),
+    paidTemplateMinPriceIdr: Math.max(1000, Math.round(config.paidTemplateMinPriceIdr ?? 5000)),
+    paidTemplateMaxPriceIdr: Math.max(
+      Math.max(1000, Math.round(config.paidTemplateMinPriceIdr ?? 5000)),
+      Math.round(config.paidTemplateMaxPriceIdr ?? 100000)
+    ),
+    updatedAt: new Date().toISOString(),
+  };
+  try {
+    await setDoc(doc(db, 'appConfig', 'pricing'), clean);
+  } catch (err) {
+    handleFirestoreError(err, OperationType.WRITE, 'appConfig/pricing');
+  }
+}
+
+export async function saveLegalConfig(config: LegalConfig): Promise<void> {
+  const clean: LegalConfig = {
+    brandName: (config.brandName.trim() || 'myCertiCraft').slice(0, 100),
+    operatorName: (config.operatorName.trim() || 'Pengelola myCertiCraft').slice(0, 150),
+    supportEmail: (config.supportEmail.trim() || 'support@mycerticraft.id').slice(0, 150),
+    privacyEmail: (config.privacyEmail.trim() || 'privacy@mycerticraft.id').slice(0, 150),
+    whatsappSupport: config.whatsappSupport.trim().slice(0, 40),
+    businessAddress: config.businessAddress.trim().slice(0, 300),
+    effectiveDate: (config.effectiveDate.trim() || '19 Desember 2026').slice(0, 40),
+    updatedAt: new Date().toISOString(),
+  };
+  try {
+    await setDoc(doc(db, 'appConfig', 'legal'), clean);
+  } catch (err) {
+    handleFirestoreError(err, OperationType.WRITE, 'appConfig/legal');
+  }
+}
+
+// ============================================================================
+// 2. MIDTRANS PROXY & SNAP HELPER
+// ============================================================================
+
+export async function fetchMidtransGatewayStatus(): Promise<{
+  configured: boolean;
+  isProduction: boolean;
+  clientKey: string;
+}> {
+  try {
+    const res = await fetch('/api/midtrans/status');
+    if (!res.ok) return { configured: false, isProduction: false, clientKey: '' };
+    return await res.json();
+  } catch {
+    return { configured: false, isProduction: false, clientKey: '' };
+  }
+}
+
+async function loadMidtransSnapScript(isProduction: boolean, clientKey: string): Promise<void> {
+  if (typeof window === 'undefined') return;
+  const win = window as unknown as { snap?: { pay: (token: string, opts: Record<string, unknown>) => void } };
+  if (win.snap) return;
+
+  await new Promise<void>((resolve, reject) => {
+    const existing = document.getElementById('midtrans-snap-script');
+    if (existing) {
+      resolve();
+      return;
+    }
+    const script = document.createElement('script');
+    script.id = 'midtrans-snap-script';
+    script.src = isProduction
+      ? 'https://app.midtrans.com/snap/snap.js'
+      : 'https://app.sandbox.midtrans.com/snap/snap.js';
+    script.setAttribute('data-client-key', clientKey);
+    script.onload = () => resolve();
+    script.onerror = () => reject(new Error('Gagal memuat skrip pembayaran Midtrans Snap.'));
+    document.body.appendChild(script);
+  });
+}
+
+export async function startMidtransSnapPayment(params: {
+  orderId: string;
+  grossAmount: number;
+  customerName: string;
+  customerEmail: string;
+  itemName: string;
+}): Promise<{ opened: boolean; fallbackReason?: string }> {
+  const status = await fetchMidtransGatewayStatus();
+  if (!status.configured || !status.clientKey) {
+    return {
+      opened: false,
+      fallbackReason:
+        'Midtrans Server Key belum dikonfigurasi di server. Pesanan tetap tercatat di antrean konfirmasi Admin.',
+    };
+  }
+
+  const idToken = await auth.currentUser?.getIdToken();
+  if (!idToken) {
+    return {
+      opened: false,
+      fallbackReason: 'Sesi login Anda tidak ditemukan. Silakan masuk ulang untuk membayar via Midtrans.',
+    };
+  }
+
+  const res = await fetch('/api/midtrans/create-snap', {
+    method: 'POST',
+    headers: {
+      'Content-Type': 'application/json',
+      Authorization: `Bearer ${idToken}`,
+    },
+    body: JSON.stringify(params),
+  });
+  const data = await res.json();
+  if (!res.ok || !data?.token) {
+    return {
+      opened: false,
+      fallbackReason: data?.error || 'Midtrans tidak mengembalikan token Snap.',
+    };
+  }
+
+  await loadMidtransSnapScript(status.isProduction, status.clientKey);
+  const win = window as unknown as {
+    snap?: {
+      pay: (
+        token: string,
+        opts: {
+          onSuccess?: () => void;
+          onPending?: () => void;
+          onError?: () => void;
+          onClose?: () => void;
+        }
+      ) => void;
+    };
+  };
+
+  if (!win.snap) {
+    return { opened: false, fallbackReason: 'Midtrans Snap belum tersedia di browser.' };
+  }
+
+  return await new Promise((resolve) => {
+    win.snap!.pay(data.token, {
+      onSuccess: () => resolve({ opened: true }),
+      onPending: () => resolve({ opened: true }),
+      onError: () => resolve({ opened: true }),
+      onClose: () => resolve({ opened: true }),
+    });
+  });
+}
+
+// ============================================================================
+// 3. VOUCHER, COUPON, SUBSCRIPTION, ADD-ON & TOP-UP CHECKOUT
+// ============================================================================
+
+export async function lookupCoupon(rawCode: string): Promise<CouponRecord | null> {
+  const code = rawCode.trim().toUpperCase().replace(/[^A-Z0-9_-]/g, '');
+  if (!code) return null;
+  try {
+    const snap = await getDoc(doc(db, 'coupons', code));
+    if (!snap.exists()) return null;
+    return snap.data() as CouponRecord;
+  } catch (err) {
+    handleFirestoreError(err, OperationType.GET, `coupons/${code}`);
+  }
+}
+
+export async function redeemActivationVoucher(
+  uid: string,
+  rawCode: string,
+  currentSub: SubscriptionRecord
+): Promise<VoucherRecord> {
+  const code = rawCode.trim().toUpperCase().replace(/[^A-Z0-9_-]/g, '');
+  if (!code) {
+    throw new Error('Masukkan kode voucher aktivasi terlebih dahulu.');
+  }
+
+  const voucherRef = doc(db, 'vouchers', code);
+  let voucher: VoucherRecord;
+  try {
+    const snap = await getDoc(voucherRef);
+    if (!snap.exists()) {
+      throw new Error('Kode voucher tidak ditemukan.');
+    }
+    voucher = snap.data() as VoucherRecord;
+  } catch (err) {
+    if (err instanceof Error && err.message.includes('Kode voucher')) throw err;
+    handleFirestoreError(err, OperationType.GET, `vouchers/${code}`);
+  }
+
+  if (voucher.status !== 'active') {
+    throw new Error(
+      voucher.status === 'redeemed'
+        ? 'Kode voucher ini sudah pernah digunakan.'
+        : 'Kode voucher ini sudah dinonaktifkan.'
+    );
+  }
+
+  const now = new Date().toISOString();
+  const nextExpiry = computeExtendedExpiry(
+    currentSub.tier === voucher.tier ? currentSub.expiresAt : undefined,
+    voucher.durationDays
+  );
+
+  const batch = writeBatch(db);
+  batch.update(voucherRef, {
+    status: 'redeemed',
+    redeemedBy: uid,
+    redeemedAt: now,
+  });
+  batch.update(doc(db, 'subscriptions', uid), {
+    tier: voucher.tier,
+    billingCycle: voucher.billingCycle,
+    status: 'active',
+    expiresAt: nextExpiry,
+    hasSubscribedBefore: true,
+    activatedVia: 'voucher',
+    lastVoucherCode: voucher.code,
+    updatedAt: now,
+  });
+
+  try {
+    await batch.commit();
+  } catch (err) {
+    handleFirestoreError(err, OperationType.WRITE, `vouchers/${code}`);
+  }
+
+  return voucher;
+}
+
+export async function submitSubscriptionOrder(params: {
+  uid: string;
+  userEmail: string;
+  userName: string;
+  tier: 'pro' | 'institution';
+  cycle: 'monthly' | 'yearly';
+  pricing: PricingConfig;
+  currentSub: SubscriptionRecord;
+  profile: UserProfileRecord;
+  wallet: WalletRecord;
+  coupon: CouponRecord | null;
+  useWallet: boolean;
+  preferredGateway: 'midtrans' | 'manual_transfer';
+  manualReference?: string;
+}): Promise<{ order: PaymentRequestRecord; instantActivated: boolean; midtransNotice?: string }> {
+  const {
+    uid,
+    userEmail,
+    userName,
+    tier,
+    cycle,
+    pricing,
+    currentSub,
+    profile,
+    wallet,
+    coupon,
+    useWallet,
+    preferredGateway,
+    manualReference,
+  } = params;
+
+  const breakdown = calculateSubscriptionCheckout({
+    tier,
+    cycle,
+    pricing,
+    isRenewal: Boolean(currentSub.hasSubscribedBefore),
+    hasReferralNewUserDiscount: Boolean(profile.referredBy && !profile.referralBonusClaimed),
+    coupon,
+    walletBalanceIdr: wallet.balanceIdr,
+    useWallet,
+  });
+
+  const now = new Date().toISOString();
+  const orderId = safeId('ord');
+  const durationDays = cycle === 'yearly' ? 365 : 30;
+
+  // Full atomic wallet activation (allowed by firestore.rules when walletUsedIdr >= 10000 and finalPayableIdr === 0)
+  if (breakdown.finalPayableIdr === 0 && breakdown.walletUsedIdr >= 10000 && wallet.balanceIdr >= breakdown.walletUsedIdr) {
+    const nextExpiry = computeExtendedExpiry(
+      currentSub.tier === tier ? currentSub.expiresAt : undefined,
+      durationDays
+    );
+    const txId = safeId('wtx');
+    const order: PaymentRequestRecord = stripUndefined({
+      id: orderId,
+      uid,
+      userEmail: userEmail.slice(0, 160),
+      userName: userName.slice(0, 120),
+      kind: 'subscription',
+      targetTier: tier,
+      billingCycle: cycle,
+      baseAmountIdr: breakdown.baseAmountIdr,
+      autoDiscountPct: breakdown.autoDiscountPct,
+      couponCode: breakdown.couponCode ?? undefined,
+      couponDiscountIdr: breakdown.couponDiscountIdr,
+      totalDiscountIdr: breakdown.totalDiscountIdr,
+      walletUsedIdr: breakdown.walletUsedIdr,
+      finalPayableIdr: 0,
+      method: 'wallet',
+      status: 'approved',
+      paymentReference: 'LUNAS_SALDO_AKUN',
+      createdAt: now,
+      updatedAt: now,
+    });
+
+    const batch = writeBatch(db);
+    batch.update(doc(db, 'wallets', uid), {
+      balanceIdr: wallet.balanceIdr - breakdown.walletUsedIdr,
+      totalSpentIdr: wallet.totalSpentIdr + breakdown.walletUsedIdr,
+      updatedAt: now,
+    });
+    batch.set(doc(db, 'wallets', uid, 'transactions', txId), {
+      id: txId,
+      uid,
+      type: 'subscription_payment',
+      amountIdr: -breakdown.walletUsedIdr,
+      description: `Langganan ${tier === 'pro' ? 'Pro' : 'Instansi/Percetakan'} (${cycle === 'yearly' ? 'Tahunan' : 'Bulanan'})`,
+      referenceId: orderId,
+      createdAt: now,
+    });
+    batch.update(doc(db, 'subscriptions', uid), {
+      tier,
+      billingCycle: cycle,
+      status: 'active',
+      expiresAt: nextExpiry,
+      hasSubscribedBefore: true,
+      activatedVia: 'wallet',
+      updatedAt: now,
+    });
+    batch.set(doc(db, 'paymentRequests', orderId), order);
+
+    if (breakdown.couponCode && coupon) {
+      batch.update(doc(db, 'coupons', breakdown.couponCode), {
+        usedCount: coupon.usedCount + 1,
+        updatedAt: now,
+      });
+    }
+
+    try {
+      await batch.commit();
+      return { order, instantActivated: true };
+    } catch (err) {
+      handleFirestoreError(err, OperationType.WRITE, `paymentRequests/${orderId}`);
+    }
+  }
+
+  // Pending order (Midtrans or Manual Transfer, optionally with partial Wallet deduction)
+  const order: PaymentRequestRecord = stripUndefined({
+    id: orderId,
+    uid,
+    userEmail: userEmail.slice(0, 160),
+    userName: userName.slice(0, 120),
+    kind: 'subscription',
+    targetTier: tier,
+    billingCycle: cycle,
+    baseAmountIdr: breakdown.baseAmountIdr,
+    autoDiscountPct: breakdown.autoDiscountPct,
+    couponCode: breakdown.couponCode ?? undefined,
+    couponDiscountIdr: breakdown.couponDiscountIdr,
+    totalDiscountIdr: breakdown.totalDiscountIdr,
+    walletUsedIdr: breakdown.walletUsedIdr,
+    finalPayableIdr: breakdown.finalPayableIdr,
+    method: preferredGateway,
+    status: 'pending',
+    paymentReference: manualReference?.trim().slice(0, 200) || undefined,
+    createdAt: now,
+    updatedAt: now,
+  });
+
+  const batch = writeBatch(db);
+  batch.set(doc(db, 'paymentRequests', orderId), order);
+  if (breakdown.couponCode && coupon) {
+    batch.update(doc(db, 'coupons', breakdown.couponCode), {
+      usedCount: coupon.usedCount + 1,
+      updatedAt: now,
+    });
+  }
+
+  try {
+    await batch.commit();
+  } catch (err) {
+    handleFirestoreError(err, OperationType.WRITE, `paymentRequests/${orderId}`);
+  }
+
+  let midtransNotice: string | undefined;
+  if (preferredGateway === 'midtrans' && breakdown.finalPayableIdr > 0) {
+    const snap = await startMidtransSnapPayment({
+      orderId,
+      grossAmount: breakdown.finalPayableIdr,
+      customerName: userName,
+      customerEmail: userEmail,
+      itemName: `myCertiCraft ${tier === 'pro' ? 'Pro' : 'Instansi'} (${cycle === 'yearly' ? 'Tahunan' : 'Bulanan'})`,
+    });
+    if (!snap.opened && snap.fallbackReason) {
+      midtransNotice = snap.fallbackReason;
+    }
+  }
+
+  return { order, instantActivated: false, midtransNotice };
+}
+
+export async function submitStorageAddonOrder(params: {
+  uid: string;
+  userEmail: string;
+  userName: string;
+  addonMb: number;
+  pricing: PricingConfig;
+  currentSub: SubscriptionRecord;
+  wallet: WalletRecord;
+  useWallet: boolean;
+  preferredGateway: 'midtrans' | 'manual_transfer';
+  manualReference?: string;
+}): Promise<{ order: PaymentRequestRecord; instantActivated: boolean; midtransNotice?: string }> {
+  const {
+    uid,
+    userEmail,
+    userName,
+    addonMb,
+    pricing,
+    currentSub,
+    wallet,
+    useWallet,
+    preferredGateway,
+    manualReference,
+  } = params;
+
+  if (!isPaidSubscriptionActive(currentSub)) {
+    throw new Error('Add-On Kuota Penyimpanan Cloud hanya tersedia untuk pelanggan Pro dan Instansi/Percetakan yang aktif.');
+  }
+
+  const calc = calculateStorageAddonPrice(addonMb, pricing);
+  const walletUsedIdr = useWallet ? Math.min(calc.baseAmountIdr, Math.max(0, Math.floor(wallet.balanceIdr))) : 0;
+  const finalPayableIdr = Math.max(0, calc.baseAmountIdr - walletUsedIdr);
+  const now = new Date().toISOString();
+  const orderId = safeId('add');
+
+  // Instant atomic wallet purchase (rule requires walletDebitAmount >= addonMb * 100)
+  if (
+    finalPayableIdr === 0 &&
+    walletUsedIdr >= calc.addonMb * 100 &&
+    wallet.balanceIdr >= walletUsedIdr
+  ) {
+    const txId = safeId('wtx');
+    const order: PaymentRequestRecord = stripUndefined({
+      id: orderId,
+      uid,
+      userEmail: userEmail.slice(0, 160),
+      userName: userName.slice(0, 120),
+      kind: 'storage_addon',
+      targetTier: currentSub.tier === 'institution' ? 'institution' : 'pro',
+      billingCycle: 'none',
+      addonMb: calc.addonMb,
+      baseAmountIdr: calc.baseAmountIdr,
+      walletUsedIdr,
+      finalPayableIdr: 0,
+      method: 'wallet',
+      status: 'approved',
+      paymentReference: 'LUNAS_SALDO_AKUN',
+      createdAt: now,
+      updatedAt: now,
+    });
+
+    const batch = writeBatch(db);
+    batch.update(doc(db, 'wallets', uid), {
+      balanceIdr: wallet.balanceIdr - walletUsedIdr,
+      totalSpentIdr: wallet.totalSpentIdr + walletUsedIdr,
+      updatedAt: now,
+    });
+    batch.set(doc(db, 'wallets', uid, 'transactions', txId), {
+      id: txId,
+      uid,
+      type: 'addon_payment',
+      amountIdr: -walletUsedIdr,
+      description: `Add-On Kuota Cloud Permanen +${calc.addonMb} MB`,
+      referenceId: orderId,
+      createdAt: now,
+    });
+    batch.update(doc(db, 'subscriptions', uid), {
+      permanentAddonMb: (currentSub.permanentAddonMb ?? 0) + calc.addonMb,
+      updatedAt: now,
+    });
+    batch.set(doc(db, 'paymentRequests', orderId), order);
+
+    try {
+      await batch.commit();
+      return { order, instantActivated: true };
+    } catch (err) {
+      handleFirestoreError(err, OperationType.WRITE, `paymentRequests/${orderId}`);
+    }
+  }
+
+  const order: PaymentRequestRecord = stripUndefined({
+    id: orderId,
+    uid,
+    userEmail: userEmail.slice(0, 160),
+    userName: userName.slice(0, 120),
+    kind: 'storage_addon',
+    targetTier: currentSub.tier === 'institution' ? 'institution' : 'pro',
+    billingCycle: 'none',
+    addonMb: calc.addonMb,
+    baseAmountIdr: calc.baseAmountIdr,
+    walletUsedIdr,
+    finalPayableIdr,
+    method: preferredGateway,
+    status: 'pending',
+    paymentReference: manualReference?.trim().slice(0, 200) || undefined,
+    createdAt: now,
+    updatedAt: now,
+  });
+
+  try {
+    await setDoc(doc(db, 'paymentRequests', orderId), order);
+  } catch (err) {
+    handleFirestoreError(err, OperationType.WRITE, `paymentRequests/${orderId}`);
+  }
+
+  let midtransNotice: string | undefined;
+  if (preferredGateway === 'midtrans' && finalPayableIdr > 0) {
+    const snap = await startMidtransSnapPayment({
+      orderId,
+      grossAmount: finalPayableIdr,
+      customerName: userName,
+      customerEmail: userEmail,
+      itemName: `Add-On Cloud myCertiCraft +${calc.addonMb} MB`,
+    });
+    if (!snap.opened && snap.fallbackReason) {
+      midtransNotice = snap.fallbackReason;
+    }
+  }
+
+  return { order, instantActivated: false, midtransNotice };
+}
+
+export async function submitWalletTopupOrder(params: {
+  uid: string;
+  userEmail: string;
+  userName: string;
+  amountIdr: number;
+  preferredGateway: 'midtrans' | 'manual_transfer';
+  manualReference?: string;
+}): Promise<{ order: PaymentRequestRecord; midtransNotice?: string }> {
+  const cleanAmount = Math.max(10000, Math.round(params.amountIdr));
+  const now = new Date().toISOString();
+  const orderId = safeId('top');
+
+  const order: PaymentRequestRecord = stripUndefined({
+    id: orderId,
+    uid: params.uid,
+    userEmail: params.userEmail.slice(0, 160),
+    userName: params.userName.slice(0, 120),
+    kind: 'wallet_topup',
+    targetTier: 'none',
+    billingCycle: 'none',
+    baseAmountIdr: cleanAmount,
+    walletUsedIdr: 0,
+    finalPayableIdr: cleanAmount,
+    method: params.preferredGateway,
+    status: 'pending',
+    paymentReference: params.manualReference?.trim().slice(0, 200) || undefined,
+    createdAt: now,
+    updatedAt: now,
+  });
+
+  try {
+    await setDoc(doc(db, 'paymentRequests', orderId), order);
+  } catch (err) {
+    handleFirestoreError(err, OperationType.WRITE, `paymentRequests/${orderId}`);
+  }
+
+  let midtransNotice: string | undefined;
+  if (params.preferredGateway === 'midtrans') {
+    const snap = await startMidtransSnapPayment({
+      orderId,
+      grossAmount: cleanAmount,
+      customerName: params.userName,
+      customerEmail: params.userEmail,
+      itemName: `Top-Up Saldo Akun myCertiCraft Rp ${cleanAmount.toLocaleString('id-ID')}`,
+    });
+    if (!snap.opened && snap.fallbackReason) {
+      midtransNotice = snap.fallbackReason;
+    }
+  }
+
+  return { order, midtransNotice };
+}
+
+// ============================================================================
+// 4. USER HISTORY, REFERRALS & UU PDP ACCOUNT DELETION
+// ============================================================================
+
+export async function fetchUserPaymentRequests(uid: string): Promise<PaymentRequestRecord[]> {
+  try {
+    const snap = await getDocs(
+      query(
+        collection(db, 'paymentRequests'),
+        where('uid', '==', uid),
+        orderBy('createdAt', 'desc'),
+        limit(30)
+      )
+    );
+    return snap.docs.map((d) => d.data() as PaymentRequestRecord);
+  } catch {
+    // Fallback without orderBy index if composite index isn't ready
+    try {
+      const snap = await getDocs(query(collection(db, 'paymentRequests'), where('uid', '==', uid)));
+      return snap.docs
+        .map((d) => d.data() as PaymentRequestRecord)
+        .sort((a, b) => b.createdAt.localeCompare(a.createdAt));
+    } catch (err) {
+      handleFirestoreError(err, OperationType.LIST, 'paymentRequests');
+    }
+  }
+}
+
+export async function fetchUserReferrals(uid: string): Promise<ReferralRecord[]> {
+  try {
+    const snap = await getDocs(
+      query(collection(db, 'referrals'), where('referrerUid', '==', uid))
+    );
+    return snap.docs
+      .map((d) => d.data() as ReferralRecord)
+      .sort((a, b) => b.createdAt.localeCompare(a.createdAt));
+  } catch (err) {
+    handleFirestoreError(err, OperationType.LIST, 'referrals');
+  }
+}
+
+export async function fetchUserDeletionRequests(uid: string): Promise<AccountDeletionRequestRecord[]> {
+  try {
+    const snap = await getDocs(
+      query(collection(db, 'accountDeletionRequests'), where('uid', '==', uid))
+    );
+    return snap.docs
+      .map((d) => d.data() as AccountDeletionRequestRecord)
+      .sort((a, b) => b.createdAt.localeCompare(a.createdAt));
+  } catch (err) {
+    handleFirestoreError(err, OperationType.LIST, 'accountDeletionRequests');
+  }
+}
+
+export async function submitAccountDeletionRequest(params: {
+  uid: string;
+  userEmail: string;
+  userName: string;
+  reason?: string;
+}): Promise<AccountDeletionRequestRecord> {
+  const now = new Date().toISOString();
+  const id = safeId('del');
+  const record: AccountDeletionRequestRecord = stripUndefined({
+    id,
+    uid: params.uid,
+    userEmail: params.userEmail.slice(0, 160),
+    userName: params.userName.slice(0, 120),
+    reason: params.reason?.trim().slice(0, 500) || undefined,
+    status: 'pending',
+    createdAt: now,
+    updatedAt: now,
+  });
+
+  try {
+    await setDoc(doc(db, 'accountDeletionRequests', id), record);
+    return record;
+  } catch (err) {
+    handleFirestoreError(err, OperationType.WRITE, `accountDeletionRequests/${id}`);
+  }
+}
+
+export async function cancelAccountDeletionRequest(reqId: string): Promise<void> {
+  try {
+    await updateDoc(doc(db, 'accountDeletionRequests', reqId), {
+      status: 'cancelled',
+      updatedAt: new Date().toISOString(),
+    });
+  } catch (err) {
+    handleFirestoreError(err, OperationType.UPDATE, `accountDeletionRequests/${reqId}`);
+  }
+}
+
+// ============================================================================
+// 5. CLOUD TEMPLATE SYNC & CLOUD STORAGE USAGE METER
+// ============================================================================
+
+export async function listCloudTemplates(uid: string): Promise<CloudTemplateRecord[]> {
+  try {
+    const snap = await getDocs(collection(db, 'users', uid, 'templates'));
+    return snap.docs
+      .map((d) => d.data() as CloudTemplateRecord)
+      .sort((a, b) => b.updatedAt.localeCompare(a.updatedAt));
+  } catch (err) {
+    handleFirestoreError(err, OperationType.LIST, `users/${uid}/templates`);
+  }
+}
+
+export async function recalculateCloudUsage(uid: string): Promise<CloudUsageRecord> {
+  const [tplSnap, batchSnap] = await Promise.all([
+    getDocs(collection(db, 'users', uid, 'templates')),
+    getDocs(query(collection(db, 'issuanceBatches'), where('ownerId', '==', uid))),
+  ]);
+
+  let templatesBytes = 0;
+  tplSnap.forEach((d) => {
+    templatesBytes += Number((d.data() as CloudTemplateRecord).sizeBytes || 0);
+  });
+
+  let batchesBytes = 0;
+  batchSnap.forEach((d) => {
+    batchesBytes += Number((d.data() as IssuanceBatchRecord).sizeBytes || 0);
+  });
+
+  const record: CloudUsageRecord = {
+    uid,
+    templatesBytes,
+    assetsBytes: 0,
+    batchesBytes,
+    totalBytes: templatesBytes + batchesBytes,
+    updatedAt: new Date().toISOString(),
+  };
+
+  try {
+    await setDoc(doc(db, 'cloudUsage', uid), record);
+    return record;
+  } catch (err) {
+    handleFirestoreError(err, OperationType.WRITE, `cloudUsage/${uid}`);
+  }
+}
+
+export async function syncTemplateToCloud(params: {
+  uid: string;
+  template: TemplateRecord;
+  subscription: SubscriptionRecord | null;
+  pricing: PricingConfig;
+  currentUsageBytes: number;
+}): Promise<{ record: CloudTemplateRecord; usage: CloudUsageRecord }> {
+  const { uid, template, subscription, pricing, currentUsageBytes } = params;
+
+  const isExpiredPaid =
+    Boolean(subscription && subscription.tier !== 'free' && !isPaidSubscriptionActive(subscription));
+  if (isExpiredPaid) {
+    throw new Error(
+      'Langganan berbayar Anda telah kedaluwarsa. Penyimpanan Cloud saat ini dalam mode baca-saja — perpanjang paket untuk menyinkronkan perubahan baru.'
+    );
+  }
+
+  const effectiveTier = getEffectiveTier(subscription);
+  const existingTemplates = await listCloudTemplates(uid);
+  const existingItem = existingTemplates.find((t) => t.id === template.id);
+
+  if (
+    effectiveTier === 'pro' &&
+    !existingItem &&
+    existingTemplates.length >= pricing.proMaxCloudTemplates
+  ) {
+    throw new Error(
+      `Batas ${pricing.proMaxCloudTemplates} template Cloud untuk paket Pro tercapai. Hapus template Cloud lama atau tingkatkan ke Instansi/Percetakan.`
+    );
+  }
+
+  const { payload, sizeBytes } = await buildCloudTemplatePayload(template);
+  if (sizeBytes > 940000) {
+    throw new Error(
+      'Ukuran template + gambar terlalu besar untuk 1 dokumen Cloud (>940 KB). Kompres gambar latar belakang atau gunakan bingkai vektor.'
+    );
+  }
+
+  const quotaBytes = getEffectiveCloudQuotaMb(subscription, pricing) * 1024 * 1024;
+  const projectedTotal = currentUsageBytes - (existingItem?.sizeBytes ?? 0) + sizeBytes;
+  if (projectedTotal > quotaBytes) {
+    throw new Error(
+      `Kuota Penyimpanan Cloud penuh (${(projectedTotal / (1024 * 1024)).toFixed(2)} MB melebihi batas ${(quotaBytes / (1024 * 1024)).toFixed(1)} MB). Hapus data Cloud lama atau tambah Add-On Kuota.`
+    );
+  }
+
+  const cleanId = template.id.replace(/[^a-zA-Z0-9_-]/g, '');
+  const record: CloudTemplateRecord = {
+    id: cleanId,
+    ownerId: uid,
+    name: template.name.slice(0, 160),
+    sizeBytes,
+    templateData: payload,
+    updatedAt: new Date().toISOString(),
+  };
+
+  try {
+    await setDoc(doc(db, 'users', uid, 'templates', cleanId), record);
+  } catch (err) {
+    handleFirestoreError(err, OperationType.WRITE, `users/${uid}/templates/${cleanId}`);
+  }
+
+  const usage = await recalculateCloudUsage(uid);
+  return { record, usage };
+}
+
+export async function downloadCloudTemplateToLocal(cloudTpl: CloudTemplateRecord): Promise<TemplateRecord> {
+  const raw = cloudTpl.templateData as {
+    template?: TemplateRecord;
+    inlineAssets?: Record<
+      string,
+      { dataUrl: string; mimeType: string; width: number; height: number; kind: AssetRecord['kind'] }
+    >;
+  };
+
+  const tpl = raw.template;
+  if (!tpl || !tpl.id) {
+    throw new Error('Struktur template Cloud tidak valid.');
+  }
+
+  if (raw.inlineAssets) {
+    for (const [assetId, info] of Object.entries(raw.inlineAssets)) {
+      if (!info?.dataUrl) continue;
+      const blob = await dataUrlToBlob(info.dataUrl);
+      await storageRepo.saveAsset({
+        id: assetId,
+        templateId: tpl.id,
+        kind: info.kind || 'image',
+        mimeType: info.mimeType || blob.type || 'image/jpeg',
+        width: info.width || 800,
+        height: info.height || 600,
+        blob,
+        sizeBytes: blob.size,
+        createdAt: new Date().toISOString(),
+      });
+    }
+  }
+
+  const saved: TemplateRecord = {
+    ...tpl,
+    updatedAt: new Date().toISOString(),
+  };
+  await storageRepo.saveTemplate(saved);
+  return saved;
+}
+
+export async function deleteCloudTemplate(uid: string, templateId: string): Promise<CloudUsageRecord> {
+  try {
+    await deleteDoc(doc(db, 'users', uid, 'templates', templateId));
+  } catch (err) {
+    handleFirestoreError(err, OperationType.DELETE, `users/${uid}/templates/${templateId}`);
+  }
+  return await recalculateCloudUsage(uid);
+}
+
+// ============================================================================
+// 6. ISSUANCE, QR VERIFICATION & PUBLIC PARTICIPANT PORTAL
+// ============================================================================
+
+export interface PublishRecipientInput {
+  recipientName: string;
+  email?: string;
+  serialNumber?: string;
+  resolvedValues: Record<string, string>;
+}
+
+export async function publishCertificateBatch(params: {
+  uid: string;
+  template: TemplateRecord;
+  subscription: SubscriptionRecord;
+  pricing: PricingConfig;
+  currentUsageBytes: number;
+  eventTitle: string;
+  issuerName: string;
+  issuerLogoDataUrl?: string;
+  customPortalSlug?: string;
+  allowPdfDownload: boolean;
+  recipients: PublishRecipientInput[];
+  onProgress?: (done: number, total: number) => void;
+}): Promise<{
+  batch: IssuanceBatchRecord;
+  portal: PublicPortalRecord;
+  certificates: IssuedCertificateRecord[];
+}> {
+  const {
+    uid,
+    template,
+    subscription,
+    pricing,
+    currentUsageBytes,
+    eventTitle,
+    issuerName,
+    issuerLogoDataUrl,
+    customPortalSlug,
+    allowPdfDownload,
+    recipients,
+    onProgress,
+  } = params;
+
+  const tier = getEffectiveTier(subscription);
+  if (tier === 'free') {
+    throw new Error('Penerbitan Sertifikat Cloud, QR Verifikasi, dan Portal Peserta hanya tersedia untuk paket Pro dan Instansi/Percetakan.');
+  }
+
+  const period = getCurrentPeriodKey();
+  const currentMonthlyCount =
+    subscription.monthlyIssuedPeriod === period ? subscription.monthlyIssuedCount : 0;
+  const monthlyLimit = getMonthlyCertQuotaLimit(tier, pricing);
+  if (currentMonthlyCount + recipients.length > monthlyLimit) {
+    throw new Error(
+      `Kuota terbit sertifikat QR bulan ini tersisa ${Math.max(0, monthlyLimit - currentMonthlyCount)} dari ${monthlyLimit}.`
+    );
+  }
+
+  const { payload: snapshotPayload, sizeBytes: snapshotBytes } = allowPdfDownload
+    ? await buildCloudTemplatePayload(template)
+    : { payload: undefined, sizeBytes: 0 };
+
+  const estimatedBatchBytes = snapshotBytes + recipients.length * 1400;
+  const quotaBytes = getEffectiveCloudQuotaMb(subscription, pricing) * 1024 * 1024;
+  if (currentUsageBytes + estimatedBatchBytes > quotaBytes) {
+    throw new Error(
+      `Kuota Penyimpanan Cloud tidak mencukupi untuk menerbitkan batch ini (~${(estimatedBatchBytes / (1024 * 1024)).toFixed(2)} MB). Tambah Add-On Kuota atau hapus template/batch lama.`
+    );
+  }
+
+  const now = new Date().toISOString();
+  const issueDate = now.slice(0, 10);
+  const batchId = safeId('bat');
+  const portalSlug = (
+    customPortalSlug?.trim()
+      ? customPortalSlug
+          .trim()
+          .toLowerCase()
+          .replace(/[^a-z0-9-]+/g, '-')
+          .replace(/^-+|-+$/g, '')
+          .slice(0, 64)
+      : slugifyPortalName(eventTitle)
+  ) || slugifyPortalName('acara');
+
+  // Strip logo if not institution tier or exceeds rule size limit
+  const safeLogo =
+    tier === 'institution' && issuerLogoDataUrl && issuerLogoDataUrl.length <= 115000
+      ? issuerLogoDataUrl
+      : undefined;
+
+  const portal: PublicPortalRecord = stripUndefined({
+    slug: portalSlug,
+    batchId,
+    ownerId: uid,
+    eventTitle: eventTitle.trim().slice(0, 200),
+    issuerName: issuerName.trim().slice(0, 160),
+    issuerLogoDataUrl: safeLogo,
+    allowPdfDownload,
+    templateSnapshot: snapshotPayload && snapshotBytes <= 900000 ? snapshotPayload : undefined,
+    createdAt: now,
+    updatedAt: now,
+  });
+
+  const batchDoc: IssuanceBatchRecord = stripUndefined({
+    id: batchId,
+    ownerId: uid,
+    templateId: template.id.replace(/[^a-zA-Z0-9_-]/g, ''),
+    templateName: template.name.slice(0, 160),
+    eventTitle: eventTitle.trim().slice(0, 200),
+    issuerName: issuerName.trim().slice(0, 160),
+    issuerLogoDataUrl: safeLogo,
+    portalSlug,
+    allowPdfDownload,
+    totalIssued: recipients.length,
+    revokedCount: 0,
+    sizeBytes: estimatedBatchBytes,
+    createdAt: now,
+    updatedAt: now,
+  });
+
+  const certificates: IssuedCertificateRecord[] = [];
+  const lookups: PortalLookupRecord[] = [];
+
+  for (let i = 0; i < recipients.length; i++) {
+    const rec = recipients[i];
+    const code = generateVerificationCode();
+    const verifyUrl = buildVerifyUrl(code);
+    const enrichedValues: Record<string, string> = {
+      ...rec.resolvedValues,
+      kode_verifikasi: code,
+      url_verifikasi: verifyUrl,
+    };
+
+    const cert: IssuedCertificateRecord = stripUndefined({
+      code,
+      batchId,
+      portalSlug,
+      ownerId: uid,
+      recipientName: (rec.recipientName || `Peserta ${i + 1}`).trim().slice(0, 180),
+      serialNumber: rec.serialNumber?.trim().slice(0, 120) || undefined,
+      eventTitle: eventTitle.trim().slice(0, 200),
+      issuerName: issuerName.trim().slice(0, 160),
+      issuerLogoDataUrl: safeLogo,
+      issueDate,
+      status: 'active',
+      allowPdfDownload,
+      publicValues: enrichedValues,
+      createdAt: now,
+      updatedAt: now,
+    });
+    certificates.push(cert);
+
+    // Index SHA-256 lookups for private search (name, email, serialNumber, code)
+    const keysToHash = [
+      cert.recipientName,
+      rec.email || '',
+      rec.serialNumber || '',
+      code,
+    ]
+      .map((s) => s.trim())
+      .filter((s) => s.length >= 2);
+
+    const uniqueKeys = Array.from(new Set(keysToHash.map((k) => k.toLowerCase())));
+    for (const key of uniqueKeys) {
+      const hash = await computePortalLookupHash(portalSlug, key);
+      lookups.push({
+        hash,
+        portalSlug,
+        batchId,
+        ownerId: uid,
+        certCode: code,
+        createdAt: now,
+      });
+    }
+  }
+
+  // Commit in chunks of <= 400 writes per Firestore batch limit (500)
+  try {
+    const firstBatch = writeBatch(db);
+    firstBatch.set(doc(db, 'portals', portalSlug), portal);
+    firstBatch.set(doc(db, 'issuanceBatches', batchId), batchDoc);
+    firstBatch.update(doc(db, 'subscriptions', uid), {
+      monthlyIssuedCount: currentMonthlyCount + recipients.length,
+      monthlyIssuedPeriod: period,
+      updatedAt: now,
+    });
+    await firstBatch.commit();
+
+    const ops: Array<{ col: 'certificates' | 'portalLookups'; id: string; data: Record<string, unknown> }> = [
+      ...certificates.map((c) => ({ col: 'certificates' as const, id: c.code, data: c as unknown as Record<string, unknown> })),
+      ...lookups.map((l) => ({ col: 'portalLookups' as const, id: l.hash, data: l as unknown as Record<string, unknown> })),
+    ];
+
+    const chunkSize = 350;
+    let committed = 0;
+    for (let i = 0; i < ops.length; i += chunkSize) {
+      const chunk = ops.slice(i, i + chunkSize);
+      const wb = writeBatch(db);
+      for (const op of chunk) {
+        wb.set(doc(db, op.col, op.id), op.data);
+      }
+      await wb.commit();
+      committed += chunk.length;
+      onProgress?.(Math.min(recipients.length, Math.round((committed / ops.length) * recipients.length)), recipients.length);
+    }
+
+    await recalculateCloudUsage(uid);
+  } catch (err) {
+    handleFirestoreError(err, OperationType.WRITE, `issuanceBatches/${batchId}`);
+  }
+
+  return { batch: batchDoc, portal, certificates };
+}
+
+export async function listUserBatches(uid: string): Promise<IssuanceBatchRecord[]> {
+  try {
+    const snap = await getDocs(query(collection(db, 'issuanceBatches'), where('ownerId', '==', uid)));
+    return snap.docs
+      .map((d) => d.data() as IssuanceBatchRecord)
+      .sort((a, b) => b.createdAt.localeCompare(a.createdAt));
+  } catch (err) {
+    handleFirestoreError(err, OperationType.LIST, 'issuanceBatches');
+  }
+}
+
+export async function listBatchCertificates(uid: string, batchId: string): Promise<IssuedCertificateRecord[]> {
+  try {
+    const snap = await getDocs(
+      query(
+        collection(db, 'certificates'),
+        where('ownerId', '==', uid),
+        where('batchId', '==', batchId)
+      )
+    );
+    return snap.docs
+      .map((d) => d.data() as IssuedCertificateRecord)
+      .sort((a, b) => a.recipientName.localeCompare(b.recipientName));
+  } catch (err) {
+    handleFirestoreError(err, OperationType.LIST, 'certificates');
+  }
+}
+
+export async function updateIssuedCertificate(params: {
+  cert: IssuedCertificateRecord;
+  newRecipientName: string;
+  newSerialNumber?: string;
+}): Promise<IssuedCertificateRecord> {
+  const { cert, newRecipientName, newSerialNumber } = params;
+  const now = new Date().toISOString();
+  const cleanName = newRecipientName.trim().slice(0, 180);
+  const cleanSerial = newSerialNumber?.trim().slice(0, 120) || undefined;
+
+  const updatedValues: Record<string, string> = { ...(cert.publicValues ?? {}) };
+  for (const k of Object.keys(updatedValues)) {
+    if (k.includes('nama')) {
+      updatedValues[k] = cleanName;
+    }
+    if (cleanSerial && (k.includes('nomor') || k.includes('serial') || k.includes('no_'))) {
+      updatedValues[k] = cleanSerial;
+    }
+  }
+
+  const nextCert: IssuedCertificateRecord = stripUndefined({
+    ...cert,
+    recipientName: cleanName,
+    serialNumber: cleanSerial,
+    publicValues: updatedValues,
+    updatedAt: now,
+  });
+
+  const wb = writeBatch(db);
+  wb.set(doc(db, 'certificates', cert.code), nextCert);
+
+  // Tambah lookup hash baru untuk nama & serial baru agar peserta langsung bisa mencari
+  const nameHash = await computePortalLookupHash(cert.portalSlug, cleanName);
+  wb.set(doc(db, 'portalLookups', nameHash), {
+    hash: nameHash,
+    portalSlug: cert.portalSlug,
+    batchId: cert.batchId,
+    ownerId: cert.ownerId,
+    certCode: cert.code,
+    createdAt: now,
+  });
+  if (cleanSerial) {
+    const serialHash = await computePortalLookupHash(cert.portalSlug, cleanSerial);
+    wb.set(doc(db, 'portalLookups', serialHash), {
+      hash: serialHash,
+      portalSlug: cert.portalSlug,
+      batchId: cert.batchId,
+      ownerId: cert.ownerId,
+      certCode: cert.code,
+      createdAt: now,
+    });
+  }
+
+  try {
+    await wb.commit();
+    return nextCert;
+  } catch (err) {
+    handleFirestoreError(err, OperationType.UPDATE, `certificates/${cert.code}`);
+  }
+}
+
+export async function toggleRevokeCertificate(params: {
+  cert: IssuedCertificateRecord;
+  batch: IssuanceBatchRecord;
+  revoke: boolean;
+  reason?: string;
+}): Promise<IssuedCertificateRecord> {
+  const { cert, batch, revoke, reason } = params;
+  const now = new Date().toISOString();
+  const nextCert: IssuedCertificateRecord = stripUndefined({
+    ...cert,
+    status: revoke ? 'revoked' : 'active',
+    revokedReason: revoke ? (reason?.trim().slice(0, 240) || 'Dicabut oleh penerbit') : undefined,
+    updatedAt: now,
+  });
+
+  const delta = revoke && cert.status === 'active' ? 1 : !revoke && cert.status === 'revoked' ? -1 : 0;
+  const nextBatch: IssuanceBatchRecord = stripUndefined({
+    ...batch,
+    revokedCount: Math.max(0, (batch.revokedCount ?? 0) + delta),
+    updatedAt: now,
+  });
+
+  const wb = writeBatch(db);
+  wb.set(doc(db, 'certificates', cert.code), nextCert);
+  wb.set(doc(db, 'issuanceBatches', batch.id), nextBatch);
+
+  try {
+    await wb.commit();
+    return nextCert;
+  } catch (err) {
+    handleFirestoreError(err, OperationType.UPDATE, `certificates/${cert.code}`);
+  }
+}
+
+export async function deleteIssuanceBatch(uid: string, batch: IssuanceBatchRecord): Promise<CloudUsageRecord> {
+  try {
+    const [certsSnap, lookupsSnap] = await Promise.all([
+      getDocs(query(collection(db, 'certificates'), where('ownerId', '==', uid), where('batchId', '==', batch.id))),
+      getDocs(query(collection(db, 'portalLookups'), where('ownerId', '==', uid), where('batchId', '==', batch.id))),
+    ]);
+
+    const refs = [
+      doc(db, 'issuanceBatches', batch.id),
+      doc(db, 'portals', batch.portalSlug),
+      ...certsSnap.docs.map((d) => d.ref),
+      ...lookupsSnap.docs.map((d) => d.ref),
+    ];
+
+    for (let i = 0; i < refs.length; i += 350) {
+      const wb = writeBatch(db);
+      refs.slice(i, i + 350).forEach((r) => wb.delete(r));
+      await wb.commit();
+    }
+  } catch (err) {
+    handleFirestoreError(err, OperationType.DELETE, `issuanceBatches/${batch.id}`);
+  }
+  return await recalculateCloudUsage(uid);
+}
+
+export async function fetchPublicCertificate(code: string): Promise<IssuedCertificateRecord | null> {
+  const clean = code.trim();
+  if (!clean) return null;
+  try {
+    const snap = await getDoc(doc(db, 'certificates', clean));
+    return snap.exists() ? (snap.data() as IssuedCertificateRecord) : null;
+  } catch (err) {
+    handleFirestoreError(err, OperationType.GET, `certificates/${clean}`);
+  }
+}
+
+export async function fetchPublicPortal(slug: string): Promise<PublicPortalRecord | null> {
+  const clean = slug.trim().toLowerCase();
+  if (!clean) return null;
+  try {
+    const snap = await getDoc(doc(db, 'portals', clean));
+    return snap.exists() ? (snap.data() as PublicPortalRecord) : null;
+  } catch (err) {
+    handleFirestoreError(err, OperationType.GET, `portals/${clean}`);
+  }
+}
+
+export async function searchPublicPortalByQuery(
+  portalSlug: string,
+  rawQuery: string
+): Promise<IssuedCertificateRecord | null> {
+  const trimmed = rawQuery.trim();
+  if (!trimmed) return null;
+
+  // Direct code match shortcut
+  if (/^MCC-\d{4}-[A-Z0-9]+$/i.test(trimmed)) {
+    const direct = await fetchPublicCertificate(trimmed.toUpperCase());
+    if (direct && direct.portalSlug === portalSlug) return direct;
+  }
+
+  const hash = await computePortalLookupHash(portalSlug, trimmed);
+  try {
+    const lookupSnap = await getDoc(doc(db, 'portalLookups', hash));
+    if (!lookupSnap.exists()) return null;
+    const lookup = lookupSnap.data() as PortalLookupRecord;
+    if (lookup.portalSlug !== portalSlug) return null;
+    return await fetchPublicCertificate(lookup.certCode);
+  } catch (err) {
+    handleFirestoreError(err, OperationType.GET, `portalLookups/${hash}`);
+  }
+}
+
+// ============================================================================
+// 7. ADMIN OPERATIONS
+// ============================================================================
+
+export async function adminListPaymentRequests(): Promise<PaymentRequestRecord[]> {
+  try {
+    const snap = await getDocs(collection(db, 'paymentRequests'));
+    return snap.docs
+      .map((d) => d.data() as PaymentRequestRecord)
+      .sort((a, b) => b.createdAt.localeCompare(a.createdAt));
+  } catch (err) {
+    handleFirestoreError(err, OperationType.LIST, 'paymentRequests');
+  }
+}
+
+export async function adminApprovePaymentRequest(
+  req: PaymentRequestRecord,
+  pricing: PricingConfig,
+  adminNote?: string
+): Promise<void> {
+  if (req.status !== 'pending') return;
+  const now = new Date().toISOString();
+
+  try {
+    const [subSnap, walletSnap, profileSnap] = await Promise.all([
+      getDoc(doc(db, 'subscriptions', req.uid)),
+      getDoc(doc(db, 'wallets', req.uid)),
+      getDoc(doc(db, 'userProfiles', req.uid)),
+    ]);
+
+    const currentSub: SubscriptionRecord = subSnap.exists()
+      ? (subSnap.data() as SubscriptionRecord)
+      : {
+          uid: req.uid,
+          tier: 'free',
+          billingCycle: 'none',
+          status: 'active',
+          hasSubscribedBefore: false,
+          permanentAddonMb: 0,
+          adminBonusMb: 0,
+          monthlyIssuedCount: 0,
+          monthlyIssuedPeriod: getCurrentPeriodKey(),
+          activatedVia: 'free',
+          updatedAt: now,
+        };
+
+    const currentWallet: WalletRecord = walletSnap.exists()
+      ? (walletSnap.data() as WalletRecord)
+      : {
+          uid: req.uid,
+          balanceIdr: 0,
+          totalEarnedReferralIdr: 0,
+          totalTopupIdr: 0,
+          totalSpentIdr: 0,
+          updatedAt: now,
+        };
+
+    const wb = writeBatch(db);
+
+    // 1. Mark payment request approved
+    wb.set(
+      doc(db, 'paymentRequests', req.id),
+      stripUndefined({
+        ...req,
+        status: 'approved',
+        adminNote: adminNote?.trim().slice(0, 300) || req.adminNote,
+        updatedAt: now,
+      })
+    );
+
+    // 2. Apply order effect
+    if (req.kind === 'wallet_topup') {
+      const nextWallet: WalletRecord = {
+        ...currentWallet,
+        balanceIdr: currentWallet.balanceIdr + req.baseAmountIdr,
+        totalTopupIdr: currentWallet.totalTopupIdr + req.baseAmountIdr,
+        updatedAt: now,
+      };
+      wb.set(doc(db, 'wallets', req.uid), nextWallet);
+      const txId = safeId('wtx');
+      wb.set(doc(db, 'wallets', req.uid, 'transactions', txId), {
+        id: txId,
+        uid: req.uid,
+        type: 'topup',
+        amountIdr: req.baseAmountIdr,
+        description: `Top-Up Saldo Akun disetujui (${req.method === 'midtrans' ? 'Midtrans' : 'Transfer Manual'})`,
+        referenceId: req.id,
+        createdAt: now,
+      });
+    } else if (req.kind === 'storage_addon') {
+      const addMb = Math.max(1, Number(req.addonMb || 0));
+      wb.set(
+        doc(db, 'subscriptions', req.uid),
+        stripUndefined({
+          ...currentSub,
+          permanentAddonMb: (currentSub.permanentAddonMb ?? 0) + addMb,
+          updatedAt: now,
+        })
+      );
+      if (req.walletUsedIdr > 0 && req.method !== 'wallet') {
+        const deduct = Math.min(currentWallet.balanceIdr, req.walletUsedIdr);
+        if (deduct > 0) {
+          wb.set(doc(db, 'wallets', req.uid), {
+            ...currentWallet,
+            balanceIdr: currentWallet.balanceIdr - deduct,
+            totalSpentIdr: currentWallet.totalSpentIdr + deduct,
+            updatedAt: now,
+          });
+          const txId = safeId('wtx');
+          wb.set(doc(db, 'wallets', req.uid, 'transactions', txId), {
+            id: txId,
+            uid: req.uid,
+            type: 'addon_payment',
+            amountIdr: -deduct,
+            description: `Potongan saldo untuk Add-On Cloud +${addMb} MB`,
+            referenceId: req.id,
+            createdAt: now,
+          });
+        }
+      }
+    } else if (req.kind === 'subscription') {
+      const targetTier = req.targetTier === 'institution' ? 'institution' : 'pro';
+      const targetCycle = req.billingCycle === 'yearly' ? 'yearly' : 'monthly';
+      const durationDays = targetCycle === 'yearly' ? 365 : 30;
+      const nextExpiry = computeExtendedExpiry(
+        currentSub.tier === targetTier ? currentSub.expiresAt : undefined,
+        durationDays
+      );
+
+      wb.set(
+        doc(db, 'subscriptions', req.uid),
+        stripUndefined({
+          ...currentSub,
+          tier: targetTier,
+          billingCycle: targetCycle,
+          status: 'active',
+          expiresAt: nextExpiry,
+          hasSubscribedBefore: true,
+          activatedVia: req.method === 'midtrans' ? 'midtrans' : 'manual_admin',
+          updatedAt: now,
+        })
+      );
+
+      if (req.walletUsedIdr > 0 && req.method !== 'wallet') {
+        const deduct = Math.min(currentWallet.balanceIdr, req.walletUsedIdr);
+        if (deduct > 0) {
+          wb.set(doc(db, 'wallets', req.uid), {
+            ...currentWallet,
+            balanceIdr: currentWallet.balanceIdr - deduct,
+            totalSpentIdr: currentWallet.totalSpentIdr + deduct,
+            updatedAt: now,
+          });
+          const txId = safeId('wtx');
+          wb.set(doc(db, 'wallets', req.uid, 'transactions', txId), {
+            id: txId,
+            uid: req.uid,
+            type: 'subscription_payment',
+            amountIdr: -deduct,
+            description: `Potongan saldo untuk langganan ${targetTier === 'pro' ? 'Pro' : 'Instansi'}`,
+            referenceId: req.id,
+            createdAt: now,
+          });
+        }
+      }
+
+      // 3. Referral Commission Payout on first paid subscription!
+      if (profileSnap.exists()) {
+        const profile = profileSnap.data() as UserProfileRecord;
+        if (profile.referredBy && !profile.referralBonusClaimed && profile.referredBy !== req.uid) {
+          const paidNet = Math.max(0, req.finalPayableIdr + req.walletUsedIdr);
+          const commissionIdr = Math.round((paidNet * pricing.referralCommissionPct) / 100);
+          if (commissionIdr > 0) {
+            const refWalletSnap = await getDoc(doc(db, 'wallets', profile.referredBy));
+            const refWallet: WalletRecord = refWalletSnap.exists()
+              ? (refWalletSnap.data() as WalletRecord)
+              : {
+                  uid: profile.referredBy,
+                  balanceIdr: 0,
+                  totalEarnedReferralIdr: 0,
+                  totalTopupIdr: 0,
+                  totalSpentIdr: 0,
+                  updatedAt: now,
+                };
+            wb.set(doc(db, 'wallets', profile.referredBy), {
+              ...refWallet,
+              balanceIdr: refWallet.balanceIdr + commissionIdr,
+              totalEarnedReferralIdr: refWallet.totalEarnedReferralIdr + commissionIdr,
+              updatedAt: now,
+            });
+            const commTxId = safeId('ref');
+            wb.set(doc(db, 'wallets', profile.referredBy, 'transactions', commTxId), {
+              id: commTxId,
+              uid: profile.referredBy,
+              type: 'referral_commission',
+              amountIdr: commissionIdr,
+              description: `Komisi Referral (${pricing.referralCommissionPct}%) dari langganan ${profile.displayName}`,
+              referenceId: req.id,
+              createdAt: now,
+            });
+            wb.set(
+              doc(db, 'userProfiles', req.uid),
+              stripUndefined({
+                ...profile,
+                referralBonusClaimed: true,
+                updatedAt: now,
+              })
+            );
+            const refRecordId = `ref_${req.uid}`;
+            const existingRefSnap = await getDoc(doc(db, 'referrals', refRecordId));
+            const existingRef = existingRefSnap.exists()
+              ? (existingRefSnap.data() as ReferralRecord)
+              : null;
+            wb.set(
+              doc(db, 'referrals', refRecordId),
+              stripUndefined({
+                id: refRecordId,
+                referrerUid: profile.referredBy,
+                referredUid: req.uid,
+                referredName: profile.displayName,
+                referralCode: existingRef?.referralCode || 'REFERRAL',
+                status: 'converted',
+                commissionIdr,
+                orderId: req.id,
+                createdAt: existingRef?.createdAt || now,
+                convertedAt: now,
+              })
+            );
+          }
+        }
+      }
+    } else if (req.kind === 'template_purchase' && req.publicTemplateId && req.creatorUid) {
+      const pubRef = doc(db, 'publicTemplates', req.publicTemplateId);
+      const pubSnap = await getDoc(pubRef);
+      const sharePct = Math.max(10, Math.min(95, pricing.paidTemplateCreatorSharePct ?? 80));
+      const priceIdr = Math.max(1000, Math.round(req.baseAmountIdr));
+      const creatorEarnedIdr = Math.round((priceIdr * sharePct) / 100);
+      const platformFeeIdr = Math.max(0, priceIdr - creatorEarnedIdr);
+      const purchaseId = `${req.publicTemplateId}_${req.uid}`;
+
+      wb.set(doc(db, 'templatePurchases', purchaseId), {
+        id: purchaseId,
+        publicTemplateId: req.publicTemplateId,
+        buyerUid: req.uid,
+        creatorUid: req.creatorUid,
+        priceIdr,
+        creatorEarnedIdr,
+        platformFeeIdr,
+        method: req.method === 'midtrans' ? 'midtrans' : 'manual_transfer',
+        createdAt: now,
+      });
+
+      if (pubSnap.exists()) {
+        const pubData = pubSnap.data() as { purchaseCount?: number; totalEarnedIdr?: number };
+        wb.update(pubRef, {
+          purchaseCount: (pubData.purchaseCount ?? 0) + 1,
+          totalEarnedIdr: (pubData.totalEarnedIdr ?? 0) + creatorEarnedIdr,
+          updatedAt: now,
+        });
+      }
+
+      if (creatorEarnedIdr > 0 && req.creatorUid !== req.uid) {
+        const creatorWalletSnap = await getDoc(doc(db, 'wallets', req.creatorUid));
+        const cw: WalletRecord = creatorWalletSnap.exists()
+          ? (creatorWalletSnap.data() as WalletRecord)
+          : {
+              uid: req.creatorUid,
+              balanceIdr: 0,
+              totalEarnedReferralIdr: 0,
+              totalEarnedCreatorIdr: 0,
+              totalTopupIdr: 0,
+              totalSpentIdr: 0,
+              updatedAt: now,
+            };
+        wb.set(doc(db, 'wallets', req.creatorUid), {
+          ...cw,
+          balanceIdr: cw.balanceIdr + creatorEarnedIdr,
+          totalEarnedCreatorIdr: (cw.totalEarnedCreatorIdr ?? 0) + creatorEarnedIdr,
+          updatedAt: now,
+        });
+        const txId = safeId('wtx');
+        wb.set(doc(db, 'wallets', req.creatorUid, 'transactions', txId), {
+          id: txId,
+          uid: req.creatorUid,
+          type: 'creator_commission',
+          amountIdr: creatorEarnedIdr,
+          description: `Bagi hasil (${sharePct}%) penjualan template: ${req.publicTemplateTitle || req.publicTemplateId}`,
+          referenceId: req.id,
+          createdAt: now,
+        });
+      }
+    }
+
+    await wb.commit();
+  } catch (err) {
+    handleFirestoreError(err, OperationType.WRITE, `paymentRequests/${req.id}`);
+  }
+}
+
+export async function adminRejectPaymentRequest(
+  req: PaymentRequestRecord,
+  adminNote: string
+): Promise<void> {
+  try {
+    await setDoc(
+      doc(db, 'paymentRequests', req.id),
+      stripUndefined({
+        ...req,
+        status: 'rejected',
+        adminNote: adminNote.trim().slice(0, 300) || 'Ditolak oleh Admin',
+        updatedAt: new Date().toISOString(),
+      })
+    );
+  } catch (err) {
+    handleFirestoreError(err, OperationType.UPDATE, `paymentRequests/${req.id}`);
+  }
+}
+
+export async function adminListVouchers(): Promise<VoucherRecord[]> {
+  try {
+    const snap = await getDocs(collection(db, 'vouchers'));
+    return snap.docs
+      .map((d) => d.data() as VoucherRecord)
+      .sort((a, b) => b.createdAt.localeCompare(a.createdAt));
+  } catch (err) {
+    handleFirestoreError(err, OperationType.LIST, 'vouchers');
+  }
+}
+
+export async function adminCreateVouchers(params: {
+  adminUid: string;
+  prefix: string;
+  tier: 'pro' | 'institution';
+  billingCycle: 'monthly' | 'yearly';
+  durationDays: number;
+  count: number;
+  note?: string;
+}): Promise<VoucherRecord[]> {
+  const count = Math.max(1, Math.min(30, Math.round(params.count)));
+  const cleanPrefix =
+    params.prefix
+      .toUpperCase()
+      .replace(/[^A-Z0-9]/g, '')
+      .slice(0, 12) || (params.tier === 'institution' ? 'INST' : 'PRO');
+  const now = new Date().toISOString();
+  const created: VoucherRecord[] = [];
+  const wb = writeBatch(db);
+  const alphabet = 'ABCDEFGHJKLMNPQRSTUVWXYZ23456789';
+
+  for (let i = 0; i < count; i++) {
+    let rand = '';
+    for (let j = 0; j < 6; j++) {
+      rand += alphabet[Math.floor(Math.random() * alphabet.length)];
+    }
+    const code = `${cleanPrefix}-${rand}`;
+    const v: VoucherRecord = stripUndefined({
+      code,
+      tier: params.tier,
+      billingCycle: params.billingCycle,
+      durationDays: Math.max(1, Math.min(3650, Math.round(params.durationDays))),
+      status: 'active',
+      createdBy: params.adminUid,
+      note: params.note?.trim().slice(0, 200) || undefined,
+      createdAt: now,
+    });
+    wb.set(doc(db, 'vouchers', code), v);
+    created.push(v);
+  }
+
+  try {
+    await wb.commit();
+    return created;
+  } catch (err) {
+    handleFirestoreError(err, OperationType.WRITE, 'vouchers');
+  }
+}
+
+export async function adminToggleVoucherStatus(
+  voucher: VoucherRecord,
+  status: 'active' | 'disabled'
+): Promise<void> {
+  if (voucher.status === 'redeemed') return;
+  try {
+    await setDoc(doc(db, 'vouchers', voucher.code), stripUndefined({ ...voucher, status }));
+  } catch (err) {
+    handleFirestoreError(err, OperationType.UPDATE, `vouchers/${voucher.code}`);
+  }
+}
+
+export async function adminListCoupons(): Promise<CouponRecord[]> {
+  try {
+    const snap = await getDocs(collection(db, 'coupons'));
+    return snap.docs
+      .map((d) => d.data() as CouponRecord)
+      .sort((a, b) => b.createdAt.localeCompare(a.createdAt));
+  } catch (err) {
+    handleFirestoreError(err, OperationType.LIST, 'coupons');
+  }
+}
+
+export async function adminSaveCoupon(coupon: Omit<CouponRecord, 'createdAt' | 'updatedAt' | 'usedCount'> & { usedCount?: number; createdAt?: string }): Promise<CouponRecord> {
+  const code = coupon.code.trim().toUpperCase().replace(/[^A-Z0-9_-]/g, '').slice(0, 48);
+  if (!code) throw new Error('Kode kupon tidak boleh kosong.');
+  const now = new Date().toISOString();
+  const docData: CouponRecord = stripUndefined({
+    code,
+    discountType: coupon.discountType,
+    discountValue: Math.max(1, Math.round(coupon.discountValue)),
+    applicableTier: coupon.applicableTier,
+    maxUses: Math.max(1, Math.round(coupon.maxUses)),
+    usedCount: coupon.usedCount ?? 0,
+    expiresAt: coupon.expiresAt?.trim() || undefined,
+    active: Boolean(coupon.active),
+    note: coupon.note?.trim().slice(0, 200) || undefined,
+    createdAt: coupon.createdAt || now,
+    updatedAt: now,
+  });
+
+  try {
+    await setDoc(doc(db, 'coupons', code), docData);
+    return docData;
+  } catch (err) {
+    handleFirestoreError(err, OperationType.WRITE, `coupons/${code}`);
+  }
+}
+
+export async function adminDeleteCoupon(code: string): Promise<void> {
+  try {
+    await deleteDoc(doc(db, 'coupons', code));
+  } catch (err) {
+    handleFirestoreError(err, OperationType.DELETE, `coupons/${code}`);
+  }
+}
+
+export interface AdminCustomerSummary {
+  profile: UserProfileRecord;
+  subscription: SubscriptionRecord | null;
+  wallet: WalletRecord | null;
+  cloudUsage: CloudUsageRecord | null;
+}
+
+export async function adminListCustomers(): Promise<AdminCustomerSummary[]> {
+  try {
+    const [profilesSnap, subsSnap, walletsSnap, usageSnap] = await Promise.all([
+      getDocs(collection(db, 'userProfiles')),
+      getDocs(collection(db, 'subscriptions')),
+      getDocs(collection(db, 'wallets')),
+      getDocs(collection(db, 'cloudUsage')),
+    ]);
+
+    const subMap = new Map<string, SubscriptionRecord>();
+    subsSnap.forEach((d) => subMap.set(d.id, d.data() as SubscriptionRecord));
+    const walletMap = new Map<string, WalletRecord>();
+    walletsSnap.forEach((d) => walletMap.set(d.id, d.data() as WalletRecord));
+    const usageMap = new Map<string, CloudUsageRecord>();
+    usageSnap.forEach((d) => usageMap.set(d.id, d.data() as CloudUsageRecord));
+
+    return profilesSnap.docs
+      .map((d) => {
+        const profile = d.data() as UserProfileRecord;
+        return {
+          profile,
+          subscription: subMap.get(profile.uid) ?? null,
+          wallet: walletMap.get(profile.uid) ?? null,
+          cloudUsage: usageMap.get(profile.uid) ?? null,
+        };
+      })
+      .sort((a, b) => b.profile.createdAt.localeCompare(a.profile.createdAt));
+  } catch (err) {
+    handleFirestoreError(err, OperationType.LIST, 'userProfiles');
+  }
+}
+
+export async function adminUpdateCustomerSubscription(params: {
+  uid: string;
+  current: SubscriptionRecord | null;
+  tier: 'free' | 'pro' | 'institution';
+  billingCycle: 'none' | 'monthly' | 'yearly';
+  status: 'active' | 'expired';
+  expiresAt?: string;
+  permanentAddonMb: number;
+  adminBonusMb: number;
+}): Promise<void> {
+  const now = new Date().toISOString();
+  const next: SubscriptionRecord = stripUndefined({
+    uid: params.uid,
+    tier: params.tier,
+    billingCycle: params.tier === 'free' ? 'none' : params.billingCycle,
+    status: params.status,
+    expiresAt: params.expiresAt?.trim() || undefined,
+    hasSubscribedBefore:
+      Boolean(params.current?.hasSubscribedBefore) || params.tier !== 'free',
+    permanentAddonMb: Math.max(0, Math.min(102400, Math.round(params.permanentAddonMb))),
+    adminBonusMb: Math.max(0, Math.min(102400, Math.round(params.adminBonusMb))),
+    monthlyIssuedCount: params.current?.monthlyIssuedCount ?? 0,
+    monthlyIssuedPeriod: params.current?.monthlyIssuedPeriod ?? getCurrentPeriodKey(),
+    activatedVia: params.tier === 'free' ? 'free' : 'manual_admin',
+    updatedAt: now,
+  });
+
+  try {
+    await setDoc(doc(db, 'subscriptions', params.uid), next);
+  } catch (err) {
+    handleFirestoreError(err, OperationType.WRITE, `subscriptions/${params.uid}`);
+  }
+}
+
+export async function adminAdjustCustomerWallet(params: {
+  uid: string;
+  current: WalletRecord | null;
+  deltaIdr: number;
+  note: string;
+}): Promise<void> {
+  const now = new Date().toISOString();
+  const cur: WalletRecord = params.current ?? {
+    uid: params.uid,
+    balanceIdr: 0,
+    totalEarnedReferralIdr: 0,
+    totalTopupIdr: 0,
+    totalSpentIdr: 0,
+    updatedAt: now,
+  };
+  const nextBalance = Math.max(0, cur.balanceIdr + Math.round(params.deltaIdr));
+  const actualDelta = nextBalance - cur.balanceIdr;
+  if (actualDelta === 0) return;
+
+  const wb = writeBatch(db);
+  wb.set(doc(db, 'wallets', params.uid), {
+    ...cur,
+    balanceIdr: nextBalance,
+    totalTopupIdr: actualDelta > 0 ? cur.totalTopupIdr + actualDelta : cur.totalTopupIdr,
+    totalSpentIdr: actualDelta < 0 ? cur.totalSpentIdr + Math.abs(actualDelta) : cur.totalSpentIdr,
+    updatedAt: now,
+  });
+  const txId = safeId('adj');
+  wb.set(doc(db, 'wallets', params.uid, 'transactions', txId), {
+    id: txId,
+    uid: params.uid,
+    type: 'admin_adjustment',
+    amountIdr: actualDelta,
+    description: (params.note.trim() || 'Penyesuaian saldo oleh Admin').slice(0, 240),
+    createdAt: now,
+  });
+
+  try {
+    await wb.commit();
+  } catch (err) {
+    handleFirestoreError(err, OperationType.WRITE, `wallets/${params.uid}`);
+  }
+}
+
+export async function adminListReferrals(): Promise<ReferralRecord[]> {
+  try {
+    const snap = await getDocs(collection(db, 'referrals'));
+    return snap.docs
+      .map((d) => d.data() as ReferralRecord)
+      .sort((a, b) => b.createdAt.localeCompare(a.createdAt));
+  } catch (err) {
+    handleFirestoreError(err, OperationType.LIST, 'referrals');
+  }
+}
+
+export async function adminListDeletionRequests(): Promise<AccountDeletionRequestRecord[]> {
+  try {
+    const snap = await getDocs(collection(db, 'accountDeletionRequests'));
+    return snap.docs
+      .map((d) => d.data() as AccountDeletionRequestRecord)
+      .sort((a, b) => b.createdAt.localeCompare(a.createdAt));
+  } catch (err) {
+    handleFirestoreError(err, OperationType.LIST, 'accountDeletionRequests');
+  }
+}
+
+export async function adminCompleteDeletionRequest(
+  req: AccountDeletionRequestRecord,
+  adminNote?: string
+): Promise<void> {
+  const now = new Date().toISOString();
+  try {
+    // Hapus seluruh data Cloud pribadi pengguna (templates, batches, portals, certs, lookups, profile, sub, usage)
+    const [tplSnap, batchSnap, certSnap, lookupSnap, portalSnap] = await Promise.all([
+      getDocs(collection(db, 'users', req.uid, 'templates')),
+      getDocs(query(collection(db, 'issuanceBatches'), where('ownerId', '==', req.uid))),
+      getDocs(query(collection(db, 'certificates'), where('ownerId', '==', req.uid))),
+      getDocs(query(collection(db, 'portalLookups'), where('ownerId', '==', req.uid))),
+      getDocs(query(collection(db, 'portals'), where('ownerId', '==', req.uid))),
+    ]);
+
+    const toDelete = [
+      ...tplSnap.docs.map((d) => d.ref),
+      ...batchSnap.docs.map((d) => d.ref),
+      ...certSnap.docs.map((d) => d.ref),
+      ...lookupSnap.docs.map((d) => d.ref),
+      ...portalSnap.docs.map((d) => d.ref),
+      doc(db, 'userProfiles', req.uid),
+      doc(db, 'subscriptions', req.uid),
+      doc(db, 'cloudUsage', req.uid),
+      doc(db, 'wallets', req.uid),
+    ];
+
+    for (let i = 0; i < toDelete.length; i += 350) {
+      const wb = writeBatch(db);
+      toDelete.slice(i, i + 350).forEach((r) => wb.delete(r));
+      await wb.commit();
+    }
+
+    await setDoc(
+      doc(db, 'accountDeletionRequests', req.id),
+      stripUndefined({
+        ...req,
+        status: 'completed',
+        adminNote:
+          adminNote?.trim().slice(0, 300) ||
+          'Seluruh data Cloud akun telah dihapus sesuai permohonan UU PDP.',
+        updatedAt: now,
+      })
+    );
+  } catch (err) {
+    handleFirestoreError(err, OperationType.WRITE, `accountDeletionRequests/${req.id}`);
+  }
+}
