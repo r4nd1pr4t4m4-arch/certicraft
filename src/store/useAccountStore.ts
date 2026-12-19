@@ -1,5 +1,12 @@
 import { create } from 'zustand';
-import { onAuthStateChanged, signInWithPopup, signOut, type User } from 'firebase/auth';
+import {
+  getRedirectResult,
+  onAuthStateChanged,
+  signInWithPopup,
+  signInWithRedirect,
+  signOut,
+  type User,
+} from 'firebase/auth';
 import {
   collection,
   doc,
@@ -67,6 +74,37 @@ export function clearPendingReferral(): void {
   } catch {
     // ignore
   }
+}
+
+function getFirebaseErrorCode(err: unknown): string {
+  if (err && typeof err === 'object' && 'code' in err && typeof err.code === 'string') {
+    return err.code;
+  }
+  return '';
+}
+
+export function formatGoogleAuthError(err: unknown): string {
+  const code = getFirebaseErrorCode(err);
+  const message = err instanceof Error ? err.message : String(err || '');
+  const host = typeof window !== 'undefined' ? window.location.hostname : 'domain ini';
+
+  if (code === 'auth/unauthorized-domain' || message.includes('unauthorized-domain')) {
+    return `Domain "${host}" belum diizinkan untuk login Google. Tambahkan "${host}" di Firebase Console → Authentication → Settings → Authorized domains.`;
+  }
+  if (
+    code === 'auth/popup-closed-by-user' ||
+    code === 'auth/cancelled-popup-request' ||
+    message.includes('popup-closed')
+  ) {
+    return 'Login Google dibatalkan.';
+  }
+  if (code === 'auth/network-request-failed') {
+    return 'Gagal terhubung ke server Google. Periksa koneksi internet Anda lalu coba lagi.';
+  }
+  if (code === 'auth/operation-not-allowed') {
+    return 'Login dengan Google belum diaktifkan di Firebase Console.';
+  }
+  return 'Gagal masuk dengan Google. Coba lagi beberapa saat lagi.';
 }
 
 interface AccountState {
@@ -376,6 +414,11 @@ export const useAccountStore = create<AccountState>((set, get) => ({
       set({ pricing, legal });
     });
 
+    // Selesaikan sesi redirect jika login sebelumnya memakai fallback signInWithRedirect
+    void getRedirectResult(auth).catch((err) => {
+      console.warn('Google redirect sign-in error:', formatGoogleAuthError(err));
+    });
+
     const unsub = onAuthStateChanged(auth, async (firebaseUser) => {
       if (!firebaseUser) {
         clearWorkspaceAccessToken();
@@ -436,8 +479,17 @@ export const useAccountStore = create<AccountState>((set, get) => ({
   },
 
   signInWithGoogle: async () => {
-    const result = await signInWithPopup(auth, googleProvider);
-    return result.user;
+    try {
+      const result = await signInWithPopup(auth, googleProvider);
+      return result.user;
+    } catch (err) {
+      const code = getFirebaseErrorCode(err);
+      if (code === 'auth/popup-blocked') {
+        await signInWithRedirect(auth, googleProvider);
+        return null;
+      }
+      throw new Error(formatGoogleAuthError(err));
+    }
   },
 
   signOutAccount: async () => {

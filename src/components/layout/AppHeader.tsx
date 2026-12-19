@@ -70,13 +70,13 @@ export function AppHeader({ currentPath, onNavigate, rightSlot }: AppHeaderProps
   const handleSignIn = async () => {
     setSigningIn(true);
     try {
-      await signInWithGoogle();
-      toast('Berhasil masuk dengan akun Google.', 'success');
+      const signedInUser = await signInWithGoogle();
+      if (signedInUser) {
+        toast('Berhasil masuk dengan akun Google.', 'success');
+      }
     } catch (err) {
       toast(
-        err instanceof Error && err.message.includes('popup-closed')
-          ? 'Login dibatalkan.'
-          : 'Gagal masuk dengan Google. Coba lagi.',
+        err instanceof Error ? err.message : 'Gagal masuk dengan Google. Coba lagi.',
         'error'
       );
     } finally {

@@ -455,7 +455,14 @@ export function DashboardPage({ onOpenEditor, onNavigate }: DashboardPageProps) 
             <CloudStorageCard
               onOpenPricing={() => onNavigate('/paket')}
               onOpenCloudDrawer={() => setCloudModalOpen(true)}
-              onSignIn={() => void signInWithGoogle()}
+              onSignIn={() => {
+                void signInWithGoogle().catch((err) => {
+                  toast(
+                    err instanceof Error ? err.message : 'Gagal masuk dengan Google.',
+                    'error'
+                  );
+                });
+              }}
             />
           </div>
         </section>

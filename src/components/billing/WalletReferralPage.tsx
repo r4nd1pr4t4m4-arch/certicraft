@@ -198,7 +198,14 @@ export function WalletReferralPage({ onNavigate }: WalletReferralPageProps) {
             </p>
             <button
               type="button"
-              onClick={() => void signInWithGoogle()}
+              onClick={() => {
+                void signInWithGoogle().catch((err) => {
+                  toast(
+                    err instanceof Error ? err.message : 'Gagal masuk dengan Google.',
+                    'error'
+                  );
+                });
+              }}
               className="mt-5 inline-flex h-10 items-center gap-2 rounded-lg bg-indigo-600 px-5 text-xs font-semibold text-white hover:bg-indigo-700"
             >
               <LogIn className="h-4 w-4" />
