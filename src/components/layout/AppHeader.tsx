@@ -101,14 +101,19 @@ export function AppHeader({ currentPath, onNavigate, rightSlot }: AppHeaderProps
 
   return (
     <header className="sticky top-0 z-30 border-b border-zinc-200 bg-white/95 backdrop-blur dark:border-zinc-800 dark:bg-zinc-950/95">
-      <div className="mx-auto flex h-15 max-w-7xl items-center justify-between gap-3 px-3.5 sm:h-16 sm:gap-6 sm:px-6 lg:px-8">
-        {/* Zone 1: Brand */}
+      <div className="mx-auto flex h-14 max-w-7xl items-center justify-between gap-2 px-3 sm:h-16 sm:gap-4 sm:px-6 lg:px-8">
+        {/* Zone 1: Brand (compact sm on mobile, md on sm+) */}
         <button
           type="button"
           onClick={() => onNavigate('/')}
-          className="shrink-0 text-left focus:outline-none"
+          className="min-w-0 shrink-0 text-left focus:outline-none"
         >
-          <BrandLogo size="md" />
+          <span className="inline-flex sm:hidden">
+            <BrandLogo size="sm" />
+          </span>
+          <span className="hidden sm:inline-flex">
+            <BrandLogo size="md" />
+          </span>
         </button>
 
         {/* Zone 2: Single-line Primary Navigation (lg+ to prevent horizontal crowding on 768px-1023px tablets) */}
@@ -139,14 +144,16 @@ export function AppHeader({ currentPath, onNavigate, rightSlot }: AppHeaderProps
         </nav>
 
         {/* Zone 3: PWA Install + Theme + Account + Optional Primary CTA */}
-        <div className="flex items-center gap-2 shrink-0">
-          <PWAInstallButton />
+        <div className="flex shrink-0 items-center gap-1.5 sm:gap-2">
+          <div className="hidden sm:flex">
+            <PWAInstallButton />
+          </div>
           <button
             type="button"
             onClick={toggleTheme}
             aria-label={theme === 'dark' ? 'Aktifkan Mode Terang' : 'Aktifkan Mode Gelap'}
             title={theme === 'dark' ? 'Mode Terang' : 'Mode Gelap'}
-            className="flex h-9 w-9 items-center justify-center rounded-lg border border-zinc-200 text-zinc-600 transition-colors hover:bg-zinc-100 dark:border-zinc-800 dark:text-zinc-300 dark:hover:bg-zinc-800"
+            className="hidden h-9 w-9 items-center justify-center rounded-lg border border-zinc-200 text-zinc-600 transition-colors hover:bg-zinc-100 sm:flex dark:border-zinc-800 dark:text-zinc-300 dark:hover:bg-zinc-800"
           >
             {theme === 'dark' ? <Sun className="h-4 w-4" /> : <Moon className="h-4 w-4" />}
           </button>
@@ -156,7 +163,7 @@ export function AppHeader({ currentPath, onNavigate, rightSlot }: AppHeaderProps
               <button
                 type="button"
                 onClick={() => setMenuOpen((o) => !o)}
-                className="flex h-9 items-center gap-2 rounded-lg border border-zinc-200 bg-white px-2.5 text-xs font-medium text-zinc-800 transition-colors hover:bg-zinc-50 dark:border-zinc-800 dark:bg-zinc-900 dark:text-zinc-200 dark:hover:bg-zinc-800"
+                className="flex h-8 items-center gap-1.5 rounded-lg border border-zinc-200 bg-white px-1.5 text-xs font-medium text-zinc-800 transition-colors hover:bg-zinc-50 sm:h-9 sm:gap-2 sm:px-2.5 dark:border-zinc-800 dark:bg-zinc-900 dark:text-zinc-200 dark:hover:bg-zinc-800"
               >
                 {user.photoURL ? (
                   <img
@@ -269,10 +276,12 @@ export function AppHeader({ currentPath, onNavigate, rightSlot }: AppHeaderProps
               type="button"
               disabled={signingIn}
               onClick={handleSignIn}
-              className="inline-flex h-9 items-center gap-1.5 rounded-lg border border-zinc-200 bg-white px-3 text-xs font-semibold text-zinc-800 transition-colors hover:bg-zinc-50 disabled:opacity-50 whitespace-nowrap dark:border-zinc-700 dark:bg-zinc-900 dark:text-zinc-100 dark:hover:bg-zinc-800"
+              title="Masuk dengan akun Google"
+              className="inline-flex h-8 items-center gap-1.5 rounded-lg border border-zinc-200 bg-white px-2.5 text-xs font-semibold text-zinc-800 transition-colors hover:bg-zinc-50 disabled:opacity-50 whitespace-nowrap sm:h-9 sm:px-3 dark:border-zinc-700 dark:bg-zinc-900 dark:text-zinc-100 dark:hover:bg-zinc-800"
             >
-              <LogIn className="h-3.5 w-3.5 text-indigo-600 dark:text-indigo-400" />
-              <span>{signingIn ? 'Memuat...' : 'Masuk Google'}</span>
+              <LogIn className="h-3.5 w-3.5 shrink-0 text-indigo-600 dark:text-indigo-400" />
+              <span className="sm:hidden">{signingIn ? '...' : 'Masuk'}</span>
+              <span className="hidden sm:inline">{signingIn ? 'Memuat...' : 'Masuk Google'}</span>
             </button>
           )}
 
@@ -282,7 +291,7 @@ export function AppHeader({ currentPath, onNavigate, rightSlot }: AppHeaderProps
             type="button"
             onClick={() => setMobileNavOpen((o) => !o)}
             aria-label="Menu navigasi"
-            className="flex h-9 w-9 items-center justify-center rounded-lg border border-zinc-200 text-zinc-700 hover:bg-zinc-100 lg:hidden dark:border-zinc-800 dark:text-zinc-300 dark:hover:bg-zinc-800"
+            className="flex h-8 w-8 shrink-0 items-center justify-center rounded-lg border border-zinc-200 text-zinc-700 hover:bg-zinc-100 sm:h-9 sm:w-9 lg:hidden dark:border-zinc-800 dark:text-zinc-300 dark:hover:bg-zinc-800"
           >
             {mobileNavOpen ? <X className="h-4 w-4" /> : <Menu className="h-4 w-4" />}
           </button>
@@ -316,6 +325,18 @@ export function AppHeader({ currentPath, onNavigate, rightSlot }: AppHeaderProps
                 </button>
               );
             })}
+          </div>
+
+          <div className="mt-3 flex flex-wrap items-center justify-between gap-2 border-t border-zinc-200 pt-3 sm:hidden dark:border-zinc-800">
+            <button
+              type="button"
+              onClick={toggleTheme}
+              className="inline-flex h-9 items-center gap-2 rounded-lg border border-zinc-200 px-3 text-xs font-medium text-zinc-700 hover:bg-zinc-100 dark:border-zinc-800 dark:text-zinc-300 dark:hover:bg-zinc-800"
+            >
+              {theme === 'dark' ? <Sun className="h-4 w-4" /> : <Moon className="h-4 w-4" />}
+              <span>{theme === 'dark' ? 'Mode Terang' : 'Mode Gelap'}</span>
+            </button>
+            <PWAInstallButton />
           </div>
         </div>
       )}

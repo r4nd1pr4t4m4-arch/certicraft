@@ -392,10 +392,12 @@ export function DashboardPage({ onOpenEditor, onNavigate }: DashboardPageProps) 
           <button
             type="button"
             onClick={() => setCreateOpen(true)}
-            className="inline-flex h-9 items-center gap-1.5 rounded-lg bg-indigo-600 px-3.5 text-xs font-semibold text-white transition-colors hover:bg-indigo-700 whitespace-nowrap shrink-0 sm:h-10 sm:px-4 sm:text-sm"
+            aria-label="Buat template baru"
+            title="Buat template baru"
+            className="inline-flex h-8 w-8 shrink-0 items-center justify-center gap-1.5 rounded-lg bg-indigo-600 text-xs font-semibold text-white transition-colors hover:bg-indigo-700 whitespace-nowrap sm:h-9 sm:w-auto sm:px-3.5 sm:text-sm"
           >
-            <Plus className="h-4 w-4" />
-            <span>Buat Baru</span>
+            <Plus className="h-4 w-4 shrink-0" />
+            <span className="hidden sm:inline">Buat Baru</span>
           </button>
         }
       />
