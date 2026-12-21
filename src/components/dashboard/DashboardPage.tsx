@@ -1,4 +1,4 @@
-import React, { useCallback, useEffect, useRef, useState } from 'react';
+import React, { useCallback, useEffect, useMemo, useRef, useState } from 'react';
 import {
   Plus,
   Upload,
@@ -11,6 +11,7 @@ import {
   Trash2,
   Cloud,
   Loader2,
+  X,
 } from 'lucide-react';
 import type { PaperOrientation, PaperPreset, TemplateRecord } from '@/src/types/template';
 import type { StorageUsageInfo } from '@/src/types/session';
@@ -18,7 +19,12 @@ import type { CloudTemplateRecord } from '@/src/types/cloud';
 import { storageRepo, formatBytes } from '@/src/lib/storage';
 import { createStarterTemplates } from '@/src/lib/starters/starter-templates';
 import { createPaperConfig, PAPER_PRESETS } from '@/src/lib/canvas/coordinate-math';
-import { BUILT_IN_FRAMES, frameSvgToDataUrl } from '@/src/lib/frames/built-in-frames';
+import {
+  BUILT_IN_FRAMES,
+  FRAME_CATEGORIES,
+  frameSvgToDataUrl,
+  type FrameCategory,
+} from '@/src/lib/frames/built-in-frames';
 import {
   buildCertpackBlob,
   commitCertpackImport,
@@ -86,7 +92,22 @@ export function DashboardPage({ onOpenEditor, onNavigate }: DashboardPageProps) 
   const [customH, setCustomH] = useState(210);
   const [selectedFrameId, setSelectedFrameId] = useState<string>('classic-gold');
   const [frameAccent, setFrameAccent] = useState<string>('#A67C37');
+  const [frameCategory, setFrameCategory] = useState<'all' | FrameCategory>('all');
+  const [frameSearch, setFrameSearch] = useState('');
   const [twoPages, setTwoPages] = useState(false);
+
+  const filteredFrames = useMemo(() => {
+    const q = frameSearch.trim().toLowerCase();
+    return BUILT_IN_FRAMES.filter((frame) => {
+      if (frameCategory !== 'all' && frame.category !== frameCategory) return false;
+      if (!q) return true;
+      return (
+        frame.name.toLowerCase().includes(q) ||
+        frame.description.toLowerCase().includes(q) ||
+        frame.keywords.some((kw) => kw.toLowerCase().includes(q))
+      );
+    });
+  }, [frameCategory, frameSearch]);
 
   const importInputRef = useRef<HTMLInputElement>(null);
 
@@ -745,11 +766,18 @@ export function DashboardPage({ onOpenEditor, onNavigate }: DashboardPageProps) 
             </div>
           )}
 
-          <div>
-            <div className="flex items-center justify-between">
-              <label className="text-xs font-medium text-zinc-700 dark:text-zinc-300">
-                Bingkai Vektor Bawaan
-              </label>
+          <div className="space-y-2.5">
+            <div className="flex flex-wrap items-center justify-between gap-2">
+              <div className="flex items-baseline gap-2">
+                <label className="text-xs font-medium text-zinc-700 dark:text-zinc-300">
+                  Bingkai Vektor Bawaan
+                </label>
+                <span className="text-[11px] text-zinc-500 tabular-nums dark:text-zinc-400">
+                  {filteredFrames.length === BUILT_IN_FRAMES.length
+                    ? `${BUILT_IN_FRAMES.length} bingkai`
+                    : `${filteredFrames.length} / ${BUILT_IN_FRAMES.length}`}
+                </span>
+              </div>
               {selectedFrameId !== 'blank' && (
                 <label className="flex items-center gap-2 text-xs text-zinc-600 dark:text-zinc-400">
                   <span>Warna Aksen</span>
@@ -763,52 +791,112 @@ export function DashboardPage({ onOpenEditor, onNavigate }: DashboardPageProps) 
               )}
             </div>
 
-            <div className="mt-2 grid grid-cols-2 gap-2.5 sm:grid-cols-3 md:grid-cols-6">
-              <button
-                type="button"
-                onClick={() => setSelectedFrameId('blank')}
-                className={`flex flex-col items-center gap-1.5 rounded-lg border p-2 text-center transition-colors ${
-                  selectedFrameId === 'blank'
-                    ? 'border-indigo-600 bg-indigo-50/60 dark:border-indigo-400 dark:bg-indigo-950/30'
-                    : 'border-zinc-200 hover:border-zinc-300 dark:border-zinc-800 dark:hover:border-zinc-700'
-                }`}
-              >
-                <div className="flex aspect-[4/3] w-full items-center justify-center rounded border border-dashed border-zinc-300 bg-white text-[10px] text-zinc-400">
-                  Polos
-                </div>
-                <span className="text-[11px] font-medium">Polos</span>
-              </button>
+            <div className="flex flex-col gap-2 sm:flex-row sm:items-center">
+              <div className="flex flex-wrap gap-1 rounded-lg bg-zinc-100 p-1 dark:bg-zinc-900">
+                {FRAME_CATEGORIES.map((cat) => (
+                  <button
+                    key={cat.id}
+                    type="button"
+                    onClick={() => setFrameCategory(cat.id)}
+                    className={`rounded-md px-2.5 py-1 text-[11px] font-medium whitespace-nowrap transition-colors ${
+                      frameCategory === cat.id
+                        ? 'bg-white text-zinc-900 shadow-sm dark:bg-zinc-800 dark:text-zinc-100'
+                        : 'text-zinc-600 hover:text-zinc-900 dark:text-zinc-400 dark:hover:text-zinc-100'
+                    }`}
+                  >
+                    {cat.label}
+                  </button>
+                ))}
+              </div>
+              <div className="relative flex-1 sm:max-w-[200px]">
+                <Search className="pointer-events-none absolute top-1/2 left-2.5 h-3.5 w-3.5 -translate-y-1/2 text-zinc-400" />
+                <input
+                  type="text"
+                  value={frameSearch}
+                  onChange={(e) => setFrameSearch(e.target.value)}
+                  placeholder="Cari bingkai..."
+                  aria-label="Cari bingkai vektor bawaan"
+                  className="h-8 w-full rounded-lg border border-zinc-200 bg-white pr-7 pl-8 text-xs text-zinc-900 placeholder:text-zinc-400 focus:border-indigo-500 focus:outline-none dark:border-zinc-800 dark:bg-zinc-900 dark:text-zinc-100"
+                />
+                {frameSearch && (
+                  <button
+                    type="button"
+                    aria-label="Hapus pencarian bingkai"
+                    onClick={() => setFrameSearch('')}
+                    className="absolute top-1/2 right-2 -translate-y-1/2 text-zinc-400 hover:text-zinc-700 dark:hover:text-zinc-200"
+                  >
+                    <X className="h-3.5 w-3.5" />
+                  </button>
+                )}
+              </div>
+            </div>
 
-              {BUILT_IN_FRAMES.map((frame) => (
+            {filteredFrames.length === 0 ? (
+              <div className="rounded-lg border border-dashed border-zinc-200 px-3 py-6 text-center text-xs text-zinc-500 dark:border-zinc-800 dark:text-zinc-400">
+                <p>Tidak ada bingkai yang cocok dengan pencarian Anda.</p>
                 <button
-                  key={frame.id}
                   type="button"
                   onClick={() => {
-                    setSelectedFrameId(frame.id);
-                    setFrameAccent(frame.defaultAccent);
+                    setFrameCategory('all');
+                    setFrameSearch('');
                   }}
-                  className={`flex flex-col items-center gap-1.5 rounded-lg border p-2 text-center transition-colors ${
-                    selectedFrameId === frame.id
-                      ? 'border-indigo-600 bg-indigo-50/60 dark:border-indigo-400 dark:bg-indigo-950/30'
-                      : 'border-zinc-200 hover:border-zinc-300 dark:border-zinc-800 dark:hover:border-zinc-700'
-                  }`}
+                  className="mt-2 font-semibold text-indigo-600 hover:underline dark:text-indigo-400"
                 >
-                  <img
-                    src={frameSvgToDataUrl(
-                      frame.id,
-                      240,
-                      170,
-                      selectedFrameId === frame.id ? frameAccent : frame.defaultAccent,
-                      frame.defaultBg
-                    )}
-                    alt={frame.name}
-                    referrerPolicy="no-referrer"
-                    className="aspect-[4/3] w-full rounded border border-zinc-200 object-cover"
-                  />
-                  <span className="line-clamp-1 text-[11px] font-medium">{frame.name}</span>
+                  Reset Pencarian
                 </button>
-              ))}
-            </div>
+              </div>
+            ) : (
+              <div className="grid max-h-56 grid-cols-2 gap-2.5 overflow-y-auto pr-1 sm:grid-cols-3 md:grid-cols-5">
+                {frameCategory === 'all' && !frameSearch.trim() && (
+                  <button
+                    type="button"
+                    onClick={() => setSelectedFrameId('blank')}
+                    className={`flex flex-col items-center gap-1.5 rounded-lg border p-2 text-center transition-colors ${
+                      selectedFrameId === 'blank'
+                        ? 'border-indigo-600 bg-indigo-50/60 dark:border-indigo-400 dark:bg-indigo-950/30'
+                        : 'border-zinc-200 hover:border-zinc-300 dark:border-zinc-800 dark:hover:border-zinc-700'
+                    }`}
+                  >
+                    <div className="flex aspect-[4/3] w-full items-center justify-center rounded border border-dashed border-zinc-300 bg-white text-[10px] text-zinc-400">
+                      Polos
+                    </div>
+                    <span className="text-[11px] font-medium">Polos</span>
+                  </button>
+                )}
+
+                {filteredFrames.map((frame) => (
+                  <button
+                    key={frame.id}
+                    type="button"
+                    title={frame.description}
+                    onClick={() => {
+                      setSelectedFrameId(frame.id);
+                      setFrameAccent(frame.defaultAccent);
+                    }}
+                    className={`flex flex-col items-center gap-1.5 rounded-lg border p-2 text-center transition-colors ${
+                      selectedFrameId === frame.id
+                        ? 'border-indigo-600 bg-indigo-50/60 dark:border-indigo-400 dark:bg-indigo-950/30'
+                        : 'border-zinc-200 hover:border-zinc-300 dark:border-zinc-800 dark:hover:border-zinc-700'
+                    }`}
+                  >
+                    <img
+                      src={frameSvgToDataUrl(
+                        frame.id,
+                        240,
+                        170,
+                        selectedFrameId === frame.id ? frameAccent : frame.defaultAccent,
+                        frame.defaultBg
+                      )}
+                      alt={frame.name}
+                      loading="lazy"
+                      referrerPolicy="no-referrer"
+                      className="aspect-[4/3] w-full rounded border border-zinc-200 object-cover"
+                    />
+                    <span className="line-clamp-1 text-[11px] font-medium">{frame.name}</span>
+                  </button>
+                ))}
+              </div>
+            )}
           </div>
 
           <label className="flex cursor-pointer items-center justify-between rounded-lg border border-zinc-200 px-3.5 py-2.5 dark:border-zinc-800">

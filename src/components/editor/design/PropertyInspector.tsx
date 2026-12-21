@@ -1,4 +1,4 @@
-import React, { useEffect, useRef, useState } from 'react';
+import React, { useEffect, useMemo, useRef, useState } from 'react';
 import {
   AlignLeft,
   AlignCenter,
@@ -22,6 +22,8 @@ import {
   Unlink2,
   AlignHorizontalSpaceAround,
   AlignVerticalSpaceAround,
+  Search,
+  X,
 } from 'lucide-react';
 import type {
   AssetRecord,
@@ -39,7 +41,12 @@ import { CURATED_GOOGLE_FONTS, loadGoogleFontOnDemand } from '@/src/lib/fonts/cu
 import { storageRepo } from '@/src/lib/storage';
 import { optimizeUploadedImage } from '@/src/lib/canvas/image-optimizer';
 import { normalizeVariableKey } from '@/src/lib/variables/parser';
-import { VECTOR_ORNAMENTS, ornamentSvgToDataUrl } from '@/src/lib/frames/ornaments';
+import {
+  ORNAMENT_CATEGORIES,
+  VECTOR_ORNAMENTS,
+  ornamentSvgToDataUrl,
+  type OrnamentCategory,
+} from '@/src/lib/frames/ornaments';
 import { createId } from '@/src/lib/utils/id';
 
 interface PropertyInspectorProps {
@@ -61,7 +68,21 @@ export function PropertyInspector({ onOpenFontManager }: PropertyInspectorProps)
   const { toast, fontLibraryVersion } = useUiStore();
   const [customFonts, setCustomFonts] = useState<CustomFontRecord[]>([]);
   const [photoVarDraft, setPhotoVarDraft] = useState('');
+  const [ornamentCategory, setOrnamentCategory] = useState<'all' | OrnamentCategory>('all');
+  const [ornamentQuery, setOrnamentQuery] = useState('');
   const replaceImgRef = useRef<HTMLInputElement>(null);
+
+  const filteredOrnaments = useMemo(() => {
+    const q = ornamentQuery.trim().toLowerCase();
+    return VECTOR_ORNAMENTS.filter((orn) => {
+      if (ornamentCategory !== 'all' && orn.category !== ornamentCategory) return false;
+      if (!q) return true;
+      return (
+        orn.name.toLowerCase().includes(q) ||
+        orn.keywords.some((kw) => kw.toLowerCase().includes(q))
+      );
+    });
+  }, [ornamentCategory, ornamentQuery]);
 
   useEffect(() => {
     storageRepo.listFonts().then(setCustomFonts);
@@ -1158,35 +1179,102 @@ export function PropertyInspector({ onOpenFontManager }: PropertyInspectorProps)
                 className="h-9 w-full cursor-pointer rounded border border-zinc-200 bg-white p-0.5 dark:border-zinc-700"
               />
             </label>
-            <div>
-              <span className="block text-[11px] font-medium text-zinc-500">Ganti Motif Ornamen</span>
-              <div className="mt-1.5 grid grid-cols-3 gap-1.5">
-                {VECTOR_ORNAMENTS.map((orn) => (
+            <div className="space-y-2">
+              <div className="flex items-baseline justify-between gap-2">
+                <span className="text-[11px] font-medium text-zinc-500 dark:text-zinc-400">
+                  Ganti Motif Ornamen
+                </span>
+                <span className="text-[10px] text-zinc-500 tabular-nums dark:text-zinc-400">
+                  {filteredOrnaments.length} / {VECTOR_ORNAMENTS.length}
+                </span>
+              </div>
+
+              <div className="relative">
+                <Search className="pointer-events-none absolute top-1/2 left-2.5 h-3 w-3 -translate-y-1/2 text-zinc-400" />
+                <input
+                  type="text"
+                  value={ornamentQuery}
+                  onChange={(e) => setOrnamentQuery(e.target.value)}
+                  placeholder="Cari motif..."
+                  aria-label="Cari motif ornamen"
+                  className="h-8 w-full rounded-lg border border-zinc-200 bg-white pr-7 pl-7 text-[11px] text-zinc-900 placeholder:text-zinc-400 focus:border-indigo-500 focus:outline-none dark:border-zinc-800 dark:bg-zinc-900 dark:text-zinc-100"
+                />
+                {ornamentQuery && (
                   <button
-                    key={orn.id}
                     type="button"
-                    onClick={() =>
-                      updateElement(el.id, {
-                        ornamentId: orn.id,
-                        name: orn.name,
-                      } as Partial<ShapeElement>)
-                    }
-                    className={`flex flex-col items-center gap-1 rounded-lg border p-1.5 transition-colors ${
-                      el.ornamentId === orn.id
-                        ? 'border-indigo-600 bg-indigo-50/60 dark:border-indigo-400 dark:bg-indigo-950/30'
-                        : 'border-zinc-200 dark:border-zinc-800'
+                    aria-label="Hapus pencarian motif"
+                    onClick={() => setOrnamentQuery('')}
+                    className="absolute top-1/2 right-2 -translate-y-1/2 text-zinc-400 hover:text-zinc-700 dark:hover:text-zinc-200"
+                  >
+                    <X className="h-3 w-3" />
+                  </button>
+                )}
+              </div>
+
+              <div className="flex flex-wrap gap-1 rounded-lg bg-zinc-100 p-1 dark:bg-zinc-900">
+                {ORNAMENT_CATEGORIES.map((cat) => (
+                  <button
+                    key={cat.id}
+                    type="button"
+                    onClick={() => setOrnamentCategory(cat.id)}
+                    className={`rounded-md px-1.5 py-0.5 text-[10px] font-medium whitespace-nowrap transition-colors ${
+                      ornamentCategory === cat.id
+                        ? 'bg-white text-zinc-900 shadow-sm dark:bg-zinc-800 dark:text-zinc-100'
+                        : 'text-zinc-600 hover:text-zinc-900 dark:text-zinc-400 dark:hover:text-zinc-100'
                     }`}
                   >
-                    <img
-                      src={ornamentSvgToDataUrl(orn.id, el.fill || orn.defaultColor)}
-                      alt={orn.name}
-                      referrerPolicy="no-referrer"
-                      className="h-7 w-full object-contain"
-                    />
-                    <span className="line-clamp-1 text-[10px]">{orn.name}</span>
+                    {cat.label}
                   </button>
                 ))}
               </div>
+
+              {filteredOrnaments.length === 0 ? (
+                <div className="rounded-lg border border-dashed border-zinc-200 px-3 py-5 text-center text-[11px] text-zinc-500 dark:border-zinc-800">
+                  <p>Tidak ada motif cocok.</p>
+                  <button
+                    type="button"
+                    onClick={() => {
+                      setOrnamentCategory('all');
+                      setOrnamentQuery('');
+                    }}
+                    className="mt-1.5 font-semibold text-indigo-600 hover:underline dark:text-indigo-400"
+                  >
+                    Reset Pencarian
+                  </button>
+                </div>
+              ) : (
+                <div className="grid max-h-60 grid-cols-3 gap-1.5 overflow-y-auto pr-1">
+                  {filteredOrnaments.map((orn) => (
+                    <button
+                      key={orn.id}
+                      type="button"
+                      title={orn.name}
+                      onClick={() =>
+                        updateElement(el.id, {
+                          ornamentId: orn.id,
+                          name: orn.name,
+                        } as Partial<ShapeElement>)
+                      }
+                      className={`flex flex-col items-center gap-1 rounded-lg border p-1.5 transition-colors ${
+                        el.ornamentId === orn.id
+                          ? 'border-indigo-600 bg-indigo-50/60 dark:border-indigo-400 dark:bg-indigo-950/30'
+                          : 'border-zinc-200 hover:border-zinc-300 dark:border-zinc-800 dark:hover:border-zinc-700'
+                      }`}
+                    >
+                      <div className="flex h-7 w-full items-center justify-center rounded bg-zinc-50/80 p-0.5 dark:bg-zinc-100/95">
+                        <img
+                          src={ornamentSvgToDataUrl(orn.id, el.fill || orn.defaultColor)}
+                          alt={orn.name}
+                          loading="lazy"
+                          referrerPolicy="no-referrer"
+                          className="h-full w-full object-contain"
+                        />
+                      </div>
+                      <span className="line-clamp-1 text-[10px]">{orn.name}</span>
+                    </button>
+                  ))}
+                </div>
+              )}
             </div>
           </div>
         )}

@@ -1,46 +1,220 @@
+import { generateExtendedFrameSvg } from './frame-svgs-extra';
+
+export type FrameCategory = 'klasik' | 'modern' | 'akademik' | 'islami' | 'nusantara';
+
+export interface FrameCategoryDef {
+  id: 'all' | FrameCategory;
+  label: string;
+}
+
+export const FRAME_CATEGORIES: FrameCategoryDef[] = [
+  { id: 'all', label: 'Semua' },
+  { id: 'klasik', label: 'Klasik' },
+  { id: 'modern', label: 'Modern' },
+  { id: 'akademik', label: 'Akademik' },
+  { id: 'islami', label: 'Islami' },
+  { id: 'nusantara', label: 'Nusantara' },
+];
+
 export interface BuiltInFrameDef {
   id: string;
   name: string;
   description: string;
+  category: FrameCategory;
+  keywords: string[];
   defaultAccent: string;
   defaultBg: string;
 }
 
 export const BUILT_IN_FRAMES: BuiltInFrameDef[] = [
+  // === KLASIK (4) ===
   {
     id: 'classic-gold',
     name: 'Klasik Ornamen',
     description: 'Garis ganda formal dengan ornamen sudut elegan',
+    category: 'klasik',
+    keywords: ['klasik', 'emas', 'formal', 'sudut', 'piagam'],
     defaultAccent: '#B48A3E',
     defaultBg: '#FDFBF7',
   },
   {
+    id: 'victorian-filigree',
+    name: 'Filigree Victoria',
+    description: 'Lengkungan sudut klasik bernuansa mewah dan halus',
+    category: 'klasik',
+    keywords: ['victoria', 'filigree', 'klasik', 'emas', 'lengkung'],
+    defaultAccent: '#A67C37',
+    defaultBg: '#FDFBF6',
+  },
+  {
+    id: 'royal-double-gold',
+    name: 'Emas Ganda Mewah',
+    description: 'Bingkai tebal berlapis dengan aksen permata di setiap sudut',
+    category: 'klasik',
+    keywords: ['royal', 'emas', 'ganda', 'mewah', 'tebal'],
+    defaultAccent: '#9A6F28',
+    defaultBg: '#FCF9F2',
+  },
+  {
+    id: 'baroque-corner-frame',
+    name: 'Sudut Baroque',
+    description: 'Sudut ornamental lembut dengan garis dalam tipis',
+    category: 'klasik',
+    keywords: ['baroque', 'sudut', 'halus', 'klasik', 'elegan'],
+    defaultAccent: '#8C6239',
+    defaultBg: '#FEFCF8',
+  },
+
+  // === MODERN (4) ===
+  {
     id: 'modern-ribbon',
     name: 'Pita Geometris',
     description: 'Aksen blok sudut tegas bergaya studio modern',
+    category: 'modern',
+    keywords: ['modern', 'pita', 'geometris', 'studio', 'biru'],
     defaultAccent: '#1D4ED8',
     defaultBg: '#FFFFFF',
-  },
-  {
-    id: 'academic-seal',
-    name: 'Akademik Resmi',
-    description: 'Bingkai ganda simetris dengan motif berlian',
-    defaultAccent: '#1E3A5F',
-    defaultBg: '#FAF9F5',
   },
   {
     id: 'minimal-editorial',
     name: 'Editorial Minimalis',
     description: 'Garis arsitektural bersih dengan bilah aksen',
+    category: 'modern',
+    keywords: ['minimalis', 'editorial', 'bersih', 'modern', 'bilah'],
     defaultAccent: '#0F766E',
     defaultBg: '#FFFFFF',
   },
   {
+    id: 'diagonal-contrast',
+    name: 'Sudut Diagonal',
+    description: 'Potongan diagonal kontras berlapis untuk acara kreatif',
+    category: 'modern',
+    keywords: ['diagonal', 'kontras', 'modern', 'kreatif', 'seminar'],
+    defaultAccent: '#4F46E5',
+    defaultBg: '#FFFFFF',
+  },
+  {
+    id: 'architectural-thin',
+    name: 'Arsitektural Tipis',
+    description: 'Bingkai garis siku presisi dengan aksen samping modern',
+    category: 'modern',
+    keywords: ['arsitektural', 'tipis', 'siku', 'minimalis', 'korporat'],
+    defaultAccent: '#334155',
+    defaultBg: '#FFFFFF',
+  },
+
+  // === AKADEMIK (4) ===
+  {
+    id: 'academic-seal',
+    name: 'Akademik Resmi',
+    description: 'Bingkai ganda simetris dengan motif berlian',
+    category: 'akademik',
+    keywords: ['akademik', 'resmi', 'kampus', 'simetris', 'berlian'],
+    defaultAccent: '#1E3A5F',
+    defaultBg: '#FAF9F5',
+  },
+  {
+    id: 'diploma-double-border',
+    name: 'Diploma Rangkap',
+    description: 'Garis rangkap empat lapis bergaya ijazah dan wisuda',
+    category: 'akademik',
+    keywords: ['diploma', 'ijazah', 'wisuda', 'rangkap', 'universitas'],
+    defaultAccent: '#1E3A5F',
+    defaultBg: '#FCFBF7',
+  },
+  {
+    id: 'faculty-crest-frame',
+    name: 'Lencana Fakultas',
+    description: 'Bingkai formal dengan mahkota tengah atas dan bawah',
+    category: 'akademik',
+    keywords: ['fakultas', 'lencana', 'kampus', 'sekolah', 'akademik'],
+    defaultAccent: '#14532D',
+    defaultBg: '#FAFAF7',
+  },
+  {
+    id: 'competency-frame',
+    name: 'Sertifikat Kompetensi',
+    description: 'Bilah aksen vertikal kiri bergaya pelatihan & BNSP',
+    category: 'akademik',
+    keywords: ['kompetensi', 'pelatihan', 'workshop', 'bnsp', 'formal'],
+    defaultAccent: '#1E40AF',
+    defaultBg: '#FFFFFF',
+  },
+
+  // === ISLAMI (4) ===
+  {
+    id: 'islamic-dome-corners',
+    name: 'Sudut Kubah Islami',
+    description: 'Ornamen sudut lengkung kubah dan bintang delapan',
+    category: 'islami',
+    keywords: ['islami', 'kubah', 'arabesque', 'sudut', 'bintang'],
+    defaultAccent: '#0F766E',
+    defaultBg: '#FBFCFA',
+  },
+  {
+    id: 'rub-el-hizb-border',
+    name: 'Pola Rub El Hizb',
+    description: 'Tepian bermotif bintang delapan klasik Timur Tengah',
+    category: 'islami',
+    keywords: ['islami', 'rub el hizb', 'bintang', 'tepi', 'tahfidz'],
+    defaultAccent: '#047857',
+    defaultBg: '#FCFDFB',
+  },
+  {
+    id: 'middle-east-lattice',
+    name: 'Kisi Geometris',
+    description: 'Pita kisi berlian simetris di sisi atas dan bawah',
+    category: 'islami',
+    keywords: ['islami', 'kisi', 'geometris', 'timur tengah', 'acara'],
+    defaultAccent: '#0F766E',
+    defaultBg: '#FFFFFF',
+  },
+  {
+    id: 'mihrab-arch-frame',
+    name: 'Lengkung Mihrab',
+    description: 'Bingkai membulat elegan dengan aksen lengkung mihrab atas',
+    category: 'islami',
+    keywords: ['islami', 'mihrab', 'lengkung', 'masjid', 'kajian'],
+    defaultAccent: '#065F46',
+    defaultBg: '#FCFBF7',
+  },
+
+  // === NUSANTARA (4) ===
+  {
     id: 'batik-nusantara',
     name: 'Geometris Nusantara',
-    description: 'Bingkai pola tenun geometris Indonesia',
+    description: 'Bingkai pola tenun kawung geometris Indonesia',
+    category: 'nusantara',
+    keywords: ['batik', 'kawung', 'nusantara', 'indonesia', 'tradisional'],
     defaultAccent: '#7C2D12',
     defaultBg: '#FEFDF9',
+  },
+  {
+    id: 'parang-diagonal-border',
+    name: 'Parang Diagonal',
+    description: 'Tepian motif parang modern untuk acara kebudayaan',
+    category: 'nusantara',
+    keywords: ['parang', 'batik', 'jawa', 'nusantara', 'diagonal'],
+    defaultAccent: '#78350F',
+    defaultBg: '#FEFDF8',
+  },
+  {
+    id: 'mega-mendung-edge',
+    name: 'Mega Mendung Tepi',
+    description: 'Aksen awan mega mendung Cirebon di tepi atas dan bawah',
+    category: 'nusantara',
+    keywords: ['mega mendung', 'cirebon', 'batik', 'awan', 'nusantara'],
+    defaultAccent: '#1D4ED8',
+    defaultBg: '#FFFFFF',
+  },
+  {
+    id: 'songket-diamond-border',
+    name: 'Tenun Songket',
+    description: 'Tepian berlian songket dengan blok sudut kontras',
+    category: 'nusantara',
+    keywords: ['songket', 'tenun', 'melayu', 'berlian', 'nusantara'],
+    defaultAccent: '#92400E',
+    defaultBg: '#FEFBF4',
   },
 ];
 
@@ -139,8 +313,11 @@ export function generateFrameSvg(
       </svg>`;
     }
 
-    default:
+    default: {
+      const extended = generateExtendedFrameSvg(frameId, width, height, accent, bg, m);
+      if (extended) return extended;
       return `<svg xmlns="http://www.w3.org/2000/svg" width="${width}" height="${height}" viewBox="0 0 ${width} ${height}"><rect width="${width}" height="${height}" fill="${bg}" /></svg>`;
+    }
   }
 }
 

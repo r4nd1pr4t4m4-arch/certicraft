@@ -1,6 +1,10 @@
 {
   "rewrites": [
     {
+      "source": "/api/(.*)",
+      "destination": "/api/index?__path=$1"
+    },
+    {
       "source": "/((?!api(?:/|$)|assets/|icons/|manifest\\.webmanifest|sw\\.js|workbox-|registerSW\\.js|favicon\\.svg|apple-touch-icon\\.png|pwa-|midtrans-logo-|pdf\\.worker\\.min\\.mjs).*)",
       "destination": "/index.html"
     }

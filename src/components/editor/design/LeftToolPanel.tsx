@@ -1,4 +1,4 @@
-import React, { useEffect, useRef, useState } from 'react';
+import React, { useEffect, useMemo, useRef, useState } from 'react';
 import {
   Type,
   Image as ImageIcon,
@@ -22,6 +22,8 @@ import {
   FileText,
   PenTool,
   Palette,
+  Search,
+  X,
 } from 'lucide-react';
 import type {
   AssetRecord,
@@ -35,8 +37,18 @@ import type { BrandKitAsset, BrandKitRecord } from '@/src/types/cloud';
 import { useEditorStore } from '@/src/store/useEditorStore';
 import { useAccountStore } from '@/src/store/useAccountStore';
 import { useUiStore } from '@/src/store/useThemeStore';
-import { BUILT_IN_FRAMES, frameSvgToDataUrl } from '@/src/lib/frames/built-in-frames';
-import { VECTOR_ORNAMENTS, ornamentSvgToDataUrl } from '@/src/lib/frames/ornaments';
+import {
+  BUILT_IN_FRAMES,
+  FRAME_CATEGORIES,
+  frameSvgToDataUrl,
+  type FrameCategory,
+} from '@/src/lib/frames/built-in-frames';
+import {
+  ORNAMENT_CATEGORIES,
+  VECTOR_ORNAMENTS,
+  ornamentSvgToDataUrl,
+  type OrnamentCategory,
+} from '@/src/lib/frames/ornaments';
 import { createPaperConfig } from '@/src/lib/canvas/coordinate-math';
 import {
   inspectUploadedPdf,
@@ -88,6 +100,35 @@ export function LeftToolPanel({
   const [brandKitRefreshKey, setBrandKitRefreshKey] = useState(0);
   const [customMmW, setCustomMmW] = useState(template?.paper.widthMm ?? 297);
   const [customMmH, setCustomMmH] = useState(template?.paper.heightMm ?? 210);
+  const [ornamentCategory, setOrnamentCategory] = useState<'all' | OrnamentCategory>('all');
+  const [ornamentQuery, setOrnamentQuery] = useState('');
+  const [frameCategory, setFrameCategory] = useState<'all' | FrameCategory>('all');
+  const [frameQuery, setFrameQuery] = useState('');
+
+  const filteredOrnaments = useMemo(() => {
+    const q = ornamentQuery.trim().toLowerCase();
+    return VECTOR_ORNAMENTS.filter((orn) => {
+      if (ornamentCategory !== 'all' && orn.category !== ornamentCategory) return false;
+      if (!q) return true;
+      return (
+        orn.name.toLowerCase().includes(q) ||
+        orn.keywords.some((kw) => kw.toLowerCase().includes(q))
+      );
+    });
+  }, [ornamentCategory, ornamentQuery]);
+
+  const filteredFrames = useMemo(() => {
+    const q = frameQuery.trim().toLowerCase();
+    return BUILT_IN_FRAMES.filter((frame) => {
+      if (frameCategory !== 'all' && frame.category !== frameCategory) return false;
+      if (!q) return true;
+      return (
+        frame.name.toLowerCase().includes(q) ||
+        frame.description.toLowerCase().includes(q) ||
+        frame.keywords.some((kw) => kw.toLowerCase().includes(q))
+      );
+    });
+  }, [frameCategory, frameQuery]);
 
   const tier = getEffectiveTier();
   const hasBrandKitAccess = Boolean(user && (tier === 'pro' || tier === 'institution'));
@@ -782,36 +823,103 @@ export function LeftToolPanel({
               </div>
             </div>
 
-            <div>
-              <h3 className="text-xs font-semibold text-zinc-500 dark:text-zinc-400">
-                Ornamen &amp; Segel Vektor
-              </h3>
-              <div className="mt-2 grid grid-cols-3 gap-2">
-                {VECTOR_ORNAMENTS.map((orn) => {
-                  const previewColor =
-                    page.background.type === 'frame'
-                      ? page.background.accentColor
-                      : orn.defaultColor;
-                  return (
-                    <button
-                      key={orn.id}
-                      type="button"
-                      onClick={() => addOrnament(orn.id)}
-                      className="flex flex-col items-center gap-1 rounded-lg border border-zinc-200 bg-white p-2 text-center transition-colors hover:border-indigo-500 hover:bg-indigo-50/40 dark:border-zinc-800 dark:bg-zinc-900 dark:hover:border-indigo-400"
-                    >
-                      <img
-                        src={ornamentSvgToDataUrl(orn.id, previewColor)}
-                        alt={orn.name}
-                        referrerPolicy="no-referrer"
-                        className="h-9 w-full object-contain"
-                      />
-                      <span className="line-clamp-1 text-[10px] font-medium text-zinc-700 dark:text-zinc-300">
-                        {orn.name}
-                      </span>
-                    </button>
-                  );
-                })}
+            <div className="space-y-2.5">
+              <div className="flex items-baseline justify-between gap-2">
+                <h3 className="text-xs font-semibold text-zinc-700 dark:text-zinc-300">
+                  Ornamen &amp; Segel Vektor
+                </h3>
+                <span className="text-[11px] text-zinc-500 tabular-nums dark:text-zinc-400">
+                  {filteredOrnaments.length === VECTOR_ORNAMENTS.length
+                    ? `${VECTOR_ORNAMENTS.length} motif`
+                    : `${filteredOrnaments.length} / ${VECTOR_ORNAMENTS.length}`}
+                </span>
               </div>
+
+              <div className="relative">
+                <Search className="pointer-events-none absolute top-1/2 left-2.5 h-3.5 w-3.5 -translate-y-1/2 text-zinc-400" />
+                <input
+                  type="text"
+                  value={ornamentQuery}
+                  onChange={(e) => setOrnamentQuery(e.target.value)}
+                  placeholder="Cari stempel, sudut, laurel, batik..."
+                  aria-label="Cari ornamen dan segel vektor"
+                  className="h-8 w-full rounded-lg border border-zinc-200 bg-white pr-7 pl-8 text-[11px] text-zinc-900 placeholder:text-zinc-400 focus:border-indigo-500 focus:outline-none dark:border-zinc-800 dark:bg-zinc-900 dark:text-zinc-100"
+                />
+                {ornamentQuery && (
+                  <button
+                    type="button"
+                    aria-label="Hapus pencarian ornamen"
+                    onClick={() => setOrnamentQuery('')}
+                    className="absolute top-1/2 right-2 -translate-y-1/2 text-zinc-400 hover:text-zinc-700 dark:hover:text-zinc-200"
+                  >
+                    <X className="h-3.5 w-3.5" />
+                  </button>
+                )}
+              </div>
+
+              <div className="flex flex-wrap gap-1 rounded-lg bg-zinc-100 p-1 dark:bg-zinc-900">
+                {ORNAMENT_CATEGORIES.map((cat) => (
+                  <button
+                    key={cat.id}
+                    type="button"
+                    onClick={() => setOrnamentCategory(cat.id)}
+                    className={`rounded-md px-2 py-1 text-[10px] font-medium whitespace-nowrap transition-colors ${
+                      ornamentCategory === cat.id
+                        ? 'bg-white text-zinc-900 shadow-sm dark:bg-zinc-800 dark:text-zinc-100'
+                        : 'text-zinc-600 hover:text-zinc-900 dark:text-zinc-400 dark:hover:text-zinc-100'
+                    }`}
+                  >
+                    {cat.label}
+                  </button>
+                ))}
+              </div>
+
+              {filteredOrnaments.length === 0 ? (
+                <div className="rounded-lg border border-dashed border-zinc-200 px-3 py-6 text-center text-[11px] text-zinc-500 dark:border-zinc-800 dark:text-zinc-400">
+                  <p>Tidak ada motif yang cocok.</p>
+                  <button
+                    type="button"
+                    onClick={() => {
+                      setOrnamentCategory('all');
+                      setOrnamentQuery('');
+                    }}
+                    className="mt-2 font-semibold text-indigo-600 hover:underline dark:text-indigo-400"
+                  >
+                    Reset Pencarian
+                  </button>
+                </div>
+              ) : (
+                <div className="grid max-h-[360px] grid-cols-3 gap-2 overflow-y-auto pr-1">
+                  {filteredOrnaments.map((orn) => {
+                    const previewColor =
+                      page.background.type === 'frame'
+                        ? page.background.accentColor
+                        : orn.defaultColor;
+                    return (
+                      <button
+                        key={orn.id}
+                        type="button"
+                        title={orn.name}
+                        onClick={() => addOrnament(orn.id)}
+                        className="flex flex-col items-center gap-1 rounded-lg border border-zinc-200 bg-white p-2 text-center transition-colors hover:border-indigo-500 hover:bg-indigo-50/40 dark:border-zinc-800 dark:bg-zinc-900/90 dark:hover:border-indigo-400"
+                      >
+                        <div className="flex h-9 w-full items-center justify-center rounded bg-zinc-50/80 p-0.5 dark:bg-zinc-100/95">
+                          <img
+                            src={ornamentSvgToDataUrl(orn.id, previewColor)}
+                            alt={orn.name}
+                            loading="lazy"
+                            referrerPolicy="no-referrer"
+                            className="h-full w-full object-contain"
+                          />
+                        </div>
+                        <span className="line-clamp-1 text-[10px] font-medium text-zinc-700 dark:text-zinc-300">
+                          {orn.name}
+                        </span>
+                      </button>
+                    );
+                  })}
+                </div>
+              )}
             </div>
 
             {hasBrandKitAccess && brandKit && (
@@ -1138,51 +1246,116 @@ export function LeftToolPanel({
               )}
             </div>
 
-            {/* 5 Bingkai Vektor SVG Bawaan */}
-            <div className="border-t border-zinc-200 pt-4 dark:border-zinc-800">
-              <h3 className="text-xs font-semibold text-zinc-500 dark:text-zinc-400">
-                Bingkai Vektor SVG Bawaan
-              </h3>
-              <div className="mt-2 grid grid-cols-2 gap-2">
-                {BUILT_IN_FRAMES.map((frame) => {
-                  const activeFrameBg =
-                    page.background.type === 'frame' && page.background.frameId === frame.id
-                      ? page.background
-                      : null;
-                  const isActive = Boolean(activeFrameBg);
-                  const accent = activeFrameBg ? activeFrameBg.accentColor : frame.defaultAccent;
-                  const bg = activeFrameBg ? activeFrameBg.bgColor : frame.defaultBg;
-                  return (
-                    <button
-                      key={frame.id}
-                      type="button"
-                      onClick={() =>
-                        updatePageBackground(activePageIndex, {
-                          type: 'frame',
-                          frameId: frame.id,
-                          accentColor: accent,
-                          bgColor: bg,
-                        })
-                      }
-                      className={`rounded-lg border p-1.5 text-left transition-colors ${
-                        isActive
-                          ? 'border-indigo-600 bg-indigo-50/50 dark:border-indigo-400 dark:bg-indigo-950/30'
-                          : 'border-zinc-200 hover:border-zinc-300 dark:border-zinc-800'
-                      }`}
-                    >
-                      <img
-                        src={frameSvgToDataUrl(frame.id, 220, 155, accent, bg)}
-                        alt={frame.name}
-                        referrerPolicy="no-referrer"
-                        className="aspect-[4/3] w-full rounded border border-zinc-200 object-cover"
-                      />
-                      <div className="mt-1 truncate text-[11px] font-medium text-zinc-800 dark:text-zinc-200">
-                        {frame.name}
-                      </div>
-                    </button>
-                  );
-                })}
+            {/* 20 Bingkai Vektor SVG Bawaan */}
+            <div className="space-y-2.5 border-t border-zinc-200 pt-4 dark:border-zinc-800">
+              <div className="flex items-baseline justify-between gap-2">
+                <h3 className="text-xs font-semibold text-zinc-700 dark:text-zinc-300">
+                  Bingkai Vektor SVG Bawaan
+                </h3>
+                <span className="text-[11px] text-zinc-500 tabular-nums dark:text-zinc-400">
+                  {filteredFrames.length === BUILT_IN_FRAMES.length
+                    ? `${BUILT_IN_FRAMES.length} bingkai`
+                    : `${filteredFrames.length} / ${BUILT_IN_FRAMES.length}`}
+                </span>
               </div>
+
+              <div className="relative">
+                <Search className="pointer-events-none absolute top-1/2 left-2.5 h-3.5 w-3.5 -translate-y-1/2 text-zinc-400" />
+                <input
+                  type="text"
+                  value={frameQuery}
+                  onChange={(e) => setFrameQuery(e.target.value)}
+                  placeholder="Cari klasik, akademik, islami, batik..."
+                  aria-label="Cari bingkai vektor SVG"
+                  className="h-8 w-full rounded-lg border border-zinc-200 bg-white pr-7 pl-8 text-[11px] text-zinc-900 placeholder:text-zinc-400 focus:border-indigo-500 focus:outline-none dark:border-zinc-800 dark:bg-zinc-900 dark:text-zinc-100"
+                />
+                {frameQuery && (
+                  <button
+                    type="button"
+                    aria-label="Hapus pencarian bingkai"
+                    onClick={() => setFrameQuery('')}
+                    className="absolute top-1/2 right-2 -translate-y-1/2 text-zinc-400 hover:text-zinc-700 dark:hover:text-zinc-200"
+                  >
+                    <X className="h-3.5 w-3.5" />
+                  </button>
+                )}
+              </div>
+
+              <div className="flex flex-wrap gap-1 rounded-lg bg-zinc-100 p-1 dark:bg-zinc-900">
+                {FRAME_CATEGORIES.map((cat) => (
+                  <button
+                    key={cat.id}
+                    type="button"
+                    onClick={() => setFrameCategory(cat.id)}
+                    className={`rounded-md px-2 py-1 text-[10px] font-medium whitespace-nowrap transition-colors ${
+                      frameCategory === cat.id
+                        ? 'bg-white text-zinc-900 shadow-sm dark:bg-zinc-800 dark:text-zinc-100'
+                        : 'text-zinc-600 hover:text-zinc-900 dark:text-zinc-400 dark:hover:text-zinc-100'
+                    }`}
+                  >
+                    {cat.label}
+                  </button>
+                ))}
+              </div>
+
+              {filteredFrames.length === 0 ? (
+                <div className="rounded-lg border border-dashed border-zinc-200 px-3 py-6 text-center text-[11px] text-zinc-500 dark:border-zinc-800 dark:text-zinc-400">
+                  <p>Tidak ada bingkai yang cocok.</p>
+                  <button
+                    type="button"
+                    onClick={() => {
+                      setFrameCategory('all');
+                      setFrameQuery('');
+                    }}
+                    className="mt-2 font-semibold text-indigo-600 hover:underline dark:text-indigo-400"
+                  >
+                    Reset Pencarian
+                  </button>
+                </div>
+              ) : (
+                <div className="grid max-h-[360px] grid-cols-2 gap-2 overflow-y-auto pr-1">
+                  {filteredFrames.map((frame) => {
+                    const activeFrameBg =
+                      page.background.type === 'frame' && page.background.frameId === frame.id
+                        ? page.background
+                        : null;
+                    const isActive = Boolean(activeFrameBg);
+                    const accent = activeFrameBg ? activeFrameBg.accentColor : frame.defaultAccent;
+                    const bg = activeFrameBg ? activeFrameBg.bgColor : frame.defaultBg;
+                    return (
+                      <button
+                        key={frame.id}
+                        type="button"
+                        title={frame.description}
+                        onClick={() =>
+                          updatePageBackground(activePageIndex, {
+                            type: 'frame',
+                            frameId: frame.id,
+                            accentColor: accent,
+                            bgColor: bg,
+                          })
+                        }
+                        className={`rounded-lg border p-1.5 text-left transition-colors ${
+                          isActive
+                            ? 'border-indigo-600 bg-indigo-50/50 dark:border-indigo-400 dark:bg-indigo-950/30'
+                            : 'border-zinc-200 hover:border-zinc-300 dark:border-zinc-800 dark:hover:border-zinc-700'
+                        }`}
+                      >
+                        <img
+                          src={frameSvgToDataUrl(frame.id, 220, 155, accent, bg)}
+                          alt={frame.name}
+                          loading="lazy"
+                          referrerPolicy="no-referrer"
+                          className="aspect-[4/3] w-full rounded border border-zinc-200 object-cover"
+                        />
+                        <div className="mt-1 truncate text-[11px] font-medium text-zinc-800 dark:text-zinc-200">
+                          {frame.name}
+                        </div>
+                      </button>
+                    );
+                  })}
+                </div>
+              )}
 
               {page.background.type === 'frame' && (
                 <div className="mt-3 grid grid-cols-2 gap-2 rounded-lg border border-zinc-200 p-2.5 text-xs dark:border-zinc-800">
