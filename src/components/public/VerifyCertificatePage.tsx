@@ -2,17 +2,26 @@ import { useEffect, useState } from 'react';
 import {
   ShieldCheck,
   ShieldAlert,
+  ClockAlert,
   FileDown,
   Loader2,
   ExternalLink,
   SearchX,
   ArrowLeft,
+  Linkedin,
 } from 'lucide-react';
 import { BrandLogo } from '@/src/components/ui/BrandLogo';
 import { useUiStore } from '@/src/store/useThemeStore';
 import type { IssuedCertificateRecord, PublicPortalRecord } from '@/src/types/cloud';
 import { fetchPublicCertificate, fetchPublicPortal } from '@/src/lib/cloud/cloud-service';
 import { downloadPublishedCertificatePdf } from '@/src/lib/cloud/portal-pdf';
+import { buildVerifyUrl } from '@/src/lib/cloud/crypto-hash';
+import {
+  buildLinkedInCertUrl,
+  isCertificateExpired,
+  recordCertificateDownload,
+  recordCertificateScan,
+} from '@/src/lib/cloud/v3-service';
 
 interface VerifyCertificatePageProps {
   code: string;
@@ -34,6 +43,7 @@ export function VerifyCertificatePage({ code, onNavigate }: VerifyCertificatePag
         if (!active) return;
         setCert(found);
         if (found) {
+          void recordCertificateScan(found.code);
           const p = await fetchPublicPortal(found.portalSlug);
           if (active) setPortal(p);
         }
@@ -54,6 +64,7 @@ export function VerifyCertificatePage({ code, onNavigate }: VerifyCertificatePag
     setDownloading(true);
     try {
       await downloadPublishedCertificatePdf(cert, portal);
+      void recordCertificateDownload(cert.code);
       toast('PDF sertifikat 300 DPI berhasil diunduh.', 'success');
     } catch (err) {
       toast(err instanceof Error ? err.message : 'Gagal mengunduh PDF sertifikat.', 'error');
@@ -61,6 +72,18 @@ export function VerifyCertificatePage({ code, onNavigate }: VerifyCertificatePag
       setDownloading(false);
     }
   };
+
+  const expired = cert ? isCertificateExpired(cert.validUntil) : false;
+  const certState: 'active' | 'expired' | 'revoked' = !cert
+    ? 'active'
+    : cert.status === 'revoked'
+    ? 'revoked'
+    : expired
+    ? 'expired'
+    : 'active';
+
+  const verifyUrl = cert ? buildVerifyUrl(cert.code, portal?.customDomain) : '';
+  const linkedInUrl = cert ? buildLinkedInCertUrl(cert, verifyUrl) : '';
 
   return (
     <div className="min-h-screen bg-[#F6F6F4] text-zinc-900 dark:bg-[#0D1015] dark:text-zinc-100">
@@ -100,29 +123,38 @@ export function VerifyCertificatePage({ code, onNavigate }: VerifyCertificatePag
           </div>
         ) : (
           <div className="overflow-hidden rounded-xl border border-zinc-200 bg-white dark:border-zinc-800 dark:bg-zinc-900">
-            {/* Status Banner */}
+            {/* 3-State Lifecycle Banner: Aktif / Kedaluwarsa / Dicabut */}
             <div
               className={`flex items-center gap-3 px-6 py-4 ${
-                cert.status === 'active'
+                certState === 'active'
                   ? 'bg-emerald-50 text-emerald-900 dark:bg-emerald-950/40 dark:text-emerald-200'
+                  : certState === 'expired'
+                  ? 'bg-amber-50 text-amber-900 dark:bg-amber-950/40 dark:text-amber-200'
                   : 'bg-red-50 text-red-900 dark:bg-red-950/40 dark:text-red-200'
               }`}
             >
-              {cert.status === 'active' ? (
+              {certState === 'active' ? (
                 <ShieldCheck className="h-6 w-6 shrink-0 text-emerald-600 dark:text-emerald-400" />
+              ) : certState === 'expired' ? (
+                <ClockAlert className="h-6 w-6 shrink-0 text-amber-600 dark:text-amber-400" />
               ) : (
                 <ShieldAlert className="h-6 w-6 shrink-0 text-red-600 dark:text-red-400" />
               )}
               <div>
                 <div className="text-sm font-bold">
-                  {cert.status === 'active'
-                    ? 'Sertifikat Asli & Terverifikasi'
+                  {certState === 'active'
+                    ? 'Sertifikat Asli & Aktif Terverifikasi'
+                    : certState === 'expired'
+                    ? 'Sertifikat Asli — Masa Berlaku Kedaluwarsa'
                     : 'Sertifikat Telah Dicabut (Revoked)'}
                 </div>
                 <div className="text-xs opacity-85">
-                  {cert.status === 'active'
-                    ? 'Dokumen ini diterbitkan secara resmi melalui sistem verifikasi myCertiCraft.'
-                    : cert.revokedReason || 'Sertifikat ini dinyatakan tidak lagi berlaku oleh penerbit.'}
+                  {certState === 'active'
+                    ? 'Dokumen ini diterbitkan secara resmi dan masih berlaku melalui sistem verifikasi myCertiCraft.'
+                    : certState === 'expired'
+                    ? `Dokumen ini asli namun masa berlakunya berakhir pada ${cert.validUntil}.`
+                    : cert.revokedReason ||
+                      'Sertifikat ini dinyatakan tidak lagi berlaku oleh penerbit.'}
                 </div>
               </div>
             </div>
@@ -175,15 +207,35 @@ export function VerifyCertificatePage({ code, onNavigate }: VerifyCertificatePag
                     {cert.issueDate}
                   </dd>
                 </div>
+                {cert.validUntil && (
+                  <div>
+                    <dt className="text-zinc-500">Masa Berlaku Hingga</dt>
+                    <dd
+                      className={`mt-0.5 font-mono font-semibold tabular-nums ${
+                        expired ? 'text-amber-600 dark:text-amber-400' : ''
+                      }`}
+                    >
+                      {cert.validUntil} {expired ? '(Kedaluwarsa)' : ''}
+                    </dd>
+                  </div>
+                )}
                 {cert.serialNumber && (
-                  <div className="sm:col-span-2">
+                  <div>
                     <dt className="text-zinc-500">Nomor Sertifikat</dt>
                     <dd className="mt-0.5 font-mono font-semibold">{cert.serialNumber}</dd>
                   </div>
                 )}
+                {certState === 'revoked' && cert.revokedAt && (
+                  <div className="sm:col-span-2">
+                    <dt className="text-zinc-500">Waktu Pencabutan</dt>
+                    <dd className="mt-0.5 font-mono text-red-600 tabular-nums dark:text-red-400">
+                      {cert.revokedAt.slice(0, 10)}
+                    </dd>
+                  </div>
+                )}
               </dl>
 
-              <div className="mt-7 flex flex-wrap items-center gap-3 border-t border-zinc-200 pt-5 dark:border-zinc-800">
+              <div className="mt-7 flex flex-wrap items-center gap-2.5 border-t border-zinc-200 pt-5 dark:border-zinc-800">
                 {cert.status === 'active' && cert.allowPdfDownload && portal?.templateSnapshot && (
                   <button
                     type="button"
@@ -196,13 +248,27 @@ export function VerifyCertificatePage({ code, onNavigate }: VerifyCertificatePag
                     ) : (
                       <FileDown className="h-4 w-4" />
                     )}
-                    <span>{downloading ? 'Merender PDF 300 DPI...' : 'Unduh Sertifikat PDF (300 DPI)'}</span>
+                    <span>
+                      {downloading ? 'Merender PDF 300 DPI...' : 'Unduh Sertifikat PDF (300 DPI)'}
+                    </span>
                   </button>
+                )}
+
+                {cert.status === 'active' && (
+                  <a
+                    href={linkedInUrl}
+                    target="_blank"
+                    rel="noopener noreferrer"
+                    className="inline-flex h-10 items-center gap-1.5 rounded-lg bg-[#0A66C2] px-4 text-xs font-semibold text-white hover:bg-[#004182]"
+                  >
+                    <Linkedin className="h-3.5 w-3.5" />
+                    <span>Tambahkan ke Profil LinkedIn</span>
+                  </a>
                 )}
 
                 <button
                   type="button"
-                  onClick={() => onNavigate(`/portal/${encodeURIComponent(cert.portalSlug)}`)}
+                  onClick={() => onNavigate(`/klaim/${encodeURIComponent(cert.portalSlug)}`)}
                   className="inline-flex h-10 items-center gap-1.5 rounded-lg border border-zinc-200 px-4 text-xs font-semibold text-zinc-700 hover:bg-zinc-50 dark:border-zinc-700 dark:text-zinc-200 dark:hover:bg-zinc-800"
                 >
                   <ExternalLink className="h-3.5 w-3.5" />

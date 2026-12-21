@@ -4,10 +4,15 @@ import http from 'node:http';
 import path from 'node:path';
 import express from 'express';
 import {
+  handleDomainVerifyDns,
   handleIpFingerprint,
   handleMidtransCreateSnap,
   handleMidtransStatus,
+  handleMidtransVerifyStatus,
   handleMidtransWebhook,
+  handleWhatsappEncrypt,
+  handleWhatsappSend,
+  handleWhatsappStatus,
 } from './api/_shared.js';
 
 const PORT = Number(process.env.PORT || 3000);
@@ -36,8 +41,23 @@ async function startServer() {
   app.post('/api/midtrans/create-snap', (req, res) => {
     void handleMidtransCreateSnap(req, res);
   });
+  app.post('/api/midtrans/verify-status', (req, res) => {
+    void handleMidtransVerifyStatus(req, res);
+  });
   app.post('/api/midtrans/webhook', (req, res) => {
     handleMidtransWebhook(req, res);
+  });
+  app.get('/api/whatsapp/status', (req, res) => {
+    handleWhatsappStatus(req, res);
+  });
+  app.post('/api/whatsapp/encrypt', (req, res) => {
+    void handleWhatsappEncrypt(req, res);
+  });
+  app.post('/api/whatsapp/send', (req, res) => {
+    void handleWhatsappSend(req, res);
+  });
+  app.post('/api/domains/verify-dns', (req, res) => {
+    void handleDomainVerifyDns(req, res);
   });
 
   const httpServer = http.createServer(app);

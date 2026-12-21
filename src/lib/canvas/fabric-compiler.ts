@@ -657,6 +657,7 @@ export async function renderPageToFabricCanvas(
           lockMovementY: el.locked,
           lockScalingX: el.locked,
           lockScalingY: el.locked,
+          lockUniScaling: Boolean(el.keepAspectRatio),
           lockRotation: el.locked,
           cornerStyle: 'circle',
           cornerSize: isTouchViewport ? 18 : 10,

@@ -13,12 +13,20 @@ import { PublicPortalPage } from '@/src/components/public/PublicPortalPage';
 import { LegalPages } from '@/src/components/legal/LegalPages';
 import { PublicGalleryPage } from '@/src/components/gallery/PublicGalleryPage';
 import { PaymentResultPage } from '@/src/components/billing/PaymentResultPage';
+import { BrandKitPage } from '@/src/components/brand/BrandKitPage';
+import { TeamWorkspacePage } from '@/src/components/workspace/TeamWorkspacePage';
+import { CreatorAnalyticsPage } from '@/src/components/gallery/CreatorAnalyticsPage';
+import { IntegrationsPage } from '@/src/components/integrations/IntegrationsPage';
 import { ToastContainer } from '@/src/components/ui/ToastContainer';
 import { OfflineIndicator } from '@/src/components/pwa/OfflineIndicator';
 
 type AppRoute =
   | { page: 'dashboard' }
   | { page: 'gallery' }
+  | { page: 'creator' }
+  | { page: 'brand_kit' }
+  | { page: 'team' }
+  | { page: 'integrations' }
   | { page: 'editor'; templateId: string }
   | { page: 'pricing' }
   | { page: 'wallet' }
@@ -50,7 +58,16 @@ function parseRouteFromLocation(): AppRoute {
     return { page: 'portal', slug: decodeURIComponent(portalMatch[1]) };
   }
 
+  const claimMatch = /^\/klaim\/([^/]+)$/.exec(path);
+  if (claimMatch?.[1]) {
+    return { page: 'portal', slug: decodeURIComponent(claimMatch[1]) };
+  }
+
   if (path === '/galeri') return { page: 'gallery' };
+  if (path === '/kreator') return { page: 'creator' };
+  if (path === '/brand-kit') return { page: 'brand_kit' };
+  if (path === '/tim') return { page: 'team' };
+  if (path === '/integrasi') return { page: 'integrations' };
   if (path === '/paket') return { page: 'pricing' };
   if (path === '/dompet') return { page: 'wallet' };
   if (path === '/riwayat') return { page: 'history' };
@@ -114,6 +131,14 @@ export default function App() {
         />
       ) : route.page === 'gallery' ? (
         <PublicGalleryPage onOpenEditor={navigateToEditor} onNavigate={navigate} />
+      ) : route.page === 'creator' ? (
+        <CreatorAnalyticsPage onNavigate={navigate} />
+      ) : route.page === 'brand_kit' ? (
+        <BrandKitPage onNavigate={navigate} />
+      ) : route.page === 'team' ? (
+        <TeamWorkspacePage onNavigate={navigate} />
+      ) : route.page === 'integrations' ? (
+        <IntegrationsPage onNavigate={navigate} />
       ) : route.page === 'pricing' ? (
         <PricingPage onNavigate={navigate} />
       ) : route.page === 'wallet' ? (

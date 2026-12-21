@@ -13,6 +13,7 @@ import {
   Layers,
   ArrowRight,
   Lock,
+  BarChart3,
 } from 'lucide-react';
 import { AppHeader } from '@/src/components/layout/AppHeader';
 import { AppFooter } from '@/src/components/layout/AppFooter';
@@ -22,6 +23,7 @@ import { useUiStore } from '@/src/store/useThemeStore';
 import type { PublicTemplateCategory, PublicTemplateRecord } from '@/src/types/cloud';
 import { formatIdr } from '@/src/lib/cloud/pricing-engine';
 import { fetchMidtransGatewayStatus } from '@/src/lib/cloud/cloud-service';
+import { recordPublicTemplateView } from '@/src/lib/cloud/v3-service';
 import {
   clonePublicTemplateToLocalStudio,
   listApprovedPublicTemplates,
@@ -98,6 +100,7 @@ export function PublicGalleryPage({ onOpenEditor, onNavigate }: PublicGalleryPag
   }, [items, category, accessFilter, search]);
 
   const handleUseTemplate = async (pubTpl: PublicTemplateRecord) => {
+    void recordPublicTemplateView(pubTpl.id);
     if (!user) {
       try {
         await signInWithGoogle();
@@ -199,6 +202,14 @@ export function PublicGalleryPage({ onOpenEditor, onNavigate }: PublicGalleryPag
             </p>
           </div>
           <div className="flex flex-wrap items-center gap-2">
+            <button
+              type="button"
+              onClick={() => onNavigate('/kreator')}
+              className="inline-flex h-10 items-center gap-1.5 rounded-lg border border-zinc-200 bg-white px-4 text-xs font-semibold text-zinc-800 hover:bg-zinc-50 dark:border-zinc-700 dark:bg-zinc-900 dark:text-zinc-100"
+            >
+              <BarChart3 className="h-3.5 w-3.5" />
+              <span>Studio Kreator</span>
+            </button>
             <button
               type="button"
               onClick={() => onNavigate('/')}

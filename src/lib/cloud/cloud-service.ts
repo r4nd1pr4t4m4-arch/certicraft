@@ -1141,6 +1141,8 @@ export async function deleteCloudTemplate(uid: string, templateId: string): Prom
 export interface PublishRecipientInput {
   recipientName: string;
   email?: string;
+  nim?: string;
+  phone?: string;
   serialNumber?: string;
   resolvedValues: Record<string, string>;
 }
@@ -1156,6 +1158,11 @@ export async function publishCertificateBatch(params: {
   issuerLogoDataUrl?: string;
   customPortalSlug?: string;
   allowPdfDownload: boolean;
+  requireAccessCode?: boolean;
+  accessCode?: string;
+  accessCodeHint?: string;
+  validUntil?: string;
+  customDomain?: string;
   recipients: PublishRecipientInput[];
   onProgress?: (done: number, total: number) => void;
 }): Promise<{
@@ -1174,6 +1181,11 @@ export async function publishCertificateBatch(params: {
     issuerLogoDataUrl,
     customPortalSlug,
     allowPdfDownload,
+    requireAccessCode,
+    accessCode,
+    accessCodeHint,
+    validUntil,
+    customDomain,
     recipients,
     onProgress,
   } = params;
@@ -1181,6 +1193,11 @@ export async function publishCertificateBatch(params: {
   const tier = getEffectiveTier(subscription);
   if (tier === 'free') {
     throw new Error('Penerbitan Sertifikat Cloud, QR Verifikasi, dan Portal Peserta hanya tersedia untuk paket Pro dan Instansi/Percetakan.');
+  }
+
+  const useAccessCode = Boolean(requireAccessCode && accessCode?.trim());
+  if (requireAccessCode && (!accessCode || accessCode.trim().length < 3)) {
+    throw new Error('Kode Akses Acara wajib diisi minimal 3 karakter jika fitur Kode Akses diaktifkan.');
   }
 
   const period = getCurrentPeriodKey();
@@ -1197,7 +1214,7 @@ export async function publishCertificateBatch(params: {
     ? await buildCloudTemplatePayload(template)
     : { payload: undefined, sizeBytes: 0 };
 
-  const estimatedBatchBytes = snapshotBytes + recipients.length * 1400;
+  const estimatedBatchBytes = snapshotBytes + recipients.length * 1600;
   const quotaBytes = getEffectiveCloudQuotaMb(subscription, pricing) * 1024 * 1024;
   if (currentUsageBytes + estimatedBatchBytes > quotaBytes) {
     throw new Error(
@@ -1207,6 +1224,8 @@ export async function publishCertificateBatch(params: {
 
   const now = new Date().toISOString();
   const issueDate = now.slice(0, 10);
+  const cleanValidUntil = validUntil?.trim().slice(0, 40) || undefined;
+  const cleanCustomDomain = tier === 'institution' ? customDomain?.trim().toLowerCase().slice(0, 120) || undefined : undefined;
   const batchId = safeId('bat');
   const portalSlug = (
     customPortalSlug?.trim()
@@ -1233,6 +1252,10 @@ export async function publishCertificateBatch(params: {
     issuerName: issuerName.trim().slice(0, 160),
     issuerLogoDataUrl: safeLogo,
     allowPdfDownload,
+    requireAccessCode: useAccessCode,
+    accessCodeHint: useAccessCode ? accessCodeHint?.trim().slice(0, 160) || undefined : undefined,
+    defaultValidUntil: cleanValidUntil,
+    customDomain: cleanCustomDomain,
     templateSnapshot: snapshotPayload && snapshotBytes <= 900000 ? snapshotPayload : undefined,
     createdAt: now,
     updatedAt: now,
@@ -1248,8 +1271,15 @@ export async function publishCertificateBatch(params: {
     issuerLogoDataUrl: safeLogo,
     portalSlug,
     allowPdfDownload,
+    requireAccessCode: useAccessCode,
+    accessCodeHint: useAccessCode ? accessCodeHint?.trim().slice(0, 160) || undefined : undefined,
+    defaultValidUntil: cleanValidUntil,
+    customDomain: cleanCustomDomain,
     totalIssued: recipients.length,
     revokedCount: 0,
+    totalScans: 0,
+    totalDownloads: 0,
+    totalDelivered: 0,
     sizeBytes: estimatedBatchBytes,
     createdAt: now,
     updatedAt: now,
@@ -1261,7 +1291,7 @@ export async function publishCertificateBatch(params: {
   for (let i = 0; i < recipients.length; i++) {
     const rec = recipients[i];
     const code = generateVerificationCode();
-    const verifyUrl = buildVerifyUrl(code);
+    const verifyUrl = buildVerifyUrl(code, cleanCustomDomain);
     const enrichedValues: Record<string, string> = {
       ...rec.resolvedValues,
       kode_verifikasi: code,
@@ -1279,18 +1309,25 @@ export async function publishCertificateBatch(params: {
       issuerName: issuerName.trim().slice(0, 160),
       issuerLogoDataUrl: safeLogo,
       issueDate,
+      validUntil: cleanValidUntil,
       status: 'active',
       allowPdfDownload,
+      scanCount: 0,
+      downloadCount: 0,
+      deliveryStatus: 'unsent',
+      recipientPhone: rec.phone?.trim().slice(0, 32) || undefined,
+      recipientEmail: rec.email?.trim().slice(0, 160) || undefined,
       publicValues: enrichedValues,
       createdAt: now,
       updatedAt: now,
     });
     certificates.push(cert);
 
-    // Index SHA-256 lookups for private search (name, email, serialNumber, code)
+    // Index SHA-256 lookups for private search (name, email, NIM/NIS, serialNumber, code)
     const keysToHash = [
       cert.recipientName,
       rec.email || '',
+      rec.nim || '',
       rec.serialNumber || '',
       code,
     ]
@@ -1299,7 +1336,11 @@ export async function publishCertificateBatch(params: {
 
     const uniqueKeys = Array.from(new Set(keysToHash.map((k) => k.toLowerCase())));
     for (const key of uniqueKeys) {
-      const hash = await computePortalLookupHash(portalSlug, key);
+      const hash = await computePortalLookupHash(
+        portalSlug,
+        key,
+        useAccessCode ? accessCode : undefined
+      );
       lookups.push({
         hash,
         portalSlug,
@@ -1450,6 +1491,7 @@ export async function toggleRevokeCertificate(params: {
     ...cert,
     status: revoke ? 'revoked' : 'active',
     revokedReason: revoke ? (reason?.trim().slice(0, 240) || 'Dicabut oleh penerbit') : undefined,
+    revokedAt: revoke ? now : undefined,
     updatedAt: now,
   });
 
@@ -1521,18 +1563,20 @@ export async function fetchPublicPortal(slug: string): Promise<PublicPortalRecor
 
 export async function searchPublicPortalByQuery(
   portalSlug: string,
-  rawQuery: string
+  rawQuery: string,
+  accessCode?: string
 ): Promise<IssuedCertificateRecord | null> {
   const trimmed = rawQuery.trim();
   if (!trimmed) return null;
+  const cleanAccessCode = (accessCode || '').trim();
 
-  // Direct code match shortcut
-  if (/^MCC-\d{4}-[A-Z0-9]+$/i.test(trimmed)) {
+  // Direct code match shortcut ONLY when portal does not require an Access Code
+  if (!cleanAccessCode && /^MCC-\d{4}-[A-Z0-9]+$/i.test(trimmed)) {
     const direct = await fetchPublicCertificate(trimmed.toUpperCase());
     if (direct && direct.portalSlug === portalSlug) return direct;
   }
 
-  const hash = await computePortalLookupHash(portalSlug, trimmed);
+  const hash = await computePortalLookupHash(portalSlug, trimmed, cleanAccessCode || undefined);
   try {
     const lookupSnap = await getDoc(doc(db, 'portalLookups', hash));
     if (!lookupSnap.exists()) return null;

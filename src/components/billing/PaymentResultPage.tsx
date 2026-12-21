@@ -20,6 +20,10 @@ import { AppFooter } from '@/src/components/layout/AppFooter';
 import { useAccountStore } from '@/src/store/useAccountStore';
 import { useUiStore } from '@/src/store/useThemeStore';
 import { formatIdr } from '@/src/lib/cloud/pricing-engine';
+import {
+  syncMidtransStatusToOrder,
+  type MidtransVerifyStatusResult,
+} from '@/src/lib/cloud/v3-service';
 import type { PaymentRequestRecord } from '@/src/types/cloud';
 
 interface PaymentResultPageProps {
@@ -58,17 +62,26 @@ export function PaymentResultPage({ status, onNavigate }: PaymentResultPageProps
 
   const [order, setOrder] = useState<PaymentRequestRecord | null>(null);
   const [loadingOrder, setLoadingOrder] = useState(false);
+  const [verifyingMidtrans, setVerifyingMidtrans] = useState(false);
+  const [midtransCheck, setMidtransCheck] = useState<MidtransVerifyStatusResult | null>(null);
   const [copiedId, setCopiedId] = useState(false);
 
+  const effectiveTxStatus = (
+    midtransCheck?.found ? midtransCheck.transactionStatus : transactionStatus
+  ).toLowerCase();
+
   const effectiveState: 'success' | 'pending' | 'failed' = (() => {
+    if (midtransCheck?.found && midtransCheck.settled) {
+      return 'success';
+    }
     if (
       status === 'failed' ||
-      ['deny', 'cancel', 'expire', 'failure'].includes(transactionStatus) ||
-      (statusCode && statusCode !== '200' && statusCode !== '201')
+      ['deny', 'cancel', 'expire', 'failure'].includes(effectiveTxStatus) ||
+      (statusCode && statusCode !== '200' && statusCode !== '201' && !midtransCheck?.settled)
     ) {
       return 'failed';
     }
-    if (transactionStatus === 'pending' || statusCode === '201') {
+    if (effectiveTxStatus === 'pending' || statusCode === '201') {
       return 'pending';
     }
     return 'success';
@@ -89,12 +102,40 @@ export function PaymentResultPage({ status, onNavigate }: PaymentResultPageProps
     }
   };
 
+  const checkMidtransLive = async (silent = false) => {
+    if (!user || !orderId) return;
+    setVerifyingMidtrans(true);
+    try {
+      const res = await syncMidtransStatusToOrder(orderId);
+      setMidtransCheck(res);
+      await loadOrder();
+      if (!silent) {
+        if (res.settled) {
+          toast('Status Midtrans terverifikasi LUNAS (Settlement).', 'success');
+        } else if (res.found) {
+          toast(`Status Midtrans saat ini: ${res.transactionStatus.toUpperCase()}.`, 'info');
+        } else {
+          toast(res.message || 'Status transaksi belum tersedia di Midtrans.', 'info');
+        }
+      }
+    } catch (err) {
+      if (!silent) {
+        toast(err instanceof Error ? err.message : 'Gagal memeriksa status Midtrans.', 'error');
+      }
+    } finally {
+      setVerifyingMidtrans(false);
+    }
+  };
+
   useEffect(() => {
     void refreshAccount();
   }, [refreshAccount]);
 
   useEffect(() => {
     void loadOrder();
+    if (user && orderId) {
+      void checkMidtransLive(true);
+    }
     // eslint-disable-next-line react-hooks/exhaustive-deps
   }, [user?.uid, orderId]);
 
@@ -232,9 +273,25 @@ export function PaymentResultPage({ status, onNavigate }: PaymentResultPageProps
                           ? 'Disetujui & Aktif'
                           : order.status === 'rejected'
                           ? 'Ditolak / Dibatalkan'
-                          : 'Menunggu Konfirmasi / Verifikasi'}
+                          : 'Menunggu Konfirmasi / Aktivasi'}
                       </dd>
                     </div>
+                    {(midtransCheck?.found || order.midtransTransactionStatus) && (
+                      <div className="flex flex-wrap items-baseline justify-between gap-2 border-t border-zinc-200 pt-2 dark:border-zinc-800">
+                        <dt className="text-zinc-500 dark:text-zinc-400">
+                          Verifikasi Langsung Midtrans
+                        </dt>
+                        <dd className="font-mono text-[11px] font-semibold uppercase text-emerald-700 dark:text-emerald-400">
+                          {midtransCheck?.found
+                            ? `${midtransCheck.transactionStatus}${
+                                midtransCheck.paymentType ? ` · ${midtransCheck.paymentType}` : ''
+                              }`
+                            : `${order.midtransTransactionStatus}${
+                                order.midtransPaymentType ? ` · ${order.midtransPaymentType}` : ''
+                              }`}
+                        </dd>
+                      </div>
+                    )}
                   </dl>
                 ) : (
                   <div className="mt-3 space-y-1.5 text-zinc-600 dark:text-zinc-400">
@@ -310,15 +367,21 @@ export function PaymentResultPage({ status, onNavigate }: PaymentResultPageProps
                   {orderId && user && (
                     <button
                       type="button"
-                      disabled={loadingOrder}
+                      disabled={loadingOrder || verifyingMidtrans}
                       onClick={() => {
                         void refreshAccount();
-                        void loadOrder();
+                        void checkMidtransLive(false);
                       }}
                       className="inline-flex h-10 items-center justify-center gap-1.5 rounded-lg border border-zinc-200 bg-white px-3.5 text-xs font-semibold text-zinc-700 transition-colors hover:bg-zinc-50 disabled:opacity-50 dark:border-zinc-700 dark:bg-zinc-900 dark:text-zinc-200 dark:hover:bg-zinc-800"
                     >
-                      <RefreshCw className={`h-3.5 w-3.5 ${loadingOrder ? 'animate-spin' : ''}`} />
-                      <span>Segarkan Status</span>
+                      <RefreshCw
+                        className={`h-3.5 w-3.5 ${
+                          loadingOrder || verifyingMidtrans ? 'animate-spin' : ''
+                        }`}
+                      />
+                      <span>
+                        {verifyingMidtrans ? 'Memverifikasi Midtrans...' : 'Cek Status Midtrans'}
+                      </span>
                     </button>
                   )}
                 </>

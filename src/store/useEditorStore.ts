@@ -76,12 +76,14 @@ interface EditorState {
   nudgeSelected: (dx: number, dy: number) => void;
   reorderElement: (id: string, direction: 'up' | 'down' | 'top' | 'bottom') => void;
   alignSelected: (alignment: 'left' | 'center-h' | 'right' | 'top' | 'center-v' | 'bottom') => void;
+  distributeSelected: (axis: 'horizontal' | 'vertical') => boolean;
   groupSelected: () => boolean;
   ungroupSelected: () => boolean;
+  restoreTemplateSnapshot: (snapshot: TemplateRecord) => void;
 
   // History (with persistence & state reconciliation)
-  undoTemplate: () => void;
-  redoTemplate: () => void;
+  undoTemplate: () => boolean;
+  redoTemplate: () => boolean;
 
   // Variable & Export settings
   updateVariable: (key: string, patch: Partial<VariableConfig>) => void;
@@ -110,10 +112,20 @@ function schedulePersist(getTemplate: () => TemplateRecord | null, setSaving: (v
   }, 350);
 }
 
+let lastCoalesce: { key: string; at: number } | null = null;
+const COALESCE_WINDOW_MS = 550;
+
+function serializeTemplateContent(tpl: TemplateRecord): string {
+  return JSON.stringify({ ...tpl, updatedAt: '' });
+}
+
 export const useEditorStore = create<EditorState>()(
   temporal(
     (set, get) => {
-      const mutateTemplate = (fn: (tpl: TemplateRecord) => TemplateRecord) => {
+      const mutateTemplate = (
+        fn: (tpl: TemplateRecord) => TemplateRecord,
+        options?: { coalesceKey?: string }
+      ) => {
         const current = get().template;
         if (!current) return;
         const draft = fn(structuredClone(current));
@@ -123,7 +135,35 @@ export const useEditorStore = create<EditorState>()(
           variables: syncedVariables,
           updatedAt: new Date().toISOString(),
         };
-        set({ template: nextTemplate });
+
+        // Abaikan mutasi no-op agar tidak mendorong snapshot duplikat ke riwayat Undo
+        if (serializeTemplateContent(current) === serializeTemplateContent(nextTemplate)) {
+          return;
+        }
+
+        const now = Date.now();
+        const temporalApi = useEditorStore.temporal.getState();
+        const shouldCoalesce = Boolean(
+          options?.coalesceKey &&
+            lastCoalesce &&
+            lastCoalesce.key === options.coalesceKey &&
+            now - lastCoalesce.at < COALESCE_WINDOW_MS &&
+            temporalApi.pastStates.length > 0
+        );
+
+        if (shouldCoalesce) {
+          temporalApi.pause();
+          try {
+            set({ template: nextTemplate });
+          } finally {
+            temporalApi.resume();
+          }
+          lastCoalesce = { key: options!.coalesceKey!, at: now };
+        } else {
+          set({ template: nextTemplate });
+          lastCoalesce = options?.coalesceKey ? { key: options.coalesceKey, at: now } : null;
+        }
+
         schedulePersist(() => get().template, (v) => set({ isSaving: v }));
       };
 
@@ -158,26 +198,34 @@ export const useEditorStore = create<EditorState>()(
             set({ isSaving: false });
           }
 
-          const tpl = await storageRepo.getTemplate(id);
-          if (!tpl) {
-            set({ template: null, isSaving: false });
-            return null;
+          const temporalApi = useEditorStore.temporal.getState();
+          lastCoalesce = null;
+          temporalApi.pause();
+          try {
+            const tpl = await storageRepo.getTemplate(id);
+            if (!tpl) {
+              set({ template: null, isSaving: false });
+              temporalApi.clear();
+              return null;
+            }
+            const synced: TemplateRecord = {
+              ...tpl,
+              variables: syncTemplateVariables(tpl.pages, tpl.variables),
+            };
+            set({
+              template: synced,
+              activePageIndex: 0,
+              selectedIds: [],
+              activeTab: 'design',
+              richTextSheetElementId: null,
+              isSaving: false,
+            });
+            // Clear undo history on template switch
+            temporalApi.clear();
+            return synced;
+          } finally {
+            temporalApi.resume();
           }
-          const synced: TemplateRecord = {
-            ...tpl,
-            variables: syncTemplateVariables(tpl.pages, tpl.variables),
-          };
-          set({
-            template: synced,
-            activePageIndex: 0,
-            selectedIds: [],
-            activeTab: 'design',
-            richTextSheetElementId: null,
-            isSaving: false,
-          });
-          // Clear undo history on template switch
-          useEditorStore.temporal.getState().clear();
-          return synced;
         },
 
         setActiveTab: (tab) => set({ activeTab: tab, selectedIds: [], richTextSheetElementId: null }),
@@ -385,22 +433,29 @@ export const useEditorStore = create<EditorState>()(
 
         updateElement: (id, updater) => {
           const pageIdx = get().activePageIndex;
-          mutateTemplate((tpl) => ({
-            ...tpl,
-            pages: tpl.pages.map((p) =>
-              p.index === pageIdx
-                ? {
-                    ...p,
-                    elements: p.elements.map((el) => {
-                      if (el.id !== id) return el;
-                      return typeof updater === 'function'
-                        ? updater(el)
-                        : ({ ...el, ...updater } as CanvasElement);
-                    }),
-                  }
-                : p
-            ),
-          }));
+          const coalesceKey =
+            typeof updater === 'function'
+              ? undefined
+              : `el:${pageIdx}:${id}:${Object.keys(updater).sort().join(',')}`;
+          mutateTemplate(
+            (tpl) => ({
+              ...tpl,
+              pages: tpl.pages.map((p) =>
+                p.index === pageIdx
+                  ? {
+                      ...p,
+                      elements: p.elements.map((el) => {
+                        if (el.id !== id) return el;
+                        return typeof updater === 'function'
+                          ? updater(el)
+                          : ({ ...el, ...updater } as CanvasElement);
+                      }),
+                    }
+                  : p
+              ),
+            }),
+            { coalesceKey }
+          );
         },
 
         updateMultipleElements: (updates) => {
@@ -501,21 +556,24 @@ export const useEditorStore = create<EditorState>()(
           const page = template.pages[activePageIndex];
           if (!page) return;
           const idSet = new Set(selectedIds);
-          mutateTemplate((t) => ({
-            ...t,
-            pages: t.pages.map((p) =>
-              p.index === activePageIndex
-                ? {
-                    ...p,
-                    elements: p.elements.map((el) =>
-                      idSet.has(el.id) && !el.locked
-                        ? { ...el, x: Math.round(el.x + dx), y: Math.round(el.y + dy) }
-                        : el
-                    ),
-                  }
-                : p
-            ),
-          }));
+          mutateTemplate(
+            (t) => ({
+              ...t,
+              pages: t.pages.map((p) =>
+                p.index === activePageIndex
+                  ? {
+                      ...p,
+                      elements: p.elements.map((el) =>
+                        idSet.has(el.id) && !el.locked
+                          ? { ...el, x: Math.round(el.x + dx), y: Math.round(el.y + dy) }
+                          : el
+                      ),
+                    }
+                  : p
+              ),
+            }),
+            { coalesceKey: `nudge:${activePageIndex}:${[...selectedIds].sort().join(',')}` }
+          );
         },
 
         reorderElement: (id, direction) => {
@@ -577,6 +635,64 @@ export const useEditorStore = create<EditorState>()(
           get().updateMultipleElements(updates);
         },
 
+        distributeSelected: (axis) => {
+          const { template, activePageIndex, selectedIds } = get();
+          if (!template || selectedIds.length < 3) return false;
+          const page = template.pages[activePageIndex];
+          if (!page) return false;
+          const idSet = new Set(selectedIds);
+          const targets = page.elements.filter((e) => idSet.has(e.id) && !e.locked);
+          if (targets.length < 3) return false;
+
+          if (axis === 'horizontal') {
+            const sorted = [...targets].sort((a, b) => a.x - b.x);
+            const first = sorted[0];
+            const last = sorted[sorted.length - 1];
+            const totalSpan = last.x + last.width - first.x;
+            const totalItemWidths = sorted.reduce((acc, el) => acc + el.width, 0);
+            const gap = (totalSpan - totalItemWidths) / (sorted.length - 1);
+
+            let cursorX = first.x;
+            const updates = sorted.map((el, idx) => {
+              if (idx === 0) {
+                cursorX = first.x + first.width + gap;
+                return { id: el.id, patch: { x: el.x } };
+              }
+              if (idx === sorted.length - 1) {
+                return { id: el.id, patch: { x: el.x } };
+              }
+              const nextX = Math.round(cursorX);
+              cursorX += el.width + gap;
+              return { id: el.id, patch: { x: nextX } };
+            });
+            get().updateMultipleElements(updates);
+            return true;
+          }
+
+          const sorted = [...targets].sort((a, b) => a.y - b.y);
+          const first = sorted[0];
+          const last = sorted[sorted.length - 1];
+          const totalSpan = last.y + last.height - first.y;
+          const totalItemHeights = sorted.reduce((acc, el) => acc + el.height, 0);
+          const gap = (totalSpan - totalItemHeights) / (sorted.length - 1);
+
+          let cursorY = first.y;
+          const updates = sorted.map((el, idx) => {
+            if (idx === 0) {
+              cursorY = first.y + first.height + gap;
+              return { id: el.id, patch: { y: el.y } };
+            }
+            if (idx === sorted.length - 1) {
+              return { id: el.id, patch: { y: el.y } };
+            }
+            const nextY = Math.round(cursorY);
+            cursorY += el.height + gap;
+            return { id: el.id, patch: { y: nextY } };
+          });
+          get().updateMultipleElements(updates);
+          return true;
+        },
+
         groupSelected: () => {
           const { template, activePageIndex, selectedIds } = get();
           if (!template || selectedIds.length < 2) return false;
@@ -611,13 +727,28 @@ export const useEditorStore = create<EditorState>()(
           return true;
         },
 
+        restoreTemplateSnapshot: (snapshot) => {
+          mutateTemplate((tpl) => {
+            const cloned = structuredClone(snapshot);
+            return {
+              ...tpl,
+              paper: cloned.paper,
+              pages: cloned.pages,
+              variables: cloned.variables,
+              exportSettings: cloned.exportSettings,
+            };
+          });
+          set({ activePageIndex: 0, selectedIds: [], richTextSheetElementId: null });
+        },
+
         undoTemplate: () => {
           const temporalState = useEditorStore.temporal.getState();
-          if (temporalState.pastStates.length === 0) return;
+          if (temporalState.pastStates.length === 0) return false;
+          lastCoalesce = null;
           temporalState.undo();
           const st = get();
           const tpl = st.template;
-          if (!tpl) return;
+          if (!tpl) return true;
           const nextPageIdx = Math.min(st.activePageIndex, Math.max(0, tpl.pages.length - 1));
           const pageElements = tpl.pages[nextPageIdx]?.elements ?? [];
           const validIds = new Set(pageElements.map((e) => e.id));
@@ -630,15 +761,17 @@ export const useEditorStore = create<EditorState>()(
                 : null,
           });
           schedulePersist(() => get().template, (v) => set({ isSaving: v }));
+          return true;
         },
 
         redoTemplate: () => {
           const temporalState = useEditorStore.temporal.getState();
-          if (temporalState.futureStates.length === 0) return;
+          if (temporalState.futureStates.length === 0) return false;
+          lastCoalesce = null;
           temporalState.redo();
           const st = get();
           const tpl = st.template;
-          if (!tpl) return;
+          if (!tpl) return true;
           const nextPageIdx = Math.min(st.activePageIndex, Math.max(0, tpl.pages.length - 1));
           const pageElements = tpl.pages[nextPageIdx]?.elements ?? [];
           const validIds = new Set(pageElements.map((e) => e.id));
@@ -651,6 +784,7 @@ export const useEditorStore = create<EditorState>()(
                 : null,
           });
           schedulePersist(() => get().template, (v) => set({ isSaving: v }));
+          return true;
         },
 
         updateVariable: (key, patch) => {
@@ -716,6 +850,7 @@ export const useEditorStore = create<EditorState>()(
     {
       limit: 50,
       partialize: (state) => ({ template: state.template }),
+      equality: (pastState, currentState) => pastState.template === currentState.template,
     }
   )
 );

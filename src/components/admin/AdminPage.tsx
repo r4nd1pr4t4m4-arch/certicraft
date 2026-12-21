@@ -16,6 +16,7 @@ import {
   Copy,
   Globe,
   EyeOff,
+  Banknote,
 } from 'lucide-react';
 import { AppHeader } from '@/src/components/layout/AppHeader';
 import { AppFooter } from '@/src/components/layout/AppFooter';
@@ -25,6 +26,8 @@ import { useUiStore } from '@/src/store/useThemeStore';
 import type {
   AccountDeletionRequestRecord,
   CouponRecord,
+  CreatorPayoutRecord,
+  CreatorPayoutStatus,
   LegalConfig,
   PaymentRequestRecord,
   PricingConfig,
@@ -61,8 +64,21 @@ import {
   adminListAllPublicTemplates,
   adminModeratePublicTemplate,
 } from '@/src/lib/cloud/public-gallery-service';
+import {
+  adminListCreatorPayouts,
+  adminProcessCreatorPayout,
+  syncMidtransStatusToOrder,
+} from '@/src/lib/cloud/v3-service';
 
-type AdminTab = 'payments' | 'gallery' | 'vouchers' | 'pricing' | 'legal' | 'referrals' | 'customers';
+type AdminTab =
+  | 'payments'
+  | 'payouts'
+  | 'gallery'
+  | 'vouchers'
+  | 'pricing'
+  | 'legal'
+  | 'referrals'
+  | 'customers';
 
 interface AdminPageProps {
   onNavigate: (path: string) => void;
@@ -77,6 +93,9 @@ export function AdminPage({ onNavigate }: AdminPageProps) {
 
   // Data states
   const [payments, setPayments] = useState<PaymentRequestRecord[]>([]);
+  const [payouts, setPayouts] = useState<CreatorPayoutRecord[]>([]);
+  const [payoutNoteDraft, setPayoutNoteDraft] = useState<Record<string, string>>({});
+  const [syncingMidtransAll, setSyncingMidtransAll] = useState(false);
   const [publicTemplates, setPublicTemplates] = useState<PublicTemplateRecord[]>([]);
   const [galleryFilter, setGalleryFilter] = useState<'all' | PublicTemplateStatus>('pending_review');
   const [rejectGalleryTarget, setRejectGalleryTarget] = useState<PublicTemplateRecord | null>(null);
@@ -133,8 +152,9 @@ export function AdminPage({ onNavigate }: AdminPageProps) {
     if (!isAdmin) return;
     setLoading(true);
     try {
-      const [p, g, v, c, r, d, u] = await Promise.all([
+      const [p, py, g, v, c, r, d, u] = await Promise.all([
         adminListPaymentRequests(),
+        adminListCreatorPayouts(),
         adminListAllPublicTemplates(),
         adminListVouchers(),
         adminListCoupons(),
@@ -143,6 +163,7 @@ export function AdminPage({ onNavigate }: AdminPageProps) {
         adminListCustomers(),
       ]);
       setPayments(p);
+      setPayouts(py);
       setPublicTemplates(g);
       setVouchers(v);
       setCoupons(c);
@@ -184,6 +205,7 @@ export function AdminPage({ onNavigate }: AdminPageProps) {
   }
 
   const pendingPaymentsCount = payments.filter((p) => p.status === 'pending').length;
+  const pendingPayoutsCount = payouts.filter((p) => p.status === 'pending' || p.status === 'processing').length;
   const pendingGalleryCount = publicTemplates.filter((t) => t.status === 'pending_review').length;
   const pendingDeletionsCount = deletions.filter((d) => d.status === 'pending').length;
 
@@ -247,6 +269,87 @@ export function AdminPage({ onNavigate }: AdminPageProps) {
       await loadAllAdminData();
     } catch (err) {
       toast(err instanceof Error ? err.message : 'Gagal menolak pesanan.', 'error');
+    } finally {
+      setBusyId(null);
+    }
+  };
+
+  const handleCheckMidtransOrder = async (req: PaymentRequestRecord) => {
+    setBusyId(req.id);
+    try {
+      const res = await syncMidtransStatusToOrder(req.id);
+      if (!res.configured) {
+        toast('MIDTRANS_SERVER_KEY belum dikonfigurasi di server.', 'error');
+      } else if (!res.found) {
+        toast(`Transaksi ${req.id} belum ditemukan di Midtrans.`, 'info');
+      } else if (res.settled) {
+        toast(
+          `Midtrans mengonfirmasi LUNAS (${res.transactionStatus}). Anda dapat klik Setujui untuk mengaktifkan.`,
+          'success'
+        );
+      } else {
+        toast(
+          `Status Midtrans ${req.id}: ${res.transactionStatus}.`,
+          'info'
+        );
+      }
+      await loadAllAdminData();
+    } catch (err) {
+      toast(err instanceof Error ? err.message : 'Gagal memeriksa status Midtrans.', 'error');
+    } finally {
+      setBusyId(null);
+    }
+  };
+
+  const handleSyncAllMidtrans = async () => {
+    const targets = payments.filter((p) => p.status === 'pending' && p.method === 'midtrans');
+    if (targets.length === 0) {
+      toast('Tidak ada pesanan Midtrans pending untuk disinkronkan.', 'info');
+      return;
+    }
+    setSyncingMidtransAll(true);
+    let settledCount = 0;
+    try {
+      for (const req of targets) {
+        try {
+          const res = await syncMidtransStatusToOrder(req.id);
+          if (res.settled) settledCount++;
+        } catch {
+          // Continue syncing remaining orders
+        }
+      }
+      await loadAllAdminData();
+      toast(
+        `Sinkronisasi selesai untuk ${targets.length} pesanan Midtrans (${settledCount} terkonfirmasi lunas).`,
+        settledCount > 0 ? 'success' : 'info'
+      );
+    } finally {
+      setSyncingMidtransAll(false);
+    }
+  };
+
+  const handleProcessPayout = async (
+    payout: CreatorPayoutRecord,
+    nextStatus: CreatorPayoutStatus
+  ) => {
+    setBusyId(payout.id);
+    try {
+      await adminProcessCreatorPayout({
+        payout,
+        nextStatus,
+        adminNote: payoutNoteDraft[payout.id]?.trim() || undefined,
+      });
+      toast(
+        nextStatus === 'rejected'
+          ? `Pencairan ${payout.id} ditolak & saldo otomatis dikembalikan ke kreator.`
+          : nextStatus === 'completed'
+            ? `Pencairan ${payout.id} ditandai selesai ditransfer.`
+            : `Pencairan ${payout.id} ditandai sedang diproses.`,
+        nextStatus === 'rejected' ? 'info' : 'success'
+      );
+      await loadAllAdminData();
+    } catch (err) {
+      toast(err instanceof Error ? err.message : 'Gagal memproses pencairan.', 'error');
     } finally {
       setBusyId(null);
     }
@@ -372,6 +475,7 @@ export function AdminPage({ onNavigate }: AdminPageProps) {
 
   const tabs: Array<{ id: AdminTab; label: string; icon: React.ComponentType<{ className?: string }>; badge?: number }> = [
     { id: 'payments', label: 'Pembayaran & Top-Up', icon: CreditCard, badge: pendingPaymentsCount },
+    { id: 'payouts', label: 'Pencairan Kreator', icon: Banknote, badge: pendingPayoutsCount },
     { id: 'gallery', label: 'Kurasi Galeri', icon: Globe, badge: pendingGalleryCount },
     { id: 'vouchers', label: 'Voucher & Kupon', icon: Ticket },
     { id: 'pricing', label: 'Harga & Kuota Cloud', icon: Sliders },
@@ -453,14 +557,25 @@ export function AdminPage({ onNavigate }: AdminPageProps) {
         {/* TAB 1: PAYMENTS */}
         {activeTab === 'payments' && (
           <section className="mt-6 rounded-xl border border-zinc-200 bg-white p-5 dark:border-zinc-800 dark:bg-zinc-900">
-            <h2 className="text-sm font-bold">
-              Antrean Pesanan Langganan, Add-On &amp; Top-Up ({payments.length})
-            </h2>
+            <div className="flex flex-wrap items-center justify-between gap-3">
+              <h2 className="text-sm font-bold">
+                Antrean Pesanan Langganan, Add-On &amp; Top-Up ({payments.length})
+              </h2>
+              <button
+                type="button"
+                disabled={syncingMidtransAll}
+                onClick={() => void handleSyncAllMidtrans()}
+                className="inline-flex h-8 items-center gap-1.5 rounded-lg border border-indigo-200 bg-indigo-50 px-3 text-xs font-semibold text-indigo-700 hover:bg-indigo-100 disabled:opacity-50 dark:border-indigo-900/60 dark:bg-indigo-950/40 dark:text-indigo-300"
+              >
+                <RefreshCw className={`h-3.5 w-3.5 ${syncingMidtransAll ? 'animate-spin' : ''}`} />
+                <span>{syncingMidtransAll ? 'Menyinkronkan...' : 'Sinkronkan Semua Midtrans'}</span>
+              </button>
+            </div>
             {payments.length === 0 ? (
               <p className="mt-4 text-xs text-zinc-500">Belum ada transaksi tercatat.</p>
             ) : (
               <div className="mt-4 overflow-x-auto">
-                <table className="w-full min-w-[760px] border-collapse text-left text-xs">
+                <table className="w-full min-w-[820px] border-collapse text-left text-xs">
                   <thead>
                     <tr className="border-b border-zinc-200 text-zinc-500 dark:border-zinc-800">
                       <th className="pb-2.5 font-semibold">ID &amp; Waktu</th>
@@ -473,89 +588,219 @@ export function AdminPage({ onNavigate }: AdminPageProps) {
                     </tr>
                   </thead>
                   <tbody className="divide-y divide-zinc-200 dark:divide-zinc-800">
-                    {payments.map((p) => (
-                      <tr key={p.id}>
-                        <td className="py-3 pr-3 font-mono text-[11px]">
-                          <div>{p.id}</div>
-                          <div className="text-zinc-500">
-                            {new Date(p.createdAt).toLocaleString('id-ID')}
-                          </div>
-                        </td>
-                        <td className="py-3 pr-3">
-                          <div className="font-medium">{p.userName || '—'}</div>
-                          <div className="text-[11px] text-zinc-500">{p.userEmail}</div>
-                        </td>
-                        <td className="py-3 pr-3">
-                          {p.kind === 'wallet_topup'
-                            ? 'Top-Up Saldo'
-                            : p.kind === 'storage_addon'
-                              ? `Add-On +${p.addonMb} MB`
-                              : p.kind === 'template_purchase'
-                                ? `Beli Template: ${p.publicTemplateTitle || p.publicTemplateId || 'Galeri'}`
-                                : `${p.targetTier === 'institution' ? 'Instansi' : 'Pro'} (${p.billingCycle === 'yearly' ? 'Thn' : 'Bln'})`}
-                          {p.couponCode && (
-                            <div className="font-mono text-[10px] text-emerald-600">
-                              Kupon: {p.couponCode}
+                    {payments.map((p) => {
+                      const mtStatus = (p.midtransTransactionStatus || '').toLowerCase();
+                      const isMidtransSettled = mtStatus === 'settlement' || mtStatus === 'capture';
+                      return (
+                        <tr key={p.id}>
+                          <td className="py-3 pr-3 font-mono text-[11px]">
+                            <div>{p.id}</div>
+                            <div className="text-zinc-500">
+                              {new Date(p.createdAt).toLocaleString('id-ID')}
                             </div>
-                          )}
-                        </td>
-                        <td className="py-3 pr-3 font-mono tabular-nums">
-                          <div className="font-semibold">{formatIdr(p.finalPayableIdr)}</div>
-                          {p.walletUsedIdr > 0 && (
-                            <div className="text-[10px] text-indigo-600">
-                              Saldo: {formatIdr(p.walletUsedIdr)}
-                            </div>
-                          )}
-                        </td>
-                        <td className="py-3 pr-3 text-[11px]">
-                          <div>{p.method}</div>
-                          {p.paymentReference && (
-                            <div className="max-w-[140px] truncate text-zinc-500">
-                              {p.paymentReference}
-                            </div>
-                          )}
-                        </td>
-                        <td className="py-3 pr-3 font-semibold">
-                          <span
-                            className={
-                              p.status === 'approved'
-                                ? 'text-emerald-600 dark:text-emerald-400'
-                                : p.status === 'rejected'
-                                  ? 'text-red-600 dark:text-red-400'
-                                  : 'text-amber-600 dark:text-amber-400'
-                            }
-                          >
-                            {p.status}
-                          </span>
-                        </td>
-                        <td className="py-3 text-right">
-                          {p.status === 'pending' && (
-                            <div className="inline-flex items-center gap-1.5">
-                              <button
-                                type="button"
-                                disabled={busyId === p.id}
-                                onClick={() => handleApproveOrder(p)}
-                                className="inline-flex h-8 items-center gap-1 rounded-md bg-emerald-600 px-2.5 text-[11px] font-semibold text-white hover:bg-emerald-700 disabled:opacity-50"
+                          </td>
+                          <td className="py-3 pr-3">
+                            <div className="font-medium">{p.userName || '—'}</div>
+                            <div className="text-[11px] text-zinc-500">{p.userEmail}</div>
+                          </td>
+                          <td className="py-3 pr-3">
+                            {p.kind === 'wallet_topup'
+                              ? 'Top-Up Saldo'
+                              : p.kind === 'storage_addon'
+                                ? `Add-On +${p.addonMb} MB`
+                                : p.kind === 'template_purchase'
+                                  ? `Beli Template: ${p.publicTemplateTitle || p.publicTemplateId || 'Galeri'}`
+                                  : `${p.targetTier === 'institution' ? 'Instansi' : 'Pro'} (${p.billingCycle === 'yearly' ? 'Thn' : 'Bln'})`}
+                            {p.couponCode && (
+                              <div className="font-mono text-[10px] text-emerald-600">
+                                Kupon: {p.couponCode}
+                              </div>
+                            )}
+                          </td>
+                          <td className="py-3 pr-3 font-mono tabular-nums">
+                            <div className="font-semibold">{formatIdr(p.finalPayableIdr)}</div>
+                            {p.walletUsedIdr > 0 && (
+                              <div className="text-[10px] text-indigo-600">
+                                Saldo: {formatIdr(p.walletUsedIdr)}
+                              </div>
+                            )}
+                          </td>
+                          <td className="py-3 pr-3 text-[11px]">
+                            <div>{p.method}</div>
+                            {p.paymentReference && (
+                              <div className="max-w-[140px] truncate text-zinc-500">
+                                {p.paymentReference}
+                              </div>
+                            )}
+                            {p.midtransTransactionStatus && (
+                              <div
+                                className={`font-mono font-semibold ${
+                                  isMidtransSettled
+                                    ? 'text-emerald-600 dark:text-emerald-400'
+                                    : 'text-amber-600 dark:text-amber-400'
+                                }`}
                               >
-                                <Check className="h-3 w-3" />
-                                <span>Setujui</span>
-                              </button>
-                              <button
-                                type="button"
-                                disabled={busyId === p.id}
-                                onClick={() => handleRejectOrder(p)}
-                                className="inline-flex h-8 items-center gap-1 rounded-md border border-red-200 px-2.5 text-[11px] font-semibold text-red-600 hover:bg-red-50 disabled:opacity-50 dark:border-red-900/50"
-                              >
-                                <X className="h-3 w-3" />
-                                <span>Tolak</span>
-                              </button>
-                            </div>
-                          )}
-                        </td>
-                      </tr>
-                    ))}
+                                MT: {p.midtransTransactionStatus}
+                                {p.midtransPaymentType ? ` (${p.midtransPaymentType})` : ''}
+                              </div>
+                            )}
+                          </td>
+                          <td className="py-3 pr-3 font-semibold">
+                            <span
+                              className={
+                                p.status === 'approved'
+                                  ? 'text-emerald-600 dark:text-emerald-400'
+                                  : p.status === 'rejected'
+                                    ? 'text-red-600 dark:text-red-400'
+                                    : 'text-amber-600 dark:text-amber-400'
+                              }
+                            >
+                              {p.status}
+                            </span>
+                          </td>
+                          <td className="py-3 text-right">
+                            {p.status === 'pending' && (
+                              <div className="inline-flex flex-wrap items-center justify-end gap-1.5">
+                                {p.method === 'midtrans' && (
+                                  <button
+                                    type="button"
+                                    disabled={busyId === p.id}
+                                    onClick={() => handleCheckMidtransOrder(p)}
+                                    title="Cek status pembayaran langsung ke Midtrans Core API"
+                                    className="inline-flex h-8 items-center gap-1 rounded-md border border-indigo-200 bg-indigo-50 px-2.5 text-[11px] font-semibold text-indigo-700 hover:bg-indigo-100 disabled:opacity-50 dark:border-indigo-900/60 dark:bg-indigo-950/40 dark:text-indigo-300"
+                                  >
+                                    <RefreshCw className={`h-3 w-3 ${busyId === p.id ? 'animate-spin' : ''}`} />
+                                    <span>Cek Status</span>
+                                  </button>
+                                )}
+                                <button
+                                  type="button"
+                                  disabled={busyId === p.id}
+                                  onClick={() => handleApproveOrder(p)}
+                                  className="inline-flex h-8 items-center gap-1 rounded-md bg-emerald-600 px-2.5 text-[11px] font-semibold text-white hover:bg-emerald-700 disabled:opacity-50"
+                                >
+                                  <Check className="h-3 w-3" />
+                                  <span>{isMidtransSettled ? 'Aktifkan (Lunas)' : 'Setujui'}</span>
+                                </button>
+                                <button
+                                  type="button"
+                                  disabled={busyId === p.id}
+                                  onClick={() => handleRejectOrder(p)}
+                                  className="inline-flex h-8 items-center gap-1 rounded-md border border-red-200 px-2.5 text-[11px] font-semibold text-red-600 hover:bg-red-50 disabled:opacity-50 dark:border-red-900/50"
+                                >
+                                  <X className="h-3 w-3" />
+                                  <span>Tolak</span>
+                                </button>
+                              </div>
+                            )}
+                          </td>
+                        </tr>
+                      );
+                    })}
                   </tbody>
                 </table>
+              </div>
+            )}
+          </section>
+        )}
+
+        {/* TAB 1A: CREATOR PAYOUTS */}
+        {activeTab === 'payouts' && (
+          <section className="mt-6 rounded-xl border border-zinc-200 bg-white p-5 dark:border-zinc-800 dark:bg-zinc-900">
+            <h2 className="text-sm font-bold">
+              Antrean Pencairan Komisi Kreator ({payouts.length})
+            </h2>
+            <p className="mt-0.5 text-xs text-zinc-500 dark:text-zinc-400">
+              Jika tiket ditolak, sistem secara atomik mengembalikan saldo utuh ke Dompet kreator.
+            </p>
+            {payouts.length === 0 ? (
+              <p className="mt-4 text-xs text-zinc-500">Belum ada pengajuan pencairan komisi.</p>
+            ) : (
+              <div className="mt-4 divide-y divide-zinc-200 text-xs dark:divide-zinc-800">
+                {payouts.map((py) => (
+                  <div
+                    key={py.id}
+                    className="flex flex-col gap-3 py-4 lg:flex-row lg:items-center lg:justify-between"
+                  >
+                    <div className="min-w-0 space-y-1">
+                      <div className="flex flex-wrap items-center gap-2">
+                        <span className="font-mono text-sm font-bold tabular-nums">
+                          {formatIdr(py.amountIdr)}
+                        </span>
+                        <span className="font-semibold text-zinc-800 dark:text-zinc-200">
+                          {py.creatorName}
+                        </span>
+                        <span className="text-zinc-500">({py.creatorEmail})</span>
+                      </div>
+                      <div className="text-[11px] text-zinc-600 dark:text-zinc-400">
+                        {py.channel === 'bank' ? 'Bank' : 'E-Wallet'}: <strong>{py.providerName}</strong>{' '}
+                        · <span className="font-mono">{py.accountNumber}</span> · a.n.{' '}
+                        <strong>{py.accountHolder}</strong>
+                      </div>
+                      <div className="text-[11px] text-zinc-500 tabular-nums">
+                        {new Date(py.createdAt).toLocaleString('id-ID')} · Status:{' '}
+                        <strong
+                          className={
+                            py.status === 'completed'
+                              ? 'text-emerald-600 dark:text-emerald-400'
+                              : py.status === 'rejected'
+                                ? 'text-red-600 dark:text-red-400'
+                                : py.status === 'processing'
+                                  ? 'text-indigo-600 dark:text-indigo-400'
+                                  : 'text-amber-600 dark:text-amber-400'
+                          }
+                        >
+                          {py.status}
+                        </strong>
+                        {py.adminNote ? ` · Catatan: ${py.adminNote}` : ''}
+                      </div>
+                    </div>
+
+                    {(py.status === 'pending' || py.status === 'processing') && (
+                      <div className="flex flex-col gap-2 sm:flex-row sm:items-center">
+                        <input
+                          type="text"
+                          value={payoutNoteDraft[py.id] ?? ''}
+                          onChange={(e) =>
+                            setPayoutNoteDraft((prev) => ({ ...prev, [py.id]: e.target.value }))
+                          }
+                          placeholder="Catatan / ref transfer (opsional)"
+                          className="h-8 w-full rounded-md border border-zinc-200 bg-white px-2.5 text-[11px] sm:w-52 dark:border-zinc-700 dark:bg-zinc-950"
+                        />
+                        <div className="flex shrink-0 flex-wrap items-center gap-1.5">
+                          {py.status === 'pending' && (
+                            <button
+                              type="button"
+                              disabled={busyId === py.id}
+                              onClick={() => handleProcessPayout(py, 'processing')}
+                              className="h-8 rounded-md border border-indigo-200 bg-indigo-50 px-2.5 text-[11px] font-semibold text-indigo-700 hover:bg-indigo-100 disabled:opacity-50 dark:border-indigo-900/60 dark:bg-indigo-950/40 dark:text-indigo-300"
+                            >
+                              Proses
+                            </button>
+                          )}
+                          <button
+                            type="button"
+                            disabled={busyId === py.id}
+                            onClick={() => handleProcessPayout(py, 'completed')}
+                            className="inline-flex h-8 items-center gap-1 rounded-md bg-emerald-600 px-2.5 text-[11px] font-semibold text-white hover:bg-emerald-700 disabled:opacity-50"
+                          >
+                            <Check className="h-3 w-3" />
+                            <span>Selesai Transfer</span>
+                          </button>
+                          <button
+                            type="button"
+                            disabled={busyId === py.id}
+                            onClick={() => handleProcessPayout(py, 'rejected')}
+                            className="inline-flex h-8 items-center gap-1 rounded-md border border-red-200 px-2.5 text-[11px] font-semibold text-red-600 hover:bg-red-50 disabled:opacity-50 dark:border-red-900/50"
+                          >
+                            <X className="h-3 w-3" />
+                            <span>Tolak &amp; Refund</span>
+                          </button>
+                        </div>
+                      </div>
+                    )}
+                  </div>
+                ))}
               </div>
             )}
           </section>
@@ -1235,7 +1480,7 @@ export function AdminPage({ onNavigate }: AdminPageProps) {
                   IP Lock permanen) dan bagi hasil template publik Berbayar.
                 </p>
               </div>
-              <div className="grid grid-cols-1 gap-3 sm:grid-cols-2 lg:grid-cols-5">
+              <div className="grid grid-cols-1 gap-3 sm:grid-cols-2 lg:grid-cols-3">
                 <NumInput
                   label="Insentif Gratis / Pemakai Pro (Rp)"
                   value={pricingDraft.freeTemplateCommissionIdr}
@@ -1272,6 +1517,16 @@ export function AdminPage({ onNavigate }: AdminPageProps) {
                   value={pricingDraft.paidTemplateMaxPriceIdr}
                   onChange={(v) =>
                     setPricingDraft({ ...pricingDraft, paidTemplateMaxPriceIdr: v })
+                  }
+                />
+                <NumInput
+                  label="Minimum Pencairan Kreator (Rp)"
+                  value={pricingDraft.minCreatorPayoutIdr ?? 50000}
+                  onChange={(v) =>
+                    setPricingDraft({
+                      ...pricingDraft,
+                      minCreatorPayoutIdr: Math.min(5000000, Math.max(10000, v)),
+                    })
                   }
                 />
               </div>

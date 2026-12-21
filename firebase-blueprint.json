@@ -36,6 +36,7 @@
         "paidTemplateCreatorSharePct": { "type": "number" },
         "paidTemplateMinPriceIdr": { "type": "number" },
         "paidTemplateMaxPriceIdr": { "type": "number" },
+        "minCreatorPayoutIdr": { "type": "number" },
         "updatedAt": { "type": "string", "maxLength": 64 }
       },
       "required": [
@@ -189,7 +190,7 @@
       "properties": {
         "id": { "type": "string", "maxLength": 128 },
         "uid": { "type": "string", "maxLength": 128 },
-        "type": { "type": "string", "enum": ["topup", "referral_commission", "creator_commission", "template_purchase", "subscription_payment", "addon_payment", "admin_adjustment"] },
+        "type": { "type": "string", "enum": ["topup", "referral_commission", "creator_commission", "creator_payout", "creator_payout_refund", "template_purchase", "subscription_payment", "addon_payment", "admin_adjustment"] },
         "amountIdr": { "type": "number" },
         "description": { "type": "string", "maxLength": 240 },
         "referenceId": { "type": "string", "maxLength": 128 },
@@ -261,6 +262,9 @@
         "status": { "type": "string", "enum": ["pending", "approved", "rejected"] },
         "paymentReference": { "type": "string", "maxLength": 200 },
         "adminNote": { "type": "string", "maxLength": 300 },
+        "midtransTransactionStatus": { "type": "string", "maxLength": 48 },
+        "midtransPaymentType": { "type": "string", "maxLength": 64 },
+        "midtransVerifiedAt": { "type": "string", "maxLength": 64 },
         "createdAt": { "type": "string", "maxLength": 64 },
         "updatedAt": { "type": "string", "maxLength": 64 }
       },
@@ -341,8 +345,15 @@
         "issuerLogoDataUrl": { "type": "string", "maxLength": 120000 },
         "portalSlug": { "type": "string", "maxLength": 80 },
         "allowPdfDownload": { "type": "boolean" },
+        "requireAccessCode": { "type": "boolean" },
+        "accessCodeHint": { "type": "string", "maxLength": 120 },
+        "defaultValidUntil": { "type": "string", "maxLength": 64 },
+        "customDomain": { "type": "string", "maxLength": 160 },
         "totalIssued": { "type": "number" },
         "revokedCount": { "type": "number" },
+        "totalScans": { "type": "number" },
+        "totalDownloads": { "type": "number" },
+        "totalDelivered": { "type": "number" },
         "sizeBytes": { "type": "number" },
         "createdAt": { "type": "string", "maxLength": 64 },
         "updatedAt": { "type": "string", "maxLength": 64 }
@@ -361,6 +372,10 @@
         "issuerName": { "type": "string", "maxLength": 160 },
         "issuerLogoDataUrl": { "type": "string", "maxLength": 120000 },
         "allowPdfDownload": { "type": "boolean" },
+        "requireAccessCode": { "type": "boolean" },
+        "accessCodeHint": { "type": "string", "maxLength": 120 },
+        "defaultValidUntil": { "type": "string", "maxLength": 64 },
+        "customDomain": { "type": "string", "maxLength": 160 },
         "templateSnapshot": { "type": "object" },
         "createdAt": { "type": "string", "maxLength": 64 },
         "updatedAt": { "type": "string", "maxLength": 64 }
@@ -382,9 +397,20 @@
         "issuerName": { "type": "string", "maxLength": 160 },
         "issuerLogoDataUrl": { "type": "string", "maxLength": 120000 },
         "issueDate": { "type": "string", "maxLength": 64 },
+        "validUntil": { "type": "string", "maxLength": 64 },
         "status": { "type": "string", "enum": ["active", "revoked"] },
         "revokedReason": { "type": "string", "maxLength": 240 },
+        "revokedAt": { "type": "string", "maxLength": 64 },
         "allowPdfDownload": { "type": "boolean" },
+        "scanCount": { "type": "number" },
+        "downloadCount": { "type": "number" },
+        "lastScannedAt": { "type": "string", "maxLength": 64 },
+        "lastDownloadedAt": { "type": "string", "maxLength": 64 },
+        "deliveryStatus": { "type": "string", "enum": ["unsent", "sent", "opened", "downloaded"] },
+        "deliveryChannel": { "type": "string", "enum": ["whatsapp", "email", "portal"] },
+        "recipientPhone": { "type": "string", "maxLength": 32 },
+        "recipientEmail": { "type": "string", "maxLength": 160 },
+        "lastDeliveredAt": { "type": "string", "maxLength": 64 },
         "publicValues": { "type": "object" },
         "createdAt": { "type": "string", "maxLength": 64 },
         "updatedAt": { "type": "string", "maxLength": 64 }
@@ -424,8 +450,11 @@
         "rejectionReason": { "type": "string", "maxLength": 300 },
         "usageCount": { "type": "number" },
         "purchaseCount": { "type": "number" },
+        "viewCount": { "type": "number" },
         "totalEarnedIdr": { "type": "number" },
         "monthlyEarnedMap": { "type": "object" },
+        "monthlyViewsMap": { "type": "object" },
+        "monthlyUsageMap": { "type": "object" },
         "paperLabel": { "type": "string", "maxLength": 60 },
         "pageCount": { "type": "number" },
         "createdAt": { "type": "string", "maxLength": 64 },
@@ -477,6 +506,156 @@
         "createdAt": { "type": "string", "maxLength": 64 }
       },
       "required": ["id", "publicTemplateId", "ipHash", "createdAt"]
+    },
+    "BrandKit": {
+      "title": "BrandKit",
+      "description": "Institutional/Pro reusable brand palette, typography, and official logo/stamp/signature assets.",
+      "type": "object",
+      "properties": {
+        "id": { "type": "string", "maxLength": 128 },
+        "ownerUid": { "type": "string", "maxLength": 128 },
+        "workspaceId": { "type": "string", "maxLength": 128 },
+        "orgName": { "type": "string", "maxLength": 160 },
+        "primaryColor": { "type": "string", "maxLength": 24 },
+        "secondaryColor": { "type": "string", "maxLength": 24 },
+        "accentColor": { "type": "string", "maxLength": 24 },
+        "headingFont": { "type": "string", "maxLength": 80 },
+        "bodyFont": { "type": "string", "maxLength": 80 },
+        "assets": { "type": "array" },
+        "updatedAt": { "type": "string", "maxLength": 64 }
+      },
+      "required": ["id", "ownerUid", "orgName", "primaryColor", "secondaryColor", "accentColor", "headingFont", "bodyFont", "assets", "updatedAt"]
+    },
+    "Workspace": {
+      "title": "Workspace",
+      "description": "Institutional multi-operator workspace container.",
+      "type": "object",
+      "properties": {
+        "id": { "type": "string", "maxLength": 128 },
+        "ownerUid": { "type": "string", "maxLength": 128 },
+        "name": { "type": "string", "maxLength": 160 },
+        "description": { "type": "string", "maxLength": 300 },
+        "memberEmails": { "type": "array" },
+        "createdAt": { "type": "string", "maxLength": 64 },
+        "updatedAt": { "type": "string", "maxLength": 64 }
+      },
+      "required": ["id", "ownerUid", "name", "memberEmails", "createdAt", "updatedAt"]
+    },
+    "WorkspaceMember": {
+      "title": "WorkspaceMember",
+      "description": "Role-based member invitation and assignment inside an institutional workspace.",
+      "type": "object",
+      "properties": {
+        "id": { "type": "string", "maxLength": 128 },
+        "workspaceId": { "type": "string", "maxLength": 128 },
+        "ownerUid": { "type": "string", "maxLength": 128 },
+        "uid": { "type": "string", "maxLength": 128 },
+        "email": { "type": "string", "maxLength": 160 },
+        "displayName": { "type": "string", "maxLength": 120 },
+        "role": { "type": "string", "enum": ["owner", "admin", "designer", "operator", "approver"] },
+        "status": { "type": "string", "enum": ["invited", "active"] },
+        "invitedBy": { "type": "string", "maxLength": 128 },
+        "createdAt": { "type": "string", "maxLength": 64 },
+        "updatedAt": { "type": "string", "maxLength": 64 }
+      },
+      "required": ["id", "workspaceId", "ownerUid", "email", "role", "status", "invitedBy", "createdAt", "updatedAt"]
+    },
+    "BatchApprovalRequest": {
+      "title": "BatchApprovalRequest",
+      "description": "Pre-issuance approval workflow ticket for institutional batches.",
+      "type": "object",
+      "properties": {
+        "id": { "type": "string", "maxLength": 128 },
+        "workspaceId": { "type": "string", "maxLength": 128 },
+        "ownerUid": { "type": "string", "maxLength": 128 },
+        "requesterUid": { "type": "string", "maxLength": 128 },
+        "requesterName": { "type": "string", "maxLength": 120 },
+        "templateId": { "type": "string", "maxLength": 128 },
+        "templateName": { "type": "string", "maxLength": 160 },
+        "eventTitle": { "type": "string", "maxLength": 200 },
+        "issuerName": { "type": "string", "maxLength": 160 },
+        "recipientCount": { "type": "number" },
+        "validUntil": { "type": "string", "maxLength": 64 },
+        "requireAccessCode": { "type": "boolean" },
+        "status": { "type": "string", "enum": ["pending_approval", "approved", "revision_requested"] },
+        "reviewerUid": { "type": "string", "maxLength": 128 },
+        "reviewerName": { "type": "string", "maxLength": 120 },
+        "reviewNote": { "type": "string", "maxLength": 300 },
+        "createdAt": { "type": "string", "maxLength": 64 },
+        "updatedAt": { "type": "string", "maxLength": 64 }
+      },
+      "required": ["id", "workspaceId", "ownerUid", "requesterUid", "requesterName", "templateId", "templateName", "eventTitle", "issuerName", "recipientCount", "status", "createdAt", "updatedAt"]
+    },
+    "CustomDomain": {
+      "title": "CustomDomain",
+      "description": "Custom verification subdomain configuration and DNS verification record for Institution accounts.",
+      "type": "object",
+      "properties": {
+        "id": { "type": "string", "maxLength": 128 },
+        "ownerUid": { "type": "string", "maxLength": 128 },
+        "workspaceId": { "type": "string", "maxLength": 128 },
+        "hostname": { "type": "string", "maxLength": 160 },
+        "txtToken": { "type": "string", "maxLength": 128 },
+        "dnsStatus": { "type": "string", "enum": ["pending", "verified", "failed"] },
+        "lastCheckMessage": { "type": "string", "maxLength": 300 },
+        "verifiedAt": { "type": "string", "maxLength": 64 },
+        "createdAt": { "type": "string", "maxLength": 64 },
+        "updatedAt": { "type": "string", "maxLength": 64 }
+      },
+      "required": ["id", "ownerUid", "hostname", "txtToken", "dnsStatus", "createdAt", "updatedAt"]
+    },
+    "TemplateVersion": {
+      "title": "TemplateVersion",
+      "description": "Named cloud version snapshot of a template for comparison and rollback.",
+      "type": "object",
+      "properties": {
+        "id": { "type": "string", "maxLength": 128 },
+        "templateId": { "type": "string", "maxLength": 128 },
+        "ownerUid": { "type": "string", "maxLength": 128 },
+        "label": { "type": "string", "maxLength": 140 },
+        "note": { "type": "string", "maxLength": 300 },
+        "pageCount": { "type": "number" },
+        "elementCount": { "type": "number" },
+        "templateData": { "type": "object" },
+        "createdAt": { "type": "string", "maxLength": 64 }
+      },
+      "required": ["id", "templateId", "ownerUid", "label", "pageCount", "elementCount", "templateData", "createdAt"]
+    },
+    "CreatorPayout": {
+      "title": "CreatorPayout",
+      "description": "Creator commission withdrawal ticket reviewed and settled by Admin.",
+      "type": "object",
+      "properties": {
+        "id": { "type": "string", "maxLength": 128 },
+        "creatorUid": { "type": "string", "maxLength": 128 },
+        "creatorName": { "type": "string", "maxLength": 120 },
+        "creatorEmail": { "type": "string", "maxLength": 160 },
+        "amountIdr": { "type": "number" },
+        "channel": { "type": "string", "enum": ["bank", "ewallet"] },
+        "providerName": { "type": "string", "maxLength": 80 },
+        "accountNumber": { "type": "string", "maxLength": 64 },
+        "accountHolder": { "type": "string", "maxLength": 120 },
+        "status": { "type": "string", "enum": ["pending", "processing", "completed", "rejected"] },
+        "adminNote": { "type": "string", "maxLength": 300 },
+        "createdAt": { "type": "string", "maxLength": 64 },
+        "updatedAt": { "type": "string", "maxLength": 64 }
+      },
+      "required": ["id", "creatorUid", "creatorName", "creatorEmail", "amountIdr", "channel", "providerName", "accountNumber", "accountHolder", "status", "createdAt", "updatedAt"]
+    },
+    "WhatsappIntegration": {
+      "title": "WhatsappIntegration",
+      "description": "Server-encrypted (AES-256-GCM) BYOK WhatsApp Gateway credentials scoped to a Pro/Institution user or an Institution workspace.",
+      "type": "object",
+      "properties": {
+        "id": { "type": "string", "maxLength": 128 },
+        "scope": { "type": "string", "enum": ["user", "workspace"] },
+        "ownerUid": { "type": "string", "maxLength": 128 },
+        "workspaceId": { "type": "string", "maxLength": 128 },
+        "defaultProvider": { "type": "string", "enum": ["fonnte", "wablas", "meta_cloud"] },
+        "providers": { "type": "object" },
+        "updatedAt": { "type": "string", "maxLength": 64 }
+      },
+      "required": ["id", "scope", "ownerUid", "providers", "updatedAt"]
     }
   },
   "firestore": {
@@ -571,6 +750,38 @@
     "/templateIpLocks/{lockId}": {
       "schema": { "$ref": "#/entities/TemplateIpLock" },
       "description": "Permanent HMAC-SHA256 IP locks per (template, IP)."
+    },
+    "/brandKits/{kitId}": {
+      "schema": { "$ref": "#/entities/BrandKit" },
+      "description": "Reusable brand kits for Pro and Institution accounts."
+    },
+    "/workspaces/{workspaceId}": {
+      "schema": { "$ref": "#/entities/Workspace" },
+      "description": "Institutional workspaces for multi-operator collaboration."
+    },
+    "/workspaceMembers/{memberId}": {
+      "schema": { "$ref": "#/entities/WorkspaceMember" },
+      "description": "Role-based team members in institutional workspaces."
+    },
+    "/batchApprovals/{approvalId}": {
+      "schema": { "$ref": "#/entities/BatchApprovalRequest" },
+      "description": "Pre-issuance approval queue for institutional batches."
+    },
+    "/customDomains/{domainId}": {
+      "schema": { "$ref": "#/entities/CustomDomain" },
+      "description": "Custom verification subdomains for Institution accounts."
+    },
+    "/users/{uid}/templateVersions/{versionId}": {
+      "schema": { "$ref": "#/entities/TemplateVersion" },
+      "description": "Cloud-synced named version snapshots for templates."
+    },
+    "/creatorPayouts/{payoutId}": {
+      "schema": { "$ref": "#/entities/CreatorPayout" },
+      "description": "Creator commission withdrawal requests reviewed by Admin."
+    },
+    "/whatsappIntegrations/{integrationId}": {
+      "schema": { "$ref": "#/entities/WhatsappIntegration" },
+      "description": "Server-encrypted BYOK WhatsApp gateway credentials per user or workspace."
     }
   }
 }

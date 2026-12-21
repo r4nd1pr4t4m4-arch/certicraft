@@ -49,7 +49,18 @@ import {
   type PublishRecipientInput,
 } from '@/src/lib/cloud/cloud-service';
 import { claimFreeTemplateUsageAfterExport } from '@/src/lib/cloud/public-gallery-service';
-import { buildPortalUrl, buildVerifyUrl, slugifyPortalName } from '@/src/lib/cloud/crypto-hash';
+import {
+  buildClaimUrl,
+  buildPortalUrl,
+  buildVerifyUrl,
+  slugifyPortalName,
+} from '@/src/lib/cloud/crypto-hash';
+import {
+  listMyCustomDomains,
+  listMyWorkspaces,
+  submitBatchApprovalRequest,
+} from '@/src/lib/cloud/v3-service';
+import type { CustomDomainRecord, WorkspaceRecord } from '@/src/types/cloud';
 import { QuotaUpgradeModal, type UpgradeReason } from '@/src/components/cloud/QuotaUpgradeModal';
 import { Modal } from '@/src/components/ui/Modal';
 import { GoogleDriveArchiveModal } from '@/src/components/workspace/GoogleDriveArchiveModal';
@@ -107,10 +118,19 @@ export function ExportTab({ onNavigate }: ExportTabProps) {
   const [pubIssuerName, setPubIssuerName] = useState('');
   const [pubPortalSlug, setPubPortalSlug] = useState('');
   const [pubAllowPdf, setPubAllowPdf] = useState(true);
+  const [pubRequireAccessCode, setPubRequireAccessCode] = useState(false);
+  const [pubAccessCode, setPubAccessCode] = useState('');
+  const [pubAccessCodeHint, setPubAccessCodeHint] = useState('');
+  const [pubValidUntil, setPubValidUntil] = useState('');
+  const [pubCustomDomain, setPubCustomDomain] = useState('');
   const [pubLogoDataUrl, setPubLogoDataUrl] = useState('');
+  const [verifiedDomains, setVerifiedDomains] = useState<CustomDomainRecord[]>([]);
+  const [myWorkspaces, setMyWorkspaces] = useState<WorkspaceRecord[]>([]);
+  const [submittingApproval, setSubmittingApproval] = useState(false);
   const [publishing, setPublishing] = useState(false);
   const [publishedResult, setPublishedResult] = useState<{
     portalUrl: string;
+    claimUrl: string;
     sampleVerifyUrl: string;
     total: number;
   } | null>(null);
@@ -423,6 +443,19 @@ export function ExportTab({ onNavigate }: ExportTabProps) {
     setPubIssuerName(profile?.displayName || user.displayName || 'Penyelenggara Resmi');
     setPubPortalSlug(slugifyPortalName(template.name));
     setPubAllowPdf(true);
+    setPubRequireAccessCode(false);
+    setPubAccessCode('');
+    setPubAccessCodeHint('');
+    setPubValidUntil('');
+    setPubCustomDomain('');
+    if (effectiveTier === 'institution') {
+      void listMyCustomDomains(user.uid)
+        .then((list) => setVerifiedDomains(list.filter((d) => d.dnsStatus === 'verified')))
+        .catch(() => setVerifiedDomains([]));
+      void listMyWorkspaces(user.uid, user.email)
+        .then((ws) => setMyWorkspaces(ws))
+        .catch(() => setMyWorkspaces([]));
+    }
     setPublishOpen(true);
   };
 
@@ -448,8 +481,38 @@ export function ExportTab({ onNavigate }: ExportTabProps) {
     reader.readAsDataURL(file);
   };
 
+  const handleSubmitTeamApproval = async () => {
+    if (!user || myWorkspaces.length === 0 || !pubEventTitle.trim() || !pubIssuerName.trim()) return;
+    setSubmittingApproval(true);
+    try {
+      const count = mode === 'bulk' && bulkRows.length > 0 ? bulkRows.length : 1;
+      await submitBatchApprovalRequest({
+        workspace: myWorkspaces[0],
+        requesterUid: user.uid,
+        requesterName: profile?.displayName || user.displayName || user.email || 'Operator',
+        templateId: template.id,
+        templateName: template.name,
+        eventTitle: pubEventTitle,
+        issuerName: pubIssuerName,
+        recipientCount: count,
+        validUntil: pubValidUntil || undefined,
+        requireAccessCode: pubRequireAccessCode,
+      });
+      toast('Pengajuan persetujuan batch dikirim ke Approver Ruang Kerja Tim.', 'success');
+      setPublishOpen(false);
+    } catch (err) {
+      toast(err instanceof Error ? err.message : 'Gagal mengirim pengajuan persetujuan.', 'error');
+    } finally {
+      setSubmittingApproval(false);
+    }
+  };
+
   const handlePublishBatch = async () => {
     if (!user || !subscription || !pubEventTitle.trim() || !pubIssuerName.trim()) return;
+    if (pubRequireAccessCode && pubAccessCode.trim().length < 3) {
+      toast('Kode Akses Acara minimal 3 karakter saat opsi wajib diaktifkan.', 'error');
+      return;
+    }
     setPublishing(true);
     try {
       await persistNow();
@@ -459,18 +522,45 @@ export function ExportTab({ onNavigate }: ExportTabProps) {
           : [{ idx: 0, values: singleValues }];
 
       const emailKey = activeVarKeys.find((k) => k.includes('email') || k.includes('surel'));
+      const nimKey = activeVarKeys.find(
+        (k) => k.includes('nim') || k.includes('nis') || k.includes('nip') || k.includes('npm')
+      );
+      const phoneKey = activeVarKeys.find(
+        (k) =>
+          k.includes('wa') ||
+          k.includes('whatsapp') ||
+          k.includes('hp') ||
+          k.includes('telp') ||
+          k.includes('phone')
+      );
       const serialKey = activeVarKeys.find(
         (k) => k.includes('nomor') || k.includes('serial') || k.includes('no_')
       );
 
       const recipients: PublishRecipientInput[] = sourceRows.map(({ idx, values }) => {
         const resolved = resolveCertificateValues(template, values, idx);
+        const allEntries = Object.entries(values);
+        const fallbackEmail =
+          emailKey && resolved[emailKey]
+            ? resolved[emailKey]
+            : allEntries.find(([k]) => /email|surel/i.test(k))?.[1];
+        const fallbackNim =
+          nimKey && resolved[nimKey]
+            ? resolved[nimKey]
+            : allEntries.find(([k]) => /nim|nis|nip|npm/i.test(k))?.[1];
+        const fallbackPhone =
+          phoneKey && resolved[phoneKey]
+            ? resolved[phoneKey]
+            : allEntries.find(([k]) => /wa|whatsapp|hp|telp|phone/i.test(k))?.[1];
+
         return {
           recipientName:
             (nameVarKey ? resolved[nameVarKey] : '') ||
             Object.values(resolved).find((v) => v.trim().length > 0) ||
             `Peserta #${idx + 1}`,
-          email: emailKey ? resolved[emailKey] : undefined,
+          email: fallbackEmail,
+          nim: fallbackNim,
+          phone: fallbackPhone,
           serialNumber: serialKey ? resolved[serialKey] : undefined,
           resolvedValues: resolved,
         };
@@ -487,13 +577,21 @@ export function ExportTab({ onNavigate }: ExportTabProps) {
         issuerLogoDataUrl: effectiveTier === 'institution' ? pubLogoDataUrl || undefined : undefined,
         customPortalSlug: pubPortalSlug,
         allowPdfDownload: pubAllowPdf,
+        requireAccessCode: pubRequireAccessCode,
+        accessCode: pubRequireAccessCode ? pubAccessCode.trim() : undefined,
+        accessCodeHint: pubRequireAccessCode ? pubAccessCodeHint.trim() || undefined : undefined,
+        validUntil: pubValidUntil || undefined,
+        customDomain: effectiveTier === 'institution' ? pubCustomDomain || undefined : undefined,
         recipients,
       });
 
       await refreshAccount();
       setPublishedResult({
-        portalUrl: buildPortalUrl(res.portal.slug),
-        sampleVerifyUrl: res.certificates[0] ? buildVerifyUrl(res.certificates[0].code) : '',
+        portalUrl: buildPortalUrl(res.portal.slug, res.portal.customDomain),
+        claimUrl: buildClaimUrl(res.portal.slug, res.portal.customDomain),
+        sampleVerifyUrl: res.certificates[0]
+          ? buildVerifyUrl(res.certificates[0].code, res.portal.customDomain)
+          : '',
         total: res.certificates.length,
       });
       toast(`${res.certificates.length} sertifikat berhasil diterbitkan ke Cloud & QR aktif!`, 'success');
@@ -1268,6 +1366,17 @@ export function ExportTab({ onNavigate }: ExportTabProps) {
               >
                 Batal
               </button>
+              {effectiveTier === 'institution' && myWorkspaces.length > 0 && (
+                <button
+                  type="button"
+                  disabled={submittingApproval || publishing || !pubEventTitle.trim() || !pubIssuerName.trim()}
+                  onClick={() => void handleSubmitTeamApproval()}
+                  className="inline-flex h-9 items-center gap-1.5 rounded-lg border border-indigo-200 bg-indigo-50 px-3 text-xs font-semibold text-indigo-700 hover:bg-indigo-100 disabled:opacity-50 dark:border-indigo-800 dark:bg-indigo-950/40 dark:text-indigo-300"
+                >
+                  {submittingApproval && <Loader2 className="h-3.5 w-3.5 animate-spin" />}
+                  <span>Ajukan Persetujuan Tim</span>
+                </button>
+              )}
               <button
                 type="button"
                 disabled={publishing || !pubEventTitle.trim() || !pubIssuerName.trim()}
@@ -1289,20 +1398,20 @@ export function ExportTab({ onNavigate }: ExportTabProps) {
             </div>
             <div>
               <label className="block font-semibold text-zinc-700 dark:text-zinc-300">
-                Tautan Portal Ambil Sertifikat Peserta
+                Tautan Portal Klaim Mandiri (/klaim/...)
               </label>
               <div className="mt-1.5 flex gap-2">
                 <input
                   type="text"
                   readOnly
-                  value={publishedResult.portalUrl}
+                  value={publishedResult.claimUrl}
                   className="h-9 min-w-0 flex-1 rounded-lg border border-zinc-200 bg-zinc-50 px-2.5 font-mono text-[11px] dark:border-zinc-700 dark:bg-zinc-950"
                 />
                 <button
                   type="button"
                   onClick={() => {
-                    void navigator.clipboard.writeText(publishedResult.portalUrl);
-                    toast('Tautan portal disalin.', 'success');
+                    void navigator.clipboard.writeText(publishedResult.claimUrl);
+                    toast('Tautan portal klaim disalin.', 'success');
                   }}
                   className="inline-flex h-9 items-center gap-1 rounded-lg border border-zinc-200 px-3 font-semibold hover:bg-zinc-50 dark:border-zinc-700"
                 >
@@ -1362,17 +1471,50 @@ export function ExportTab({ onNavigate }: ExportTabProps) {
                 className="h-9 w-full rounded-lg border border-zinc-200 bg-white px-3 dark:border-zinc-700 dark:bg-zinc-950"
               />
             </label>
-            <label className="block space-y-1">
-              <span className="font-medium text-zinc-700 dark:text-zinc-300">
-                Slug URL Portal Peserta (/portal/...)
-              </span>
-              <input
-                type="text"
-                value={pubPortalSlug}
-                onChange={(e) => setPubPortalSlug(e.target.value.toLowerCase())}
-                className="h-9 w-full rounded-lg border border-zinc-200 bg-white px-3 font-mono dark:border-zinc-700 dark:bg-zinc-950"
-              />
-            </label>
+            <div className="grid grid-cols-1 gap-3 sm:grid-cols-2">
+              <label className="block space-y-1">
+                <span className="font-medium text-zinc-700 dark:text-zinc-300">
+                  Slug URL Portal (/klaim/...)
+                </span>
+                <input
+                  type="text"
+                  value={pubPortalSlug}
+                  onChange={(e) => setPubPortalSlug(e.target.value.toLowerCase())}
+                  className="h-9 w-full rounded-lg border border-zinc-200 bg-white px-3 font-mono dark:border-zinc-700 dark:bg-zinc-950"
+                />
+              </label>
+              <label className="block space-y-1">
+                <span className="font-medium text-zinc-700 dark:text-zinc-300">
+                  Masa Berlaku Hingga (Opsional)
+                </span>
+                <input
+                  type="date"
+                  value={pubValidUntil}
+                  onChange={(e) => setPubValidUntil(e.target.value)}
+                  className="h-9 w-full rounded-lg border border-zinc-200 bg-white px-3 font-mono dark:border-zinc-700 dark:bg-zinc-950"
+                />
+              </label>
+            </div>
+
+            {effectiveTier === 'institution' && verifiedDomains.length > 0 && (
+              <label className="block space-y-1">
+                <span className="font-medium text-zinc-700 dark:text-zinc-300">
+                  Domain Verifikasi Kustom (Instansi)
+                </span>
+                <select
+                  value={pubCustomDomain}
+                  onChange={(e) => setPubCustomDomain(e.target.value)}
+                  className="h-9 w-full rounded-lg border border-zinc-200 bg-white px-3 font-mono text-xs dark:border-zinc-700 dark:bg-zinc-950"
+                >
+                  <option value="">Domain Default (myCertiCraft)</option>
+                  {verifiedDomains.map((d) => (
+                    <option key={d.id} value={d.hostname}>
+                      https://{d.hostname} (Terverifikasi)
+                    </option>
+                  ))}
+                </select>
+              </label>
+            )}
 
             {effectiveTier === 'institution' && (
               <div className="rounded-lg border border-zinc-200 p-3 dark:border-zinc-800">
@@ -1403,6 +1545,41 @@ export function ExportTab({ onNavigate }: ExportTabProps) {
                 )}
               </div>
             )}
+
+            <div className="rounded-lg border border-zinc-200 p-3 dark:border-zinc-800">
+              <label className="flex cursor-pointer items-center justify-between gap-3">
+                <div>
+                  <div className="font-semibold">Wajibkan Kode Akses Acara</div>
+                  <div className="text-[11px] text-zinc-500">
+                    Jika aktif, peserta wajib memasukkan Kode Akses selain Email/NIM/ID di Portal Klaim.
+                  </div>
+                </div>
+                <input
+                  type="checkbox"
+                  checked={pubRequireAccessCode}
+                  onChange={(e) => setPubRequireAccessCode(e.target.checked)}
+                  className="h-4 w-4 accent-indigo-600"
+                />
+              </label>
+              {pubRequireAccessCode && (
+                <div className="mt-3 grid grid-cols-1 gap-2 sm:grid-cols-2">
+                  <input
+                    type="text"
+                    value={pubAccessCode}
+                    onChange={(e) => setPubAccessCode(e.target.value)}
+                    placeholder="Kode Akses (mis. SEMNAS2026)"
+                    className="h-9 rounded-lg border border-zinc-200 bg-white px-2.5 font-mono text-xs dark:border-zinc-700 dark:bg-zinc-950"
+                  />
+                  <input
+                    type="text"
+                    value={pubAccessCodeHint}
+                    onChange={(e) => setPubAccessCodeHint(e.target.value)}
+                    placeholder="Petunjuk opsional (mis. di grup WA)"
+                    className="h-9 rounded-lg border border-zinc-200 bg-white px-2.5 text-xs dark:border-zinc-700 dark:bg-zinc-950"
+                  />
+                </div>
+              )}
+            </div>
 
             <label className="flex cursor-pointer items-center justify-between rounded-lg border border-zinc-200 px-3 py-2.5 dark:border-zinc-800">
               <div>

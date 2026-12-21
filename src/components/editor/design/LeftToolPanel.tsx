@@ -21,14 +21,19 @@ import {
   ALargeSmall,
   FileText,
   PenTool,
+  Palette,
 } from 'lucide-react';
 import type {
   AssetRecord,
   CanvasElement,
   PaperOrientation,
   PaperPreset,
+  ShapeElement,
+  TextElement,
 } from '@/src/types/template';
+import type { BrandKitAsset, BrandKitRecord } from '@/src/types/cloud';
 import { useEditorStore } from '@/src/store/useEditorStore';
+import { useAccountStore } from '@/src/store/useAccountStore';
 import { useUiStore } from '@/src/store/useThemeStore';
 import { BUILT_IN_FRAMES, frameSvgToDataUrl } from '@/src/lib/frames/built-in-frames';
 import { VECTOR_ORNAMENTS, ornamentSvgToDataUrl } from '@/src/lib/frames/ornaments';
@@ -39,6 +44,9 @@ import {
   rasterizePdfPage,
   type PdfInspectionResult,
 } from '@/src/lib/canvas/image-optimizer';
+import { dataUrlToBlob } from '@/src/lib/canvas/signature-clean';
+import { loadGoogleFontOnDemand } from '@/src/lib/fonts/curated-fonts';
+import { fetchMyBrandKit } from '@/src/lib/cloud/v3-service';
 import { storageRepo } from '@/src/lib/storage';
 import { createId } from '@/src/lib/utils/id';
 import { Modal } from '@/src/components/ui/Modal';
@@ -69,14 +77,34 @@ export function LeftToolPanel({
     applyDuplexBackgrounds,
     setRichTextSheetElementId,
   } = useEditorStore();
+  const { user, getEffectiveTier } = useAccountStore();
   const { toast } = useUiStore();
 
   const [subTab, setSubTab] = useState<'elements' | 'background' | 'layers'>(defaultSubTab);
   const [uploadingBg, setUploadingBg] = useState(false);
   const [pdfModal, setPdfModal] = useState<PdfInspectionResult | null>(null);
   const [sigModalOpen, setSigModalOpen] = useState(false);
+  const [brandKit, setBrandKit] = useState<BrandKitRecord | null>(null);
+  const [brandKitRefreshKey, setBrandKitRefreshKey] = useState(0);
   const [customMmW, setCustomMmW] = useState(template?.paper.widthMm ?? 297);
   const [customMmH, setCustomMmH] = useState(template?.paper.heightMm ?? 210);
+
+  const tier = getEffectiveTier();
+  const hasBrandKitAccess = Boolean(user && (tier === 'pro' || tier === 'institution'));
+
+  useEffect(() => {
+    if (!hasBrandKitAccess || !user) {
+      setBrandKit(null);
+      return;
+    }
+    let active = true;
+    fetchMyBrandKit(user.uid).then((kit) => {
+      if (active) setBrandKit(kit);
+    });
+    return () => {
+      active = false;
+    };
+  }, [hasBrandKitAccess, user, brandKitRefreshKey]);
 
   useEffect(() => {
     if (template) {
@@ -728,6 +756,174 @@ export function LeftToolPanel({
               </div>
             </div>
 
+            {hasBrandKitAccess && brandKit && (
+              <div className="space-y-2.5 border-t border-zinc-200 pt-4 dark:border-zinc-800">
+                <div className="flex items-center justify-between">
+                  <h3 className="flex items-center gap-1.5 text-xs font-semibold text-zinc-700 dark:text-zinc-200">
+                    <Palette className="h-3.5 w-3.5 text-indigo-600 dark:text-indigo-400" />
+                    <span>Brand Kit · {brandKit.orgName}</span>
+                  </h3>
+                </div>
+
+                {/* Palet Warna Instansi */}
+                <div className="flex items-center gap-1.5">
+                  {[
+                    { label: 'Primer', hex: brandKit.primaryColor },
+                    { label: 'Sekunder', hex: brandKit.secondaryColor },
+                    { label: 'Aksen', hex: brandKit.accentColor },
+                  ].map((c) => (
+                    <button
+                      key={c.label}
+                      type="button"
+                      title={`Terapkan warna ${c.label} (${c.hex}) ke elemen terpilih`}
+                      onClick={() => {
+                        const targetId = selectedIds[0];
+                        const targetEl = targetId
+                          ? page.elements.find((e) => e.id === targetId)
+                          : undefined;
+                        if (targetEl?.type === 'text') {
+                          updateElement(targetEl.id, {
+                            runs: targetEl.runs.map((r) => ({ ...r, color: c.hex })),
+                          } as Partial<TextElement>);
+                          toast(`Warna ${c.label} diterapkan ke teks.`, 'info');
+                        } else if (targetEl?.type === 'shape') {
+                          updateElement(targetEl.id, {
+                            fill: targetEl.shapeType === 'line' ? targetEl.fill : c.hex,
+                            stroke: c.hex,
+                          } as Partial<ShapeElement>);
+                          toast(`Warna ${c.label} diterapkan ke bentuk.`, 'info');
+                        } else if (page.background.type === 'frame') {
+                          updatePageBackground(activePageIndex, {
+                            ...page.background,
+                            accentColor: c.hex,
+                          });
+                          toast(`Warna ${c.label} diterapkan ke aksen bingkai.`, 'info');
+                        } else {
+                          navigator.clipboard?.writeText(c.hex).catch(() => {});
+                          toast(`Kode warna ${c.hex} disalin. Pilih teks/bentuk untuk menerapkan.`, 'info');
+                        }
+                      }}
+                      className="flex flex-1 items-center gap-1.5 rounded-md border border-zinc-200 bg-white px-2 py-1.5 text-[10px] font-medium text-zinc-700 hover:border-indigo-500 dark:border-zinc-800 dark:bg-zinc-900 dark:text-zinc-300"
+                    >
+                      <span
+                        className="h-3.5 w-3.5 shrink-0 rounded-sm border border-black/15"
+                        style={{ backgroundColor: c.hex }}
+                      />
+                      <span className="truncate">{c.label}</span>
+                    </button>
+                  ))}
+                </div>
+
+                {/* Font Standar Instansi */}
+                <div className="grid grid-cols-2 gap-1.5">
+                  {[
+                    { label: 'Font Judul', fam: brandKit.headingFont },
+                    { label: 'Font Isi', fam: brandKit.bodyFont },
+                  ].map((f) => (
+                    <button
+                      key={f.label}
+                      type="button"
+                      onClick={async () => {
+                        const targetId = selectedIds[0];
+                        const targetEl = targetId
+                          ? page.elements.find((e) => e.id === targetId)
+                          : undefined;
+                        if (targetEl?.type === 'text') {
+                          await loadGoogleFontOnDemand(f.fam);
+                          updateElement(targetEl.id, { fontFamily: f.fam } as Partial<TextElement>);
+                          toast(`Font ${f.fam} diterapkan ke teks.`, 'info');
+                        } else {
+                          toast(`Pilih elemen teks dulu untuk menerapkan font ${f.fam}.`, 'info');
+                        }
+                      }}
+                      className="rounded-md border border-zinc-200 bg-zinc-50 px-2 py-1.5 text-left hover:border-indigo-500 dark:border-zinc-800 dark:bg-zinc-900"
+                    >
+                      <div className="text-[10px] text-zinc-500">{f.label}</div>
+                      <div className="truncate text-[11px] font-semibold text-zinc-800 dark:text-zinc-200">
+                        {f.fam}
+                      </div>
+                    </button>
+                  ))}
+                </div>
+
+                {/* Aset Logo / Stempel / Tanda Tangan */}
+                {brandKit.assets.length > 0 && (
+                  <div className="grid grid-cols-3 gap-1.5">
+                    {brandKit.assets.slice(0, 9).map((item: BrandKitAsset) => (
+                      <button
+                        key={item.id}
+                        type="button"
+                        onClick={async () => {
+                          try {
+                            const blob = await dataUrlToBlob(item.dataUrl);
+                            const img = await new Promise<HTMLImageElement>((resolve, reject) => {
+                              const i = new Image();
+                              i.onload = () => resolve(i);
+                              i.onerror = reject;
+                              i.src = item.dataUrl;
+                            });
+                            const assetId = createId();
+                            await storageRepo.saveAsset({
+                              id: assetId,
+                              templateId: template.id,
+                              kind: 'image',
+                              mimeType: blob.type || 'image/png',
+                              width: img.naturalWidth || 300,
+                              height: img.naturalHeight || 150,
+                              blob,
+                              sizeBytes: blob.size,
+                              createdAt: new Date().toISOString(),
+                            });
+                            const maxW = item.kind === 'logo' ? 160 : 210;
+                            const aspect =
+                              (img.naturalHeight || 120) / Math.max(1, img.naturalWidth || 200);
+                            const drawW = Math.min(maxW, Math.max(80, img.naturalWidth || maxW));
+                            const drawH = Math.max(36, Math.round(drawW * aspect));
+                            addElement({
+                              id: createId(),
+                              name: item.label || 'Aset Brand Kit',
+                              type: 'image',
+                              mode: 'static',
+                              assetId,
+                              x: Math.max(40, Math.round(cx - drawW / 2)),
+                              y: Math.max(40, Math.round(cy - drawH / 2)),
+                              width: drawW,
+                              height: drawH,
+                              rotation: 0,
+                              opacity: 1,
+                              locked: false,
+                              visible: true,
+                              keepAspectRatio: true,
+                              frameShape: 'free',
+                              emptyBehavior: 'outline',
+                              borderColor: '#0F172A',
+                              borderWidth: 0,
+                            });
+                            toast(`"${item.label}" dipasang ke kanvas.`, 'success');
+                            onActionDone?.();
+                          } catch {
+                            toast('Gagal memasang aset Brand Kit.', 'error');
+                          }
+                        }}
+                        title={`Klik untuk pasang ${item.label}`}
+                        className="flex flex-col items-center gap-1 rounded-lg border border-zinc-200 bg-white p-1.5 text-center transition-colors hover:border-indigo-500 dark:border-zinc-800 dark:bg-zinc-900"
+                      >
+                        <img
+                          src={item.dataUrl}
+                          alt={item.label}
+                          referrerPolicy="no-referrer"
+                          className="h-9 w-full object-contain"
+                        />
+                        <span className="line-clamp-1 text-[10px] font-medium text-zinc-700 dark:text-zinc-300">
+                          {item.label}
+                        </span>
+                      </button>
+                    ))}
+                  </div>
+                )}
+              </div>
+            )}
+
             <div className="border-t border-zinc-200 pt-4 dark:border-zinc-800">
               <button
                 type="button"
@@ -1136,6 +1332,7 @@ export function LeftToolPanel({
         open={sigModalOpen}
         onClose={() => setSigModalOpen(false)}
         onInsertPng={handleInsertSignaturePng}
+        onSavedToBrandKit={() => setBrandKitRefreshKey((k) => k + 1)}
       />
     </aside>
   );

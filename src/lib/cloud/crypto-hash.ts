@@ -1,12 +1,17 @@
 /**
  * Menghasilkan hash SHA-256 deterministik (hex lowercase 64 karakter) untuk pencarian portal privat anti-scraping.
+ * Jika accessCode diberikan (portal dengan Kode Akses Acara wajib), hash ikut mengikat accessCode tersebut.
  */
 export async function computePortalLookupHash(
   portalSlug: string,
-  rawQuery: string
+  rawQuery: string,
+  accessCode?: string
 ): Promise<string> {
   const normalized = rawQuery.trim().toLowerCase().replace(/\s+/g, ' ');
-  const payload = `${portalSlug.trim().toLowerCase()}::${normalized}`;
+  const normalizedCode = (accessCode || '').trim().toLowerCase().replace(/\s+/g, ' ');
+  const payload = normalizedCode
+    ? `${portalSlug.trim().toLowerCase()}::${normalizedCode}::${normalized}`
+    : `${portalSlug.trim().toLowerCase()}::${normalized}`;
   const data = new TextEncoder().encode(payload);
 
   if (typeof crypto !== 'undefined' && crypto.subtle) {
@@ -72,12 +77,22 @@ export function slugifyPortalName(input: string): string {
   return `${base || 'acara'}-${rand}`;
 }
 
-export function buildVerifyUrl(code: string): string {
-  const origin = typeof window !== 'undefined' ? window.location.origin : '';
-  return `${origin}/verify/${encodeURIComponent(code)}`;
+function resolvePublicOrigin(customDomain?: string): string {
+  const cleanDomain = (customDomain || '').trim().toLowerCase().replace(/^https?:\/\//, '').replace(/\/+$/, '');
+  if (cleanDomain && /^[a-z0-9.-]+\.[a-z]{2,}$/.test(cleanDomain)) {
+    return `https://${cleanDomain}`;
+  }
+  return typeof window !== 'undefined' ? window.location.origin : '';
 }
 
-export function buildPortalUrl(slug: string): string {
-  const origin = typeof window !== 'undefined' ? window.location.origin : '';
-  return `${origin}/portal/${encodeURIComponent(slug)}`;
+export function buildVerifyUrl(code: string, customDomain?: string): string {
+  return `${resolvePublicOrigin(customDomain)}/verify/${encodeURIComponent(code)}`;
+}
+
+export function buildPortalUrl(slug: string, customDomain?: string): string {
+  return `${resolvePublicOrigin(customDomain)}/portal/${encodeURIComponent(slug)}`;
+}
+
+export function buildClaimUrl(slug: string, customDomain?: string): string {
+  return `${resolvePublicOrigin(customDomain)}/klaim/${encodeURIComponent(slug)}`;
 }

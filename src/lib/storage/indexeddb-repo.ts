@@ -1,6 +1,11 @@
 import { db } from './dexie-db';
 import type { IStorageRepository } from '@/src/types/storage';
-import type { AssetRecord, CustomFontRecord, TemplateRecord } from '@/src/types/template';
+import type {
+  AssetRecord,
+  CustomFontRecord,
+  LocalTemplateVersionRecord,
+  TemplateRecord,
+} from '@/src/types/template';
 import type { SessionRecord, StorageUsageInfo } from '@/src/types/session';
 
 import { createId } from '@/src/lib/utils/id';
@@ -22,11 +27,29 @@ export class IndexedDBRepository implements IStorageRepository {
   }
 
   async deleteTemplate(id: string): Promise<void> {
-    await db.transaction('rw', db.templates, db.assets, db.sessions, async () => {
-      await db.templates.delete(id);
-      await db.assets.where('templateId').equals(id).delete();
-      await db.sessions.delete(id);
-    });
+    await db.transaction(
+      'rw',
+      [db.templates, db.assets, db.sessions, db.templateVersions],
+      async () => {
+        await db.templates.delete(id);
+        await db.assets.where('templateId').equals(id).delete();
+        await db.sessions.delete(id);
+        await db.templateVersions.where('templateId').equals(id).delete();
+      }
+    );
+  }
+
+  async listTemplateVersions(templateId: string): Promise<LocalTemplateVersionRecord[]> {
+    const items = await db.templateVersions.where('templateId').equals(templateId).toArray();
+    return items.sort((a, b) => (a.createdAt < b.createdAt ? 1 : -1));
+  }
+
+  async saveTemplateVersion(version: LocalTemplateVersionRecord): Promise<void> {
+    await db.templateVersions.put(version);
+  }
+
+  async deleteTemplateVersion(id: string): Promise<void> {
+    await db.templateVersions.delete(id);
   }
 
   async duplicateTemplate(id: string): Promise<TemplateRecord | null> {

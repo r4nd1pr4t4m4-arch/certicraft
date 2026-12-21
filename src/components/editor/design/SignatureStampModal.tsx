@@ -1,11 +1,15 @@
 import React, { useEffect, useRef, useState } from 'react';
-import { PenTool, Stamp, Eraser, Upload, Check, Sparkles } from 'lucide-react';
+import { PenTool, Stamp, Eraser, Upload, Check, Sparkles, BookmarkPlus } from 'lucide-react';
 import { Modal } from '@/src/components/ui/Modal';
+import { useAccountStore } from '@/src/store/useAccountStore';
+import { useUiStore } from '@/src/store/useThemeStore';
+import { fetchMyBrandKit, saveBrandKit } from '@/src/lib/cloud/v3-service';
 
 interface SignatureStampModalProps {
   open: boolean;
   onClose: () => void;
   onInsertPng: (blob: Blob, width: number, height: number, label: string) => Promise<void> | void;
+  onSavedToBrandKit?: () => void;
 }
 
 const INK_COLORS = [
@@ -18,13 +22,17 @@ export function SignatureStampModal({
   open,
   onClose,
   onInsertPng,
+  onSavedToBrandKit,
 }: SignatureStampModalProps) {
+  const { user, getEffectiveTier } = useAccountStore();
+  const { toast } = useUiStore();
   const [tab, setTab] = useState<'draw' | 'upload'>('draw');
 
-  // Tab 1: Draw Signature
+  // Tab 1: Draw Signature (Quadratic Bezier midpoint smoothing)
   const drawCanvasRef = useRef<HTMLCanvasElement>(null);
   const drawingRef = useRef(false);
   const lastPtRef = useRef<{ x: number; y: number } | null>(null);
+  const lastMidRef = useRef<{ x: number; y: number } | null>(null);
   const [inkColor, setInkColor] = useState('#0F172A');
   const [strokeWidth, setStrokeWidth] = useState(3.2);
   const [hasStroke, setHasStroke] = useState(false);
@@ -38,6 +46,9 @@ export function SignatureStampModal({
   const [softEdges, setSoftEdges] = useState(true);
   const [hasUploadedImg, setHasUploadedImg] = useState(false);
   const [saving, setSaving] = useState(false);
+  const [savingBrandKit, setSavingBrandKit] = useState(false);
+
+  const canSaveBrandKit = Boolean(user && (getEffectiveTier() === 'pro' || getEffectiveTier() === 'institution'));
 
   useEffect(() => {
     if (!open) return;
@@ -67,6 +78,7 @@ export function SignatureStampModal({
     drawingRef.current = true;
     const pt = getCanvasPoint(e);
     lastPtRef.current = pt;
+    lastMidRef.current = pt;
     const ctx = drawCanvasRef.current?.getContext('2d');
     if (ctx) {
       ctx.fillStyle = inkColor;
@@ -78,25 +90,31 @@ export function SignatureStampModal({
   };
 
   const handlePointerMove = (e: React.PointerEvent<HTMLCanvasElement>) => {
-    if (!drawingRef.current || !lastPtRef.current) return;
+    if (!drawingRef.current || !lastPtRef.current || !lastMidRef.current) return;
     const ctx = drawCanvasRef.current?.getContext('2d');
     if (!ctx) return;
     const pt = getCanvasPoint(e);
+    const mid = {
+      x: (lastPtRef.current.x + pt.x) / 2,
+      y: (lastPtRef.current.y + pt.y) / 2,
+    };
     ctx.strokeStyle = inkColor;
     ctx.lineWidth = strokeWidth;
     ctx.lineCap = 'round';
     ctx.lineJoin = 'round';
     ctx.beginPath();
-    ctx.moveTo(lastPtRef.current.x, lastPtRef.current.y);
-    ctx.lineTo(pt.x, pt.y);
+    ctx.moveTo(lastMidRef.current.x, lastMidRef.current.y);
+    ctx.quadraticCurveTo(lastPtRef.current.x, lastPtRef.current.y, mid.x, mid.y);
     ctx.stroke();
     lastPtRef.current = pt;
+    lastMidRef.current = mid;
     setHasStroke(true);
   };
 
   const handlePointerUp = () => {
     drawingRef.current = false;
     lastPtRef.current = null;
+    lastMidRef.current = null;
   };
 
   const clearDrawCanvas = () => {
@@ -248,6 +266,57 @@ export function SignatureStampModal({
     }
   };
 
+  const handleSaveToBrandKit = async () => {
+    if (!user || !canSaveBrandKit) return;
+    const rawCanvas = tab === 'draw' ? drawCanvasRef.current : previewCanvasRef.current;
+    if (!rawCanvas) return;
+    setSavingBrandKit(true);
+    try {
+      const trimmed = trimTransparentCanvas(rawCanvas);
+      // Scale down safely for Firestore Brand Kit asset (max 480px)
+      const maxDim = 480;
+      const ratio = Math.min(1, maxDim / Math.max(1, trimmed.width, trimmed.height));
+      const out = document.createElement('canvas');
+      out.width = Math.max(1, Math.round(trimmed.width * ratio));
+      out.height = Math.max(1, Math.round(trimmed.height * ratio));
+      out.getContext('2d')?.drawImage(trimmed, 0, 0, out.width, out.height);
+      const dataUrl = out.toDataURL('image/png');
+
+      const existing = await fetchMyBrandKit(user.uid);
+      const now = new Date().toISOString();
+      const label =
+        tab === 'draw' ? 'Tanda Tangan Digital' : uploadedName || 'Stempel Transparan';
+      const newAsset = {
+        id: `ast_${Date.now().toString(36)}`,
+        kind: (tab === 'draw' ? 'signature' : 'stamp') as 'signature' | 'stamp',
+        label,
+        dataUrl,
+        createdAt: now,
+      };
+      await saveBrandKit({
+        id: `kit_${user.uid}`,
+        ownerUid: user.uid,
+        orgName: existing?.orgName || user.displayName || 'Instansi Saya',
+        primaryColor: existing?.primaryColor || '#4F46E5',
+        secondaryColor: existing?.secondaryColor || '#0F172A',
+        accentColor: existing?.accentColor || '#B48A3E',
+        headingFont: existing?.headingFont || 'Playfair Display',
+        bodyFont: existing?.bodyFont || 'Plus Jakarta Sans',
+        assets: [newAsset, ...(existing?.assets || [])].slice(0, 20),
+        updatedAt: now,
+      });
+      toast(`"${label}" berhasil disimpan ke Brand Kit Anda.`, 'success');
+      onSavedToBrandKit?.();
+    } catch (err) {
+      toast(
+        err instanceof Error ? err.message : 'Gagal menyimpan aset ke Brand Kit.',
+        'error'
+      );
+    } finally {
+      setSavingBrandKit(false);
+    }
+  };
+
   const canConfirm = tab === 'draw' ? hasStroke : hasUploadedImg;
 
   return (
@@ -266,6 +335,17 @@ export function SignatureStampModal({
           >
             Batal
           </button>
+          {canSaveBrandKit && (
+            <button
+              type="button"
+              disabled={!canConfirm || savingBrandKit || saving}
+              onClick={handleSaveToBrandKit}
+              className="inline-flex h-9 items-center gap-1.5 rounded-lg border border-indigo-200 bg-indigo-50 px-3.5 text-xs font-semibold text-indigo-700 hover:bg-indigo-100 disabled:opacity-45 dark:border-indigo-900/60 dark:bg-indigo-950/40 dark:text-indigo-300"
+            >
+              <BookmarkPlus className="h-3.5 w-3.5" />
+              <span>{savingBrandKit ? 'Menyimpan...' : 'Simpan ke Brand Kit'}</span>
+            </button>
+          )}
           <button
             type="button"
             disabled={!canConfirm || saving}

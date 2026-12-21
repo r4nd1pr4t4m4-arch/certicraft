@@ -59,6 +59,7 @@ service cloud.firestore {
         'midtransEnabled',
         'freeTemplateCommissionIdr', 'freeTemplateMonthlyCapIdr',
         'paidTemplateCreatorSharePct', 'paidTemplateMinPriceIdr', 'paidTemplateMaxPriceIdr',
+        'minCreatorPayoutIdr',
         'updatedAt'
       ]) &&
       data.proMonthlyIdr is number && data.proMonthlyIdr >= 0 &&
@@ -82,6 +83,7 @@ service cloud.firestore {
       (!('paidTemplateCreatorSharePct' in data) || (data.paidTemplateCreatorSharePct is number && data.paidTemplateCreatorSharePct >= 10 && data.paidTemplateCreatorSharePct <= 95)) &&
       (!('paidTemplateMinPriceIdr' in data) || (data.paidTemplateMinPriceIdr is number && data.paidTemplateMinPriceIdr >= 1000)) &&
       (!('paidTemplateMaxPriceIdr' in data) || (data.paidTemplateMaxPriceIdr is number && data.paidTemplateMaxPriceIdr >= 1000)) &&
+      (!('minCreatorPayoutIdr' in data) || (data.minCreatorPayoutIdr is number && data.minCreatorPayoutIdr >= 10000 && data.minCreatorPayoutIdr <= 5000000)) &&
       isValidIso(data.updatedAt);
     }
 
@@ -201,7 +203,11 @@ service cloud.firestore {
         data.keys().hasOnly(['id', 'uid', 'type', 'amountIdr', 'description', 'referenceId', 'createdAt']) &&
         isValidId(data.id) &&
         isValidId(data.uid) &&
-        data.type in ['topup', 'referral_commission', 'creator_commission', 'template_purchase', 'subscription_payment', 'addon_payment', 'admin_adjustment'] &&
+        data.type in [
+          'topup', 'referral_commission', 'creator_commission',
+          'creator_payout', 'creator_payout_refund',
+          'template_purchase', 'subscription_payment', 'addon_payment', 'admin_adjustment'
+        ] &&
         data.amountIdr is number &&
         data.description is string && data.description.size() >= 1 && data.description.size() <= 240 &&
         (!('referenceId' in data) || (data.referenceId is string && data.referenceId.size() <= 128)) &&
@@ -249,7 +255,9 @@ service cloud.firestore {
         'addonMb', 'publicTemplateId', 'publicTemplateTitle', 'creatorUid',
         'baseAmountIdr', 'autoDiscountPct', 'couponCode',
         'couponDiscountIdr', 'totalDiscountIdr', 'walletUsedIdr', 'finalPayableIdr',
-        'method', 'status', 'paymentReference', 'adminNote', 'createdAt', 'updatedAt'
+        'method', 'status', 'paymentReference', 'adminNote',
+        'midtransTransactionStatus', 'midtransPaymentType', 'midtransVerifiedAt',
+        'createdAt', 'updatedAt'
       ]) &&
       isValidId(data.id) &&
       isValidId(data.uid) &&
@@ -273,6 +281,9 @@ service cloud.firestore {
       data.status in ['pending', 'approved', 'rejected'] &&
       (!('paymentReference' in data) || (data.paymentReference is string && data.paymentReference.size() <= 200)) &&
       (!('adminNote' in data) || (data.adminNote is string && data.adminNote.size() <= 300)) &&
+      (!('midtransTransactionStatus' in data) || (data.midtransTransactionStatus is string && data.midtransTransactionStatus.size() <= 40)) &&
+      (!('midtransPaymentType' in data) || (data.midtransPaymentType is string && data.midtransPaymentType.size() <= 60)) &&
+      (!('midtransVerifiedAt' in data) || isValidIso(data.midtransVerifiedAt)) &&
       isValidIso(data.createdAt) &&
       isValidIso(data.updatedAt);
     }
@@ -325,8 +336,10 @@ service cloud.firestore {
       ]) &&
       data.keys().hasOnly([
         'id', 'ownerId', 'templateId', 'templateName', 'eventTitle', 'issuerName',
-        'issuerLogoDataUrl', 'portalSlug', 'allowPdfDownload', 'totalIssued',
-        'revokedCount', 'sizeBytes', 'createdAt', 'updatedAt'
+        'issuerLogoDataUrl', 'portalSlug', 'allowPdfDownload', 'requireAccessCode',
+        'accessCodeHint', 'defaultValidUntil', 'customDomain', 'totalIssued',
+        'revokedCount', 'totalScans', 'totalDownloads', 'totalDelivered', 'sizeBytes',
+        'createdAt', 'updatedAt'
       ]) &&
       isValidId(data.id) &&
       isValidId(data.ownerId) &&
@@ -337,8 +350,15 @@ service cloud.firestore {
       (!('issuerLogoDataUrl' in data) || (data.issuerLogoDataUrl is string && data.issuerLogoDataUrl.size() <= 120000)) &&
       isValidId(data.portalSlug) && data.portalSlug.size() <= 80 &&
       data.allowPdfDownload is bool &&
+      (!('requireAccessCode' in data) || data.requireAccessCode is bool) &&
+      (!('accessCodeHint' in data) || (data.accessCodeHint is string && data.accessCodeHint.size() <= 160)) &&
+      (!('defaultValidUntil' in data) || (data.defaultValidUntil is string && data.defaultValidUntil.size() <= 40)) &&
+      (!('customDomain' in data) || (data.customDomain is string && data.customDomain.size() <= 120)) &&
       data.totalIssued is number && data.totalIssued >= 0 &&
       data.revokedCount is number && data.revokedCount >= 0 &&
+      (!('totalScans' in data) || (data.totalScans is number && data.totalScans >= 0)) &&
+      (!('totalDownloads' in data) || (data.totalDownloads is number && data.totalDownloads >= 0)) &&
+      (!('totalDelivered' in data) || (data.totalDelivered is number && data.totalDelivered >= 0)) &&
       (!('sizeBytes' in data) || (data.sizeBytes is number && data.sizeBytes >= 0)) &&
       isValidIso(data.createdAt) &&
       isValidIso(data.updatedAt);
@@ -346,7 +366,11 @@ service cloud.firestore {
 
     function isValidPortal(data) {
       return data.keys().hasAll(['slug', 'batchId', 'ownerId', 'eventTitle', 'issuerName', 'allowPdfDownload', 'createdAt', 'updatedAt']) &&
-        data.keys().hasOnly(['slug', 'batchId', 'ownerId', 'eventTitle', 'issuerName', 'issuerLogoDataUrl', 'allowPdfDownload', 'templateSnapshot', 'createdAt', 'updatedAt']) &&
+        data.keys().hasOnly([
+          'slug', 'batchId', 'ownerId', 'eventTitle', 'issuerName', 'issuerLogoDataUrl',
+          'allowPdfDownload', 'requireAccessCode', 'accessCodeHint', 'defaultValidUntil',
+          'customDomain', 'templateSnapshot', 'createdAt', 'updatedAt'
+        ]) &&
         isValidId(data.slug) && data.slug.size() <= 80 &&
         isValidId(data.batchId) &&
         isValidId(data.ownerId) &&
@@ -354,6 +378,10 @@ service cloud.firestore {
         data.issuerName is string && data.issuerName.size() >= 1 && data.issuerName.size() <= 160 &&
         (!('issuerLogoDataUrl' in data) || (data.issuerLogoDataUrl is string && data.issuerLogoDataUrl.size() <= 120000)) &&
         data.allowPdfDownload is bool &&
+        (!('requireAccessCode' in data) || data.requireAccessCode is bool) &&
+        (!('accessCodeHint' in data) || (data.accessCodeHint is string && data.accessCodeHint.size() <= 160)) &&
+        (!('defaultValidUntil' in data) || (data.defaultValidUntil is string && data.defaultValidUntil.size() <= 40)) &&
+        (!('customDomain' in data) || (data.customDomain is string && data.customDomain.size() <= 120)) &&
         (!('templateSnapshot' in data) || data.templateSnapshot is map) &&
         isValidIso(data.createdAt) &&
         isValidIso(data.updatedAt);
@@ -366,8 +394,11 @@ service cloud.firestore {
       ]) &&
       data.keys().hasOnly([
         'code', 'batchId', 'portalSlug', 'ownerId', 'recipientName', 'serialNumber',
-        'eventTitle', 'issuerName', 'issuerLogoDataUrl', 'issueDate', 'status',
-        'revokedReason', 'allowPdfDownload', 'publicValues', 'createdAt', 'updatedAt'
+        'eventTitle', 'issuerName', 'issuerLogoDataUrl', 'issueDate', 'validUntil',
+        'status', 'revokedReason', 'revokedAt', 'allowPdfDownload',
+        'scanCount', 'downloadCount', 'lastScannedAt', 'lastDownloadedAt',
+        'deliveryStatus', 'deliveryChannel', 'recipientPhone', 'recipientEmail',
+        'lastDeliveredAt', 'publicValues', 'createdAt', 'updatedAt'
       ]) &&
       isValidId(data.code) && data.code.size() <= 64 &&
       isValidId(data.batchId) &&
@@ -379,9 +410,20 @@ service cloud.firestore {
       data.issuerName is string && data.issuerName.size() >= 1 && data.issuerName.size() <= 160 &&
       (!('issuerLogoDataUrl' in data) || (data.issuerLogoDataUrl is string && data.issuerLogoDataUrl.size() <= 120000)) &&
       data.issueDate is string && data.issueDate.size() <= 64 &&
+      (!('validUntil' in data) || (data.validUntil is string && data.validUntil.size() <= 40)) &&
       data.status in ['active', 'revoked'] &&
       (!('revokedReason' in data) || (data.revokedReason is string && data.revokedReason.size() <= 240)) &&
+      (!('revokedAt' in data) || isValidIso(data.revokedAt)) &&
       data.allowPdfDownload is bool &&
+      (!('scanCount' in data) || (data.scanCount is number && data.scanCount >= 0 && data.scanCount <= 10000000)) &&
+      (!('downloadCount' in data) || (data.downloadCount is number && data.downloadCount >= 0 && data.downloadCount <= 10000000)) &&
+      (!('lastScannedAt' in data) || isValidIso(data.lastScannedAt)) &&
+      (!('lastDownloadedAt' in data) || isValidIso(data.lastDownloadedAt)) &&
+      (!('deliveryStatus' in data) || data.deliveryStatus in ['unsent', 'sent', 'opened', 'downloaded']) &&
+      (!('deliveryChannel' in data) || data.deliveryChannel in ['whatsapp', 'email', 'portal']) &&
+      (!('recipientPhone' in data) || (data.recipientPhone is string && data.recipientPhone.size() <= 32)) &&
+      (!('recipientEmail' in data) || (data.recipientEmail is string && data.recipientEmail.size() <= 160)) &&
+      (!('lastDeliveredAt' in data) || isValidIso(data.lastDeliveredAt)) &&
       (!('publicValues' in data) || data.publicValues is map) &&
       isValidIso(data.createdAt) &&
       isValidIso(data.updatedAt);
@@ -405,6 +447,13 @@ service cloud.firestore {
         get(/databases/$(database)/documents/subscriptions/$(request.auth.uid)).data.status == 'active';
     }
 
+    function callerHasInstitutionPlan() {
+      return isVerifiedUser() &&
+        exists(/databases/$(database)/documents/subscriptions/$(request.auth.uid)) &&
+        get(/databases/$(database)/documents/subscriptions/$(request.auth.uid)).data.tier == 'institution' &&
+        get(/databases/$(database)/documents/subscriptions/$(request.auth.uid)).data.status == 'active';
+    }
+
     function isValidPublicTemplate(data) {
       return data.keys().hasAll([
         'id', 'creatorUid', 'creatorName', 'title', 'category', 'description',
@@ -415,8 +464,9 @@ service cloud.firestore {
       data.keys().hasOnly([
         'id', 'creatorUid', 'creatorName', 'title', 'category', 'description',
         'thumbnailDataUrl', 'templatePayload', 'accessType', 'priceIdr', 'status',
-        'rejectionReason', 'usageCount', 'purchaseCount', 'totalEarnedIdr',
-        'monthlyEarnedMap', 'paperLabel', 'pageCount', 'createdAt', 'updatedAt'
+        'rejectionReason', 'usageCount', 'purchaseCount', 'viewCount', 'totalEarnedIdr',
+        'monthlyEarnedMap', 'monthlyViewsMap', 'monthlyUsageMap', 'paperLabel', 'pageCount',
+        'createdAt', 'updatedAt'
       ]) &&
       isValidId(data.id) &&
       isValidId(data.creatorUid) &&
@@ -432,12 +482,203 @@ service cloud.firestore {
       (!('rejectionReason' in data) || (data.rejectionReason is string && data.rejectionReason.size() <= 300)) &&
       data.usageCount is number && data.usageCount >= 0 &&
       data.purchaseCount is number && data.purchaseCount >= 0 &&
+      (!('viewCount' in data) || (data.viewCount is number && data.viewCount >= 0)) &&
       data.totalEarnedIdr is number && data.totalEarnedIdr >= 0 &&
       (!('monthlyEarnedMap' in data) || data.monthlyEarnedMap is map) &&
+      (!('monthlyViewsMap' in data) || data.monthlyViewsMap is map) &&
+      (!('monthlyUsageMap' in data) || data.monthlyUsageMap is map) &&
       data.paperLabel is string && data.paperLabel.size() <= 60 &&
       data.pageCount is number && data.pageCount >= 1 && data.pageCount <= 20 &&
       isValidIso(data.createdAt) &&
       isValidIso(data.updatedAt);
+    }
+
+    // --- Fase 3 Validators ---
+
+    function isValidBrandKit(data) {
+      return data.keys().hasAll([
+        'id', 'ownerUid', 'orgName', 'primaryColor', 'secondaryColor',
+        'accentColor', 'headingFont', 'bodyFont', 'assets', 'updatedAt'
+      ]) &&
+      data.keys().hasOnly([
+        'id', 'ownerUid', 'workspaceId', 'orgName', 'primaryColor', 'secondaryColor',
+        'accentColor', 'headingFont', 'bodyFont', 'assets', 'updatedAt'
+      ]) &&
+      isValidId(data.id) &&
+      isValidId(data.ownerUid) &&
+      (!('workspaceId' in data) || isValidId(data.workspaceId)) &&
+      data.orgName is string && data.orgName.size() >= 1 && data.orgName.size() <= 160 &&
+      data.primaryColor is string && data.primaryColor.size() <= 20 &&
+      data.secondaryColor is string && data.secondaryColor.size() <= 20 &&
+      data.accentColor is string && data.accentColor.size() <= 20 &&
+      data.headingFont is string && data.headingFont.size() >= 1 && data.headingFont.size() <= 80 &&
+      data.bodyFont is string && data.bodyFont.size() >= 1 && data.bodyFont.size() <= 80 &&
+      data.assets is list && data.assets.size() <= 24 &&
+      isValidIso(data.updatedAt);
+    }
+
+    function isValidWorkspace(data) {
+      return data.keys().hasAll(['id', 'ownerUid', 'name', 'memberEmails', 'createdAt', 'updatedAt']) &&
+        data.keys().hasOnly(['id', 'ownerUid', 'name', 'description', 'memberEmails', 'createdAt', 'updatedAt']) &&
+        isValidId(data.id) &&
+        isValidId(data.ownerUid) &&
+        data.name is string && data.name.size() >= 2 && data.name.size() <= 140 &&
+        (!('description' in data) || (data.description is string && data.description.size() <= 300)) &&
+        data.memberEmails is list && data.memberEmails.size() <= 50 &&
+        isValidIso(data.createdAt) &&
+        isValidIso(data.updatedAt);
+    }
+
+    function isValidWorkspaceMember(data) {
+      return data.keys().hasAll(['id', 'workspaceId', 'ownerUid', 'email', 'role', 'status', 'invitedBy', 'createdAt', 'updatedAt']) &&
+        data.keys().hasOnly(['id', 'workspaceId', 'ownerUid', 'uid', 'email', 'displayName', 'role', 'status', 'invitedBy', 'createdAt', 'updatedAt']) &&
+        isValidId(data.id) &&
+        isValidId(data.workspaceId) &&
+        isValidId(data.ownerUid) &&
+        (!('uid' in data) || isValidId(data.uid)) &&
+        data.email is string && data.email.size() >= 3 && data.email.size() <= 160 &&
+        (!('displayName' in data) || (data.displayName is string && data.displayName.size() <= 120)) &&
+        data.role in ['owner', 'admin', 'designer', 'operator', 'approver'] &&
+        data.status in ['invited', 'active'] &&
+        isValidId(data.invitedBy) &&
+        isValidIso(data.createdAt) &&
+        isValidIso(data.updatedAt);
+    }
+
+    function isValidBatchApproval(data) {
+      return data.keys().hasAll([
+        'id', 'workspaceId', 'ownerUid', 'requesterUid', 'requesterName',
+        'templateId', 'templateName', 'eventTitle', 'issuerName',
+        'recipientCount', 'status', 'createdAt', 'updatedAt'
+      ]) &&
+      data.keys().hasOnly([
+        'id', 'workspaceId', 'ownerUid', 'requesterUid', 'requesterName',
+        'templateId', 'templateName', 'eventTitle', 'issuerName',
+        'recipientCount', 'validUntil', 'requireAccessCode', 'status',
+        'reviewerUid', 'reviewerName', 'reviewNote', 'createdAt', 'updatedAt'
+      ]) &&
+      isValidId(data.id) &&
+      isValidId(data.workspaceId) &&
+      isValidId(data.ownerUid) &&
+      isValidId(data.requesterUid) &&
+      data.requesterName is string && data.requesterName.size() >= 1 && data.requesterName.size() <= 120 &&
+      isValidId(data.templateId) &&
+      data.templateName is string && data.templateName.size() <= 160 &&
+      data.eventTitle is string && data.eventTitle.size() >= 1 && data.eventTitle.size() <= 200 &&
+      data.issuerName is string && data.issuerName.size() >= 1 && data.issuerName.size() <= 160 &&
+      data.recipientCount is number && data.recipientCount >= 1 && data.recipientCount <= 50000 &&
+      (!('validUntil' in data) || (data.validUntil is string && data.validUntil.size() <= 40)) &&
+      (!('requireAccessCode' in data) || data.requireAccessCode is bool) &&
+      data.status in ['pending_approval', 'approved', 'revision_requested'] &&
+      (!('reviewerUid' in data) || isValidId(data.reviewerUid)) &&
+      (!('reviewerName' in data) || (data.reviewerName is string && data.reviewerName.size() <= 120)) &&
+      (!('reviewNote' in data) || (data.reviewNote is string && data.reviewNote.size() <= 300)) &&
+      isValidIso(data.createdAt) &&
+      isValidIso(data.updatedAt);
+    }
+
+    function isValidCustomDomain(data) {
+      return data.keys().hasAll([
+        'id', 'ownerUid', 'hostname', 'txtToken', 'dnsStatus', 'createdAt', 'updatedAt'
+      ]) &&
+      data.keys().hasOnly([
+        'id', 'ownerUid', 'workspaceId', 'hostname', 'txtToken', 'dnsStatus',
+        'lastCheckMessage', 'verifiedAt', 'createdAt', 'updatedAt'
+      ]) &&
+      isValidId(data.id) &&
+      isValidId(data.ownerUid) &&
+      (!('workspaceId' in data) || isValidId(data.workspaceId)) &&
+      data.hostname is string && data.hostname.size() >= 4 && data.hostname.size() <= 120 &&
+      data.hostname.matches('^[a-z0-9]([a-z0-9\\-]*[a-z0-9])?(\\.[a-z0-9]([a-z0-9\\-]*[a-z0-9])?)+$') &&
+      data.txtToken is string && data.txtToken.size() >= 12 && data.txtToken.size() <= 100 &&
+      data.dnsStatus in ['pending', 'verified', 'failed'] &&
+      (!('lastCheckMessage' in data) || (data.lastCheckMessage is string && data.lastCheckMessage.size() <= 260)) &&
+      (!('verifiedAt' in data) || isValidIso(data.verifiedAt)) &&
+      isValidIso(data.createdAt) &&
+      isValidIso(data.updatedAt);
+    }
+
+    function isValidTemplateVersion(data) {
+      return data.keys().hasAll([
+        'id', 'templateId', 'ownerUid', 'label', 'pageCount', 'elementCount', 'templateData', 'createdAt'
+      ]) &&
+      data.keys().hasOnly([
+        'id', 'templateId', 'ownerUid', 'label', 'note', 'pageCount', 'elementCount', 'templateData', 'createdAt'
+      ]) &&
+      isValidId(data.id) &&
+      isValidId(data.templateId) &&
+      isValidId(data.ownerUid) &&
+      data.label is string && data.label.size() >= 1 && data.label.size() <= 100 &&
+      (!('note' in data) || (data.note is string && data.note.size() <= 240)) &&
+      data.pageCount is number && data.pageCount >= 1 && data.pageCount <= 20 &&
+      data.elementCount is number && data.elementCount >= 0 && data.elementCount <= 2000 &&
+      data.templateData is map &&
+      isValidIso(data.createdAt);
+    }
+
+    function isValidCreatorPayout(data) {
+      return data.keys().hasAll([
+        'id', 'creatorUid', 'creatorName', 'creatorEmail', 'amountIdr',
+        'channel', 'providerName', 'accountNumber', 'accountHolder', 'status',
+        'createdAt', 'updatedAt'
+      ]) &&
+      data.keys().hasOnly([
+        'id', 'creatorUid', 'creatorName', 'creatorEmail', 'amountIdr',
+        'channel', 'providerName', 'accountNumber', 'accountHolder', 'status',
+        'adminNote', 'createdAt', 'updatedAt'
+      ]) &&
+      isValidId(data.id) &&
+      isValidId(data.creatorUid) &&
+      data.creatorName is string && data.creatorName.size() >= 1 && data.creatorName.size() <= 120 &&
+      data.creatorEmail is string && data.creatorEmail.size() >= 3 && data.creatorEmail.size() <= 160 &&
+      data.amountIdr is number && data.amountIdr >= 10000 && data.amountIdr <= 50000000 &&
+      data.channel in ['bank', 'ewallet'] &&
+      data.providerName is string && data.providerName.size() >= 2 && data.providerName.size() <= 60 &&
+      data.accountNumber is string && data.accountNumber.size() >= 5 && data.accountNumber.size() <= 40 &&
+      data.accountHolder is string && data.accountHolder.size() >= 2 && data.accountHolder.size() <= 120 &&
+      data.status in ['pending', 'processing', 'completed', 'rejected'] &&
+      (!('adminNote' in data) || (data.adminNote is string && data.adminNote.size() <= 300)) &&
+      isValidIso(data.createdAt) &&
+      isValidIso(data.updatedAt);
+    }
+
+    function minCreatorPayoutLimit() {
+      return hasPricingDoc() && 'minCreatorPayoutIdr' in pricingDoc()
+        ? pricingDoc().minCreatorPayoutIdr
+        : 50000;
+    }
+
+    function isValidWhatsappIntegrationProvider(p) {
+      return p is map &&
+        p.keys().hasAll(['ciphertext', 'maskedHint', 'configuredAt']) &&
+        p.keys().hasOnly([
+          'ciphertext', 'maskedHint', 'domain', 'phoneNumberIdMasked',
+          'configuredAt', 'lastTestedAt', 'lastTestStatus', 'lastTestMessage'
+        ]) &&
+        p.ciphertext is string && p.ciphertext.size() >= 16 && p.ciphertext.size() <= 4096 &&
+        p.maskedHint is string && p.maskedHint.size() >= 1 && p.maskedHint.size() <= 24 &&
+        (!('domain' in p) || (p.domain is string && p.domain.size() <= 120)) &&
+        (!('phoneNumberIdMasked' in p) || (p.phoneNumberIdMasked is string && p.phoneNumberIdMasked.size() <= 24)) &&
+        isValidIso(p.configuredAt) &&
+        (!('lastTestedAt' in p) || isValidIso(p.lastTestedAt)) &&
+        (!('lastTestStatus' in p) || p.lastTestStatus in ['ok', 'failed']) &&
+        (!('lastTestMessage' in p) || (p.lastTestMessage is string && p.lastTestMessage.size() <= 200));
+    }
+
+    function isValidWhatsappIntegration(data) {
+      return data.keys().hasAll(['id', 'scope', 'ownerUid', 'providers', 'updatedAt']) &&
+        data.keys().hasOnly(['id', 'scope', 'ownerUid', 'workspaceId', 'defaultProvider', 'providers', 'updatedAt']) &&
+        isValidId(data.id) &&
+        data.scope in ['user', 'workspace'] &&
+        isValidId(data.ownerUid) &&
+        (!('workspaceId' in data) || isValidId(data.workspaceId)) &&
+        (!('defaultProvider' in data) || data.defaultProvider in ['fonnte', 'wablas', 'meta_cloud']) &&
+        data.providers is map &&
+        data.providers.keys().hasOnly(['fonnte', 'wablas', 'meta_cloud']) &&
+        (!('fonnte' in data.providers) || isValidWhatsappIntegrationProvider(data.providers.fonnte)) &&
+        (!('wablas' in data.providers) || isValidWhatsappIntegrationProvider(data.providers.wablas)) &&
+        (!('meta_cloud' in data.providers) || isValidWhatsappIntegrationProvider(data.providers.meta_cloud)) &&
+        isValidIso(data.updatedAt);
     }
 
     function isValidTemplatePurchase(data) {
@@ -797,7 +1038,7 @@ service cloud.firestore {
           isAdmin() ||
           (
             isVerifiedOwner(uid) &&
-            incoming().type in ['subscription_payment', 'addon_payment', 'template_purchase'] &&
+            incoming().type in ['subscription_payment', 'addon_payment', 'template_purchase', 'creator_payout'] &&
             incoming().amountIdr < 0
           ) ||
           (
@@ -891,7 +1132,16 @@ service cloud.firestore {
             walletDebitAmount(request.auth.uid) >= incoming().walletUsedIdr
           )
         );
-      allow update: if isAdmin() && isValidId(reqId) && isValidPaymentRequest(incoming()) && incoming().uid == existing().uid;
+      allow update: if isValidId(reqId) && isValidPaymentRequest(incoming()) && incoming().uid == existing().uid && (
+        isAdmin() ||
+        (
+          isVerifiedOwner(existing().uid) &&
+          existing().method == 'midtrans' &&
+          existing().status == 'pending' &&
+          incoming().status == existing().status &&
+          incoming().diff(existing()).affectedKeys().hasOnly(['midtransTransactionStatus', 'midtransPaymentType', 'midtransVerifiedAt', 'updatedAt'])
+        )
+      );
       allow delete: if isAdmin() && isValidId(reqId);
     }
 
@@ -986,8 +1236,21 @@ service cloud.firestore {
       allow update: if isValidId(certCode) && isValidCertificate(incoming()) &&
         incoming().code == existing().code &&
         incoming().ownerId == existing().ownerId &&
-        incoming().createdAt == existing().createdAt &&
-        ((isVerifiedUser() && existing().ownerId == request.auth.uid) || isAdmin());
+        incoming().createdAt == existing().createdAt && (
+          (isVerifiedUser() && existing().ownerId == request.auth.uid) ||
+          isAdmin() ||
+          // Public QR scan or PDF download telemetry (strictly bounded +1 increment only)
+          (
+            incoming().diff(existing()).affectedKeys().hasOnly([
+              'scanCount', 'downloadCount', 'lastScannedAt', 'lastDownloadedAt', 'deliveryStatus', 'updatedAt'
+            ]) &&
+            incoming().get('scanCount', 0) >= existing().get('scanCount', 0) &&
+            incoming().get('scanCount', 0) <= existing().get('scanCount', 0) + 1 &&
+            incoming().get('downloadCount', 0) >= existing().get('downloadCount', 0) &&
+            incoming().get('downloadCount', 0) <= existing().get('downloadCount', 0) + 1 &&
+            (!('deliveryStatus' in incoming()) || incoming().deliveryStatus in ['opened', 'downloaded'])
+          )
+        );
       allow delete: if isValidId(certCode) && ((isVerifiedUser() && resource.data.ownerId == request.auth.uid) || isAdmin());
     }
 
@@ -1039,6 +1302,13 @@ service cloud.firestore {
             incoming().purchaseCount == existing().purchaseCount &&
             incoming().totalEarnedIdr == existing().totalEarnedIdr
           ) ||
+          // Public gallery view telemetry (+1 viewCount only on approved templates)
+          (
+            existing().status == 'approved' &&
+            incoming().status == existing().status &&
+            incoming().diff(existing()).affectedKeys().hasOnly(['viewCount', 'monthlyViewsMap', 'updatedAt']) &&
+            incoming().get('viewCount', 0) == existing().get('viewCount', 0) + 1
+          ) ||
           // Atomic counter/earnings increment during newly created verified purchase or free usage claim
           (
             isVerifiedUser() &&
@@ -1047,7 +1317,7 @@ service cloud.firestore {
             incoming().status == existing().status &&
             incoming().accessType == existing().accessType &&
             incoming().priceIdr == existing().priceIdr &&
-            incoming().diff(existing()).affectedKeys().hasOnly(['usageCount', 'purchaseCount', 'totalEarnedIdr', 'monthlyEarnedMap', 'updatedAt']) &&
+            incoming().diff(existing()).affectedKeys().hasOnly(['usageCount', 'purchaseCount', 'totalEarnedIdr', 'monthlyEarnedMap', 'monthlyUsageMap', 'updatedAt']) &&
             (
               (
                 !exists(/databases/$(database)/documents/templatePurchases/$(publicId + '_' + request.auth.uid)) &&
@@ -1138,6 +1408,228 @@ service cloud.firestore {
         existsAfter(/databases/$(database)/documents/templateUsageClaims/$(incoming().publicTemplateId + '_' + request.auth.uid)) &&
         getAfter(/databases/$(database)/documents/templateUsageClaims/$(incoming().publicTemplateId + '_' + request.auth.uid)).data.ipHash == incoming().ipHash;
       allow update, delete: if false;
+    }
+
+    // --- Fase 3: Brand Kit, Ruang Kerja Tim, Approval, Custom Domain, Versi & Payout ---
+
+    match /brandKits/{kitId} {
+      allow get: if isSignedIn() && isValidId(kitId) && (
+        resource == null ||
+        resource.data.ownerUid == request.auth.uid ||
+        isAdmin()
+      );
+      allow list: if isSignedIn() && (resource.data.ownerUid == request.auth.uid || isAdmin());
+      allow create, update: if isValidId(kitId) && isValidBrandKit(incoming()) &&
+        incoming().id == kitId && (
+          isAdmin() ||
+          (callerHasActivePaidPlan() && incoming().ownerUid == request.auth.uid)
+        );
+      allow delete: if isValidId(kitId) && (
+        (isVerifiedUser() && resource.data.ownerUid == request.auth.uid) || isAdmin()
+      );
+    }
+
+    match /workspaces/{workspaceId} {
+      allow get, list: if isSignedIn() && (
+        resource.data.ownerUid == request.auth.uid ||
+        (request.auth.token.email is string && request.auth.token.email in resource.data.memberEmails) ||
+        isAdmin()
+      );
+      allow create: if isValidId(workspaceId) && isValidWorkspace(incoming()) &&
+        incoming().id == workspaceId && (
+          isAdmin() ||
+          (callerHasInstitutionPlan() && incoming().ownerUid == request.auth.uid)
+        );
+      allow update: if isValidId(workspaceId) && isValidWorkspace(incoming()) &&
+        incoming().id == existing().id &&
+        incoming().ownerUid == existing().ownerUid &&
+        incoming().createdAt == existing().createdAt && (
+          isAdmin() ||
+          (callerHasInstitutionPlan() && existing().ownerUid == request.auth.uid)
+        );
+      allow delete: if isValidId(workspaceId) && (
+        (isVerifiedUser() && resource.data.ownerUid == request.auth.uid) || isAdmin()
+      );
+    }
+
+    match /workspaceMembers/{memberId} {
+      allow get, list: if isSignedIn() && (
+        resource.data.ownerUid == request.auth.uid ||
+        (request.auth.token.email is string && resource.data.email == request.auth.token.email) ||
+        isAdmin()
+      );
+      allow create: if isValidId(memberId) && isValidWorkspaceMember(incoming()) &&
+        incoming().id == memberId && (
+          isAdmin() ||
+          (
+            callerHasInstitutionPlan() &&
+            incoming().ownerUid == request.auth.uid &&
+            incoming().invitedBy == request.auth.uid
+          )
+        );
+      allow update: if isValidId(memberId) && isValidWorkspaceMember(incoming()) &&
+        incoming().id == existing().id &&
+        incoming().workspaceId == existing().workspaceId &&
+        incoming().ownerUid == existing().ownerUid &&
+        incoming().createdAt == existing().createdAt && (
+          isAdmin() ||
+          (callerHasInstitutionPlan() && existing().ownerUid == request.auth.uid) ||
+          (
+            isVerifiedUser() &&
+            request.auth.token.email is string &&
+            existing().email == request.auth.token.email &&
+            incoming().role == existing().role &&
+            incoming().email == existing().email &&
+            incoming().status == 'active' &&
+            incoming().uid == request.auth.uid &&
+            incoming().diff(existing()).affectedKeys().hasOnly(['uid', 'displayName', 'status', 'updatedAt'])
+          )
+        );
+      allow delete: if isValidId(memberId) && (
+        (isVerifiedUser() && resource.data.ownerUid == request.auth.uid) || isAdmin()
+      );
+    }
+
+    match /batchApprovals/{approvalId} {
+      allow get, list: if isSignedIn() && (
+        resource.data.ownerUid == request.auth.uid ||
+        resource.data.requesterUid == request.auth.uid ||
+        isAdmin()
+      );
+      allow create: if isValidId(approvalId) && isValidBatchApproval(incoming()) &&
+        incoming().id == approvalId &&
+        incoming().status == 'pending_approval' && (
+          isAdmin() ||
+          (
+            isVerifiedUser() &&
+            incoming().requesterUid == request.auth.uid &&
+            exists(/databases/$(database)/documents/workspaces/$(incoming().workspaceId)) &&
+            (
+              get(/databases/$(database)/documents/workspaces/$(incoming().workspaceId)).data.ownerUid == request.auth.uid ||
+              (request.auth.token.email is string && request.auth.token.email in get(/databases/$(database)/documents/workspaces/$(incoming().workspaceId)).data.memberEmails)
+            )
+          )
+        );
+      allow update: if isValidId(approvalId) && isValidBatchApproval(incoming()) &&
+        incoming().id == existing().id &&
+        incoming().workspaceId == existing().workspaceId &&
+        incoming().ownerUid == existing().ownerUid &&
+        incoming().requesterUid == existing().requesterUid &&
+        incoming().createdAt == existing().createdAt && (
+          isAdmin() ||
+          (
+            isVerifiedUser() &&
+            existing().ownerUid == request.auth.uid &&
+            incoming().diff(existing()).affectedKeys().hasOnly(['status', 'reviewerUid', 'reviewerName', 'reviewNote', 'updatedAt'])
+          )
+        );
+      allow delete: if isValidId(approvalId) && (
+        (isVerifiedUser() && resource.data.ownerUid == request.auth.uid) || isAdmin()
+      );
+    }
+
+    match /customDomains/{domainId} {
+      allow get, list: if isSignedIn() && (resource.data.ownerUid == request.auth.uid || isAdmin());
+      allow create: if isValidId(domainId) && isValidCustomDomain(incoming()) &&
+        incoming().id == domainId && (
+          isAdmin() ||
+          (callerHasInstitutionPlan() && incoming().ownerUid == request.auth.uid)
+        );
+      allow update: if isValidId(domainId) && isValidCustomDomain(incoming()) &&
+        incoming().id == existing().id &&
+        incoming().ownerUid == existing().ownerUid &&
+        incoming().hostname == existing().hostname &&
+        incoming().createdAt == existing().createdAt && (
+          isAdmin() ||
+          (callerHasInstitutionPlan() && existing().ownerUid == request.auth.uid)
+        );
+      allow delete: if isValidId(domainId) && (
+        (isVerifiedUser() && resource.data.ownerUid == request.auth.uid) || isAdmin()
+      );
+    }
+
+    match /users/{uid}/templateVersions/{versionId} {
+      allow get, list: if isSignedIn() && (request.auth.uid == uid || isAdmin());
+      allow create: if isValidId(versionId) && isValidTemplateVersion(incoming()) &&
+        incoming().id == versionId &&
+        incoming().ownerUid == uid &&
+        (isVerifiedOwner(uid) || isAdmin());
+      allow update: if false;
+      allow delete: if isValidId(versionId) && (isVerifiedOwner(uid) || isAdmin());
+    }
+
+    match /creatorPayouts/{payoutId} {
+      allow get, list: if isSignedIn() && (resource.data.creatorUid == request.auth.uid || isAdmin());
+      allow create: if isVerifiedUser() && isValidId(payoutId) && isValidCreatorPayout(incoming()) &&
+        incoming().id == payoutId &&
+        incoming().creatorUid == request.auth.uid &&
+        incoming().status == 'pending' &&
+        incoming().amountIdr >= minCreatorPayoutLimit() &&
+        walletDebitAmount(request.auth.uid) >= incoming().amountIdr;
+      allow update: if isAdmin() && isValidId(payoutId) && isValidCreatorPayout(incoming()) &&
+        incoming().id == existing().id &&
+        incoming().creatorUid == existing().creatorUid &&
+        incoming().amountIdr == existing().amountIdr &&
+        incoming().createdAt == existing().createdAt;
+      allow delete: if isAdmin() && isValidId(payoutId);
+    }
+
+    match /whatsappIntegrations/{integrationId} {
+      allow get: if isSignedIn() && isValidId(integrationId) && (
+        resource == null ||
+        resource.data.ownerUid == request.auth.uid ||
+        (
+          resource.data.scope == 'workspace' &&
+          'workspaceId' in resource.data &&
+          request.auth.token.email is string &&
+          exists(/databases/$(database)/documents/workspaces/$(resource.data.workspaceId)) &&
+          request.auth.token.email in get(/databases/$(database)/documents/workspaces/$(resource.data.workspaceId)).data.memberEmails
+        ) ||
+        isAdmin()
+      );
+      allow list: if isSignedIn() && (resource.data.ownerUid == request.auth.uid || isAdmin());
+      allow create: if isValidId(integrationId) && isValidWhatsappIntegration(incoming()) &&
+        incoming().id == integrationId && (
+          isAdmin() ||
+          (
+            incoming().scope == 'user' &&
+            callerHasActivePaidPlan() &&
+            incoming().ownerUid == request.auth.uid &&
+            integrationId == ('user_' + request.auth.uid) &&
+            !('workspaceId' in incoming())
+          ) ||
+          (
+            incoming().scope == 'workspace' &&
+            callerHasInstitutionPlan() &&
+            incoming().ownerUid == request.auth.uid &&
+            'workspaceId' in incoming() &&
+            integrationId == ('ws_' + incoming().workspaceId) &&
+            exists(/databases/$(database)/documents/workspaces/$(incoming().workspaceId)) &&
+            get(/databases/$(database)/documents/workspaces/$(incoming().workspaceId)).data.ownerUid == request.auth.uid
+          )
+        );
+      allow update: if isValidId(integrationId) && isValidWhatsappIntegration(incoming()) &&
+        incoming().id == existing().id &&
+        incoming().scope == existing().scope &&
+        incoming().ownerUid == existing().ownerUid &&
+        incoming().get('workspaceId', '') == existing().get('workspaceId', '') && (
+          isAdmin() ||
+          (
+            existing().scope == 'user' &&
+            callerHasActivePaidPlan() &&
+            existing().ownerUid == request.auth.uid
+          ) ||
+          (
+            existing().scope == 'workspace' &&
+            callerHasInstitutionPlan() &&
+            existing().ownerUid == request.auth.uid &&
+            exists(/databases/$(database)/documents/workspaces/$(existing().workspaceId)) &&
+            get(/databases/$(database)/documents/workspaces/$(existing().workspaceId)).data.ownerUid == request.auth.uid
+          )
+        );
+      allow delete: if isValidId(integrationId) && (
+        (isVerifiedUser() && resource.data.ownerUid == request.auth.uid) || isAdmin()
+      );
     }
   }
 }

@@ -105,6 +105,7 @@ export function CanvasViewport() {
   const canvasElRef = useRef<HTMLCanvasElement>(null);
   const fabricRef = useRef<Canvas | null>(null);
   const isSyncingRef = useRef(false);
+  const renderTokenRef = useRef(0);
   const snapLinesRef = useRef<Line[]>([]);
 
   // Touch gesture refs (Pinch-to-Zoom + Two-Finger Pan + Double-Tap Reset)
@@ -174,22 +175,6 @@ export function CanvasViewport() {
       }
 
       const mod = e.ctrlKey || e.metaKey;
-      if (mod && e.key.toLowerCase() === 'z' && !e.shiftKey) {
-        e.preventDefault();
-        if (useEditorStore.temporal.getState().pastStates.length > 0) {
-          useEditorStore.getState().undoTemplate();
-          toast('Perubahan diurungkan (Undo).', 'info');
-        }
-        return;
-      }
-      if ((mod && e.key.toLowerCase() === 'y') || (mod && e.shiftKey && e.key.toLowerCase() === 'z')) {
-        e.preventDefault();
-        if (useEditorStore.temporal.getState().futureStates.length > 0) {
-          useEditorStore.getState().redoTemplate();
-          toast('Perubahan diulangi (Redo).', 'info');
-        }
-        return;
-      }
       if (mod && e.key.toLowerCase() === 'c') {
         e.preventDefault();
         copySelected();
@@ -448,21 +433,34 @@ export function CanvasViewport() {
       const existingEl = page.elements.find((e) => e.id === elId);
       if (!existingEl) return;
 
+      const nextX = Math.round(target.left ?? existingEl.x);
+      const nextY = Math.round(target.top ?? existingEl.y);
       const nextW = Math.max(20, Math.round(target.getScaledWidth()));
       const nextH =
         existingEl.type === 'shape' && existingEl.shapeType === 'line'
           ? Math.max(2, existingEl.height)
           : Math.max(12, Math.round(target.getScaledHeight()));
+      const nextRot = Math.round(target.angle ?? 0);
+
+      if (
+        nextX === existingEl.x &&
+        nextY === existingEl.y &&
+        nextW === existingEl.width &&
+        nextH === existingEl.height &&
+        nextRot === existingEl.rotation
+      ) {
+        return;
+      }
 
       updateMultipleElements([
         {
           id: elId,
           patch: {
-            x: Math.round(target.left ?? existingEl.x),
-            y: Math.round(target.top ?? existingEl.y),
+            x: nextX,
+            y: nextY,
             width: nextW,
             height: nextH,
-            rotation: Math.round(target.angle ?? 0),
+            rotation: nextRot,
           },
         },
       ]);
@@ -498,6 +496,7 @@ export function CanvasViewport() {
     if (!page) return;
 
     let cancelled = false;
+    const token = ++renderTokenRef.current;
     const createdUrls: string[] = [];
 
     const run = async () => {
@@ -505,10 +504,10 @@ export function CanvasViewport() {
       try {
         await hydrateAllCustomFonts();
         await ensureFontsLoaded(collectTemplateFontFamilies(template));
-        if (cancelled) return;
+        if (cancelled || renderTokenRef.current !== token) return;
 
         const assets = await storageRepo.getAssetsByTemplate(template.id);
-        if (cancelled) return;
+        if (cancelled || renderTokenRef.current !== token) return;
 
         const assetUrls: Record<string, string> = {};
         for (const a of assets) {
@@ -531,7 +530,7 @@ export function CanvasViewport() {
           interactive: true,
         });
 
-        if (cancelled) return;
+        if (cancelled || renderTokenRef.current !== token) return;
 
         const selIds = useEditorStore.getState().selectedIds;
         const selectedFabricObjs = selIds
@@ -546,7 +545,9 @@ export function CanvasViewport() {
         }
         canvas.requestRenderAll();
       } finally {
-        isSyncingRef.current = false;
+        if (renderTokenRef.current === token) {
+          isSyncingRef.current = false;
+        }
       }
     };
 

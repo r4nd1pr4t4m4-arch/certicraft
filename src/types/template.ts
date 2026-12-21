@@ -32,6 +32,7 @@ export interface BaseElement {
   locked: boolean;
   visible: boolean;
   groupId?: string;
+  keepAspectRatio?: boolean;
 }
 
 export interface TextElement extends BaseElement {
@@ -173,6 +174,18 @@ export interface AssetRecord {
   sizeBytes: number;
   createdAt: string;
 }
+
+export interface LocalTemplateVersionRecord {
+  id: string;
+  templateId: string;
+  label: string;
+  note?: string;
+  pageCount: number;
+  elementCount: number;
+  snapshot: TemplateRecord;
+  createdAt: string;
+}
+
 
 export interface CustomFontRecord {
   id: string;

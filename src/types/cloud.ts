@@ -39,6 +39,8 @@ export interface PricingConfig {
   paidTemplateCreatorSharePct: number;
   paidTemplateMinPriceIdr: number;
   paidTemplateMaxPriceIdr: number;
+  // Fase 3: Pencairan Komisi Kreator
+  minCreatorPayoutIdr?: number;
   updatedAt: string;
 }
 
@@ -78,6 +80,7 @@ export const DEFAULT_PRICING_CONFIG: PricingConfig = {
   paidTemplateCreatorSharePct: 80,
   paidTemplateMinPriceIdr: 5000,
   paidTemplateMaxPriceIdr: 100000,
+  minCreatorPayoutIdr: 50000,
   updatedAt: new Date().toISOString(),
 };
 
@@ -162,6 +165,8 @@ export type WalletTxType =
   | 'topup'
   | 'referral_commission'
   | 'creator_commission'
+  | 'creator_payout'
+  | 'creator_payout_refund'
   | 'template_purchase'
   | 'subscription_payment'
   | 'addon_payment'
@@ -233,6 +238,9 @@ export interface PaymentRequestRecord {
   status: 'pending' | 'approved' | 'rejected';
   paymentReference?: string;
   adminNote?: string;
+  midtransTransactionStatus?: string;
+  midtransPaymentType?: string;
+  midtransVerifiedAt?: string;
   createdAt: string;
   updatedAt: string;
 }
@@ -281,8 +289,15 @@ export interface IssuanceBatchRecord {
   issuerLogoDataUrl?: string;
   portalSlug: string;
   allowPdfDownload: boolean;
+  requireAccessCode?: boolean;
+  accessCodeHint?: string;
+  defaultValidUntil?: string;
+  customDomain?: string;
   totalIssued: number;
   revokedCount: number;
+  totalScans?: number;
+  totalDownloads?: number;
+  totalDelivered?: number;
   sizeBytes?: number;
   createdAt: string;
   updatedAt: string;
@@ -296,10 +311,17 @@ export interface PublicPortalRecord {
   issuerName: string;
   issuerLogoDataUrl?: string;
   allowPdfDownload: boolean;
+  requireAccessCode?: boolean;
+  accessCodeHint?: string;
+  defaultValidUntil?: string;
+  customDomain?: string;
   templateSnapshot?: Record<string, unknown>;
   createdAt: string;
   updatedAt: string;
 }
+
+export type DeliveryStatus = 'unsent' | 'sent' | 'opened' | 'downloaded';
+export type DeliveryChannel = 'whatsapp' | 'email' | 'portal';
 
 export interface IssuedCertificateRecord {
   code: string;
@@ -312,9 +334,20 @@ export interface IssuedCertificateRecord {
   issuerName: string;
   issuerLogoDataUrl?: string;
   issueDate: string;
+  validUntil?: string;
   status: 'active' | 'revoked';
   revokedReason?: string;
+  revokedAt?: string;
   allowPdfDownload: boolean;
+  scanCount?: number;
+  downloadCount?: number;
+  lastScannedAt?: string;
+  lastDownloadedAt?: string;
+  deliveryStatus?: DeliveryStatus;
+  deliveryChannel?: DeliveryChannel;
+  recipientPhone?: string;
+  recipientEmail?: string;
+  lastDeliveredAt?: string;
   publicValues?: Record<string, string>;
   createdAt: string;
   updatedAt: string;
@@ -358,8 +391,11 @@ export interface PublicTemplateRecord {
   rejectionReason?: string;
   usageCount: number;
   purchaseCount: number;
+  viewCount?: number;
   totalEarnedIdr: number;
   monthlyEarnedMap?: Record<string, number>;
+  monthlyViewsMap?: Record<string, number>;
+  monthlyUsageMap?: Record<string, number>;
   paperLabel: string;
   pageCount: number;
   createdAt: string;
@@ -395,3 +431,153 @@ export interface TemplateIpLockRecord {
   ipHash: string;
   createdAt: string;
 }
+
+// ============================================================================
+// FASE 3: BRAND KIT, TIM INSTANSI, APPROVAL, CUSTOM DOMAIN, VERSI & PAYOUT
+// ============================================================================
+
+export type BrandKitAssetKind = 'logo' | 'stamp' | 'signature';
+
+export interface BrandKitAsset {
+  id: string;
+  kind: BrandKitAssetKind;
+  label: string;
+  dataUrl: string;
+  createdAt: string;
+}
+
+export interface BrandKitRecord {
+  id: string;
+  ownerUid: string;
+  workspaceId?: string;
+  orgName: string;
+  primaryColor: string;
+  secondaryColor: string;
+  accentColor: string;
+  headingFont: string;
+  bodyFont: string;
+  assets: BrandKitAsset[];
+  updatedAt: string;
+}
+
+export type WorkspaceRole = 'owner' | 'admin' | 'designer' | 'operator' | 'approver';
+
+export interface WorkspaceRecord {
+  id: string;
+  ownerUid: string;
+  name: string;
+  description?: string;
+  memberEmails: string[];
+  createdAt: string;
+  updatedAt: string;
+}
+
+export interface WorkspaceMemberRecord {
+  id: string;
+  workspaceId: string;
+  ownerUid: string;
+  uid?: string;
+  email: string;
+  displayName?: string;
+  role: WorkspaceRole;
+  status: 'invited' | 'active';
+  invitedBy: string;
+  createdAt: string;
+  updatedAt: string;
+}
+
+export type BatchApprovalStatus = 'pending_approval' | 'approved' | 'revision_requested';
+
+export interface BatchApprovalRequestRecord {
+  id: string;
+  workspaceId: string;
+  ownerUid: string;
+  requesterUid: string;
+  requesterName: string;
+  templateId: string;
+  templateName: string;
+  eventTitle: string;
+  issuerName: string;
+  recipientCount: number;
+  validUntil?: string;
+  requireAccessCode?: boolean;
+  status: BatchApprovalStatus;
+  reviewerUid?: string;
+  reviewerName?: string;
+  reviewNote?: string;
+  createdAt: string;
+  updatedAt: string;
+}
+
+export interface CustomDomainRecord {
+  id: string;
+  ownerUid: string;
+  workspaceId?: string;
+  hostname: string;
+  txtToken: string;
+  dnsStatus: 'pending' | 'verified' | 'failed';
+  lastCheckMessage?: string;
+  verifiedAt?: string;
+  createdAt: string;
+  updatedAt: string;
+}
+
+export interface TemplateVersionRecord {
+  id: string;
+  templateId: string;
+  ownerUid: string;
+  label: string;
+  note?: string;
+  pageCount: number;
+  elementCount: number;
+  templateData: Record<string, unknown>;
+  createdAt: string;
+}
+
+export type CreatorPayoutStatus = 'pending' | 'processing' | 'completed' | 'rejected';
+
+export interface CreatorPayoutRecord {
+  id: string;
+  creatorUid: string;
+  creatorName: string;
+  creatorEmail: string;
+  amountIdr: number;
+  channel: 'bank' | 'ewallet';
+  providerName: string;
+  accountNumber: string;
+  accountHolder: string;
+  status: CreatorPayoutStatus;
+  adminNote?: string;
+  createdAt: string;
+  updatedAt: string;
+}
+
+// ============================================================================
+// BYOK WHATSAPP GATEWAY INTEGRATIONS (AES-256-GCM SERVER-ENCRYPTED)
+// ============================================================================
+
+export type WhatsappIntegrationScope = 'user' | 'workspace';
+
+export type WhatsappGatewayProvider = 'fonnte' | 'wablas' | 'meta_cloud';
+
+export interface EncryptedWhatsappProviderConfig {
+  ciphertext: string;
+  maskedHint: string;
+  domain?: string;
+  phoneNumberIdMasked?: string;
+  configuredAt: string;
+  lastTestedAt?: string;
+  lastTestStatus?: 'ok' | 'failed';
+  lastTestMessage?: string;
+}
+
+export interface WhatsappIntegrationRecord {
+  id: string; // user_${uid} | ws_${workspaceId}
+  scope: WhatsappIntegrationScope;
+  ownerUid: string;
+  workspaceId?: string;
+  defaultProvider?: WhatsappGatewayProvider;
+  providers: Partial<Record<WhatsappGatewayProvider, EncryptedWhatsappProviderConfig>>;
+  updatedAt: string;
+}
+

@@ -13,6 +13,10 @@ import {
   X,
   ChevronDown,
   Globe,
+  Palette,
+  Users,
+  BarChart3,
+  MessageSquare,
 } from 'lucide-react';
 import { BrandLogo } from '@/src/components/ui/BrandLogo';
 import { PWAInstallButton } from '@/src/components/pwa/PWAInstallButton';
@@ -23,6 +27,10 @@ import { formatIdr } from '@/src/lib/cloud/pricing-engine';
 export type NavDestination =
   | '/'
   | '/galeri'
+  | '/kreator'
+  | '/brand-kit'
+  | '/tim'
+  | '/integrasi'
   | '/paket'
   | '/dompet'
   | '/riwayat'
@@ -236,6 +244,50 @@ export function AppHeader({ currentPath, onNavigate, rightSlot }: AppHeaderProps
                       type="button"
                       onClick={() => {
                         setMenuOpen(false);
+                        onNavigate('/brand-kit');
+                      }}
+                      className="flex w-full items-center gap-2 rounded-lg px-3 py-2 text-left text-xs font-medium text-zinc-700 hover:bg-zinc-100 dark:text-zinc-200 dark:hover:bg-zinc-800"
+                    >
+                      <Palette className="h-3.5 w-3.5 text-indigo-600 dark:text-indigo-400" />
+                      <span>Brand Kit Instansi</span>
+                    </button>
+                    <button
+                      type="button"
+                      onClick={() => {
+                        setMenuOpen(false);
+                        onNavigate('/tim');
+                      }}
+                      className="flex w-full items-center gap-2 rounded-lg px-3 py-2 text-left text-xs font-medium text-zinc-700 hover:bg-zinc-100 dark:text-zinc-200 dark:hover:bg-zinc-800"
+                    >
+                      <Users className="h-3.5 w-3.5 text-indigo-600 dark:text-indigo-400" />
+                      <span>Ruang Kerja Tim &amp; Domain</span>
+                    </button>
+                    <button
+                      type="button"
+                      onClick={() => {
+                        setMenuOpen(false);
+                        onNavigate('/integrasi');
+                      }}
+                      className="flex w-full items-center gap-2 rounded-lg px-3 py-2 text-left text-xs font-medium text-zinc-700 hover:bg-zinc-100 dark:text-zinc-200 dark:hover:bg-zinc-800"
+                    >
+                      <MessageSquare className="h-3.5 w-3.5 text-emerald-600 dark:text-emerald-400" />
+                      <span>Integrasi WhatsApp</span>
+                    </button>
+                    <button
+                      type="button"
+                      onClick={() => {
+                        setMenuOpen(false);
+                        onNavigate('/kreator');
+                      }}
+                      className="flex w-full items-center gap-2 rounded-lg px-3 py-2 text-left text-xs font-medium text-zinc-700 hover:bg-zinc-100 dark:text-zinc-200 dark:hover:bg-zinc-800"
+                    >
+                      <BarChart3 className="h-3.5 w-3.5 text-emerald-600 dark:text-emerald-400" />
+                      <span>Studio Kreator &amp; Pencairan</span>
+                    </button>
+                    <button
+                      type="button"
+                      onClick={() => {
+                        setMenuOpen(false);
                         onNavigate('/riwayat');
                       }}
                       className="flex w-full items-center gap-2 rounded-lg px-3 py-2 text-left text-xs font-medium text-zinc-700 hover:bg-zinc-100 dark:text-zinc-200 dark:hover:bg-zinc-800"
@@ -302,7 +354,13 @@ export function AppHeader({ currentPath, onNavigate, rightSlot }: AppHeaderProps
       {mobileNavOpen && (
         <div className="border-t border-zinc-200 bg-white px-4 py-3 lg:hidden dark:border-zinc-800 dark:bg-zinc-950">
           <div className="grid grid-cols-2 gap-2">
-            {navItems.map((item) => {
+            {[
+              ...navItems,
+              { path: '/brand-kit' as const, label: 'Brand Kit', icon: Palette },
+              { path: '/tim' as const, label: 'Tim & Domain', icon: Users },
+              { path: '/integrasi' as const, label: 'Integrasi WA', icon: MessageSquare },
+              { path: '/kreator' as const, label: 'Studio Kreator', icon: BarChart3 },
+            ].map((item) => {
               const Icon = item.icon;
               const active =
                 item.path === '/' ? currentPath === '/' : currentPath.startsWith(item.path);

@@ -1,4 +1,9 @@
-import type { AssetRecord, CustomFontRecord, TemplateRecord } from './template';
+import type {
+  AssetRecord,
+  CustomFontRecord,
+  LocalTemplateVersionRecord,
+  TemplateRecord,
+} from './template';
 import type { SessionRecord, StorageUsageInfo } from './session';
 
 /**
@@ -13,6 +18,11 @@ export interface IStorageRepository {
   saveTemplate(template: TemplateRecord): Promise<void>;
   deleteTemplate(id: string): Promise<void>;
   duplicateTemplate(id: string): Promise<TemplateRecord | null>;
+
+  // Template Version History (lokal IndexedDB)
+  listTemplateVersions(templateId: string): Promise<LocalTemplateVersionRecord[]>;
+  saveTemplateVersion(version: LocalTemplateVersionRecord): Promise<void>;
+  deleteTemplateVersion(id: string): Promise<void>;
 
   // Assets
   getAsset(id: string): Promise<AssetRecord | undefined>;

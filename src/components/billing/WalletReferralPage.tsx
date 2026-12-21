@@ -14,6 +14,7 @@ import {
   AlertTriangle,
   Globe,
   ExternalLink,
+  BarChart3,
 } from 'lucide-react';
 import { AppHeader } from '@/src/components/layout/AppHeader';
 import { AppFooter } from '@/src/components/layout/AppFooter';
@@ -355,6 +356,18 @@ export function WalletReferralPage({ onNavigate }: WalletReferralPageProps) {
                                 {tx.description}
                               </div>
                               <div className="text-[11px] text-zinc-500">
+                                {tx.type === 'creator_payout'
+                                  ? 'Pencairan Komisi Kreator'
+                                  : tx.type === 'creator_payout_refund'
+                                    ? 'Pengembalian Pencairan'
+                                    : tx.type === 'creator_commission'
+                                      ? 'Komisi Kreator'
+                                      : tx.type === 'referral_commission'
+                                        ? 'Komisi Referral'
+                                        : tx.type === 'topup'
+                                          ? 'Top-Up Saldo'
+                                          : 'Transaksi Dompet'}
+                                {' · '}
                                 {new Date(tx.createdAt).toLocaleString('id-ID')}
                               </div>
                             </div>
@@ -444,14 +457,24 @@ export function WalletReferralPage({ onNavigate }: WalletReferralPageProps) {
                     Saldo Akun Anda bahkan bila masa langganan sempat kedaluwarsa.
                   </p>
                 </div>
-                <button
-                  type="button"
-                  onClick={() => onNavigate('/galeri')}
-                  className="inline-flex h-9 items-center gap-1.5 rounded-lg border border-zinc-200 bg-zinc-50 px-3.5 text-xs font-semibold text-zinc-800 hover:bg-zinc-100 dark:border-zinc-700 dark:bg-zinc-800 dark:text-zinc-100"
-                >
-                  <span>Buka Galeri Publik</span>
-                  <ExternalLink className="h-3.5 w-3.5" />
-                </button>
+                <div className="flex flex-wrap items-center gap-2">
+                  <button
+                    type="button"
+                    onClick={() => onNavigate('/kreator')}
+                    className="inline-flex h-9 items-center gap-1.5 rounded-lg bg-indigo-600 px-3.5 text-xs font-semibold text-white hover:bg-indigo-700"
+                  >
+                    <BarChart3 className="h-3.5 w-3.5" />
+                    <span>Pencairan Komisi Kreator</span>
+                  </button>
+                  <button
+                    type="button"
+                    onClick={() => onNavigate('/galeri')}
+                    className="inline-flex h-9 items-center gap-1.5 rounded-lg border border-zinc-200 bg-zinc-50 px-3.5 text-xs font-semibold text-zinc-800 hover:bg-zinc-100 dark:border-zinc-700 dark:bg-zinc-800 dark:text-zinc-100"
+                  >
+                    <span>Buka Galeri Publik</span>
+                    <ExternalLink className="h-3.5 w-3.5" />
+                  </button>
+                </div>
               </div>
 
               {creatorTemplates.length === 0 ? (

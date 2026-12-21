@@ -18,6 +18,10 @@ import {
   Upload,
   Plus,
   Minus,
+  Link2,
+  Unlink2,
+  AlignHorizontalSpaceAround,
+  AlignVerticalSpaceAround,
 } from 'lucide-react';
 import type {
   AssetRecord,
@@ -51,6 +55,7 @@ export function PropertyInspector({ onOpenFontManager }: PropertyInspectorProps)
     deleteElements,
     duplicateElements,
     alignSelected,
+    distributeSelected,
     setRichTextSheetElementId,
   } = useEditorStore();
   const { toast, fontLibraryVersion } = useUiStore();
@@ -103,6 +108,40 @@ export function PropertyInspector({ onOpenFontManager }: PropertyInspectorProps)
         </div>
 
         <AlignmentBar onAlign={alignSelected} />
+
+        {selectedElements.length >= 3 && (
+          <div className="space-y-1.5">
+            <span className="block text-[11px] font-medium text-zinc-500 dark:text-zinc-400">
+              Distribusi Jarak Merata
+            </span>
+            <div className="grid grid-cols-2 gap-1.5">
+              <button
+                type="button"
+                onClick={() => {
+                  if (distributeSelected('horizontal')) {
+                    toast('Elemen didistribusikan merata secara horizontal.', 'info');
+                  }
+                }}
+                className="flex h-8 items-center justify-center gap-1.5 rounded-lg border border-zinc-200 bg-zinc-50 text-[11px] font-medium text-zinc-700 transition-colors hover:border-indigo-500 hover:bg-indigo-50/50 hover:text-indigo-700 dark:border-zinc-700 dark:bg-zinc-900 dark:text-zinc-200 dark:hover:border-indigo-400"
+              >
+                <AlignHorizontalSpaceAround className="h-3.5 w-3.5" />
+                <span>Horizontal</span>
+              </button>
+              <button
+                type="button"
+                onClick={() => {
+                  if (distributeSelected('vertical')) {
+                    toast('Elemen didistribusikan merata secara vertikal.', 'info');
+                  }
+                }}
+                className="flex h-8 items-center justify-center gap-1.5 rounded-lg border border-zinc-200 bg-zinc-50 text-[11px] font-medium text-zinc-700 transition-colors hover:border-indigo-500 hover:bg-indigo-50/50 hover:text-indigo-700 dark:border-zinc-700 dark:bg-zinc-900 dark:text-zinc-200 dark:hover:border-indigo-400"
+              >
+                <AlignVerticalSpaceAround className="h-3.5 w-3.5" />
+                <span>Vertikal</span>
+              </button>
+            </div>
+          </div>
+        )}
 
         <div className="flex gap-2">
           <button
@@ -226,41 +265,92 @@ export function PropertyInspector({ onOpenFontManager }: PropertyInspectorProps)
         {/* Alignment against canvas */}
         <AlignmentBar onAlign={alignSelected} />
 
-        {/* Geometry X / Y / W / H / Rotasi / Opasitas */}
-        <div className="grid grid-cols-2 gap-2 border-t border-zinc-200 pt-3 text-xs dark:border-zinc-800">
-          <NumField label="X" value={el.x} onChange={(v) => updateElement(el.id, { x: v })} />
-          <NumField label="Y" value={el.y} onChange={(v) => updateElement(el.id, { y: v })} />
-          <NumField
-            label="Lebar"
-            value={el.width}
-            min={16}
-            onChange={(v) => updateElement(el.id, { width: v })}
-          />
-          <NumField
-            label="Tinggi"
-            value={el.height}
-            min={4}
-            onChange={(v) => updateElement(el.id, { height: v })}
-          />
-          <NumField
-            label="Rotasi (°)"
-            value={el.rotation}
-            min={-360}
-            max={360}
-            onChange={(v) => updateElement(el.id, { rotation: v })}
-          />
-          <label className="flex flex-col gap-1 text-[11px] text-zinc-500 dark:text-zinc-400">
-            <span>Opasitas ({Math.round(el.opacity * 100)}%)</span>
-            <input
-              type="range"
-              min={0.05}
-              max={1}
-              step={0.05}
-              value={el.opacity}
-              onChange={(e) => updateElement(el.id, { opacity: Number(e.target.value) })}
-              className="mt-1.5 accent-indigo-600"
+        {/* Geometry X / Y / W / H / Aspect Lock / Rotasi / Opasitas */}
+        <div className="space-y-2 border-t border-zinc-200 pt-3 text-xs dark:border-zinc-800">
+          <div className="grid grid-cols-2 gap-2">
+            <NumField label="X" value={el.x} onChange={(v) => updateElement(el.id, { x: v })} />
+            <NumField label="Y" value={el.y} onChange={(v) => updateElement(el.id, { y: v })} />
+          </div>
+
+          <div className="grid grid-cols-[1fr_auto_1fr] items-end gap-1.5">
+            <NumField
+              label="Lebar"
+              value={el.width}
+              min={16}
+              onChange={(v) => {
+                if (el.keepAspectRatio && el.width > 0 && el.height > 0) {
+                  const ratio = el.height / el.width;
+                  updateElement(el.id, {
+                    width: v,
+                    height: Math.max(4, Math.round(v * ratio)),
+                  });
+                } else {
+                  updateElement(el.id, { width: v });
+                }
+              }}
             />
-          </label>
+            <button
+              type="button"
+              onClick={() =>
+                updateElement(el.id, { keepAspectRatio: !el.keepAspectRatio })
+              }
+              title={
+                el.keepAspectRatio
+                  ? 'Rasio aspek terkunci (klik untuk lepas)'
+                  : 'Kunci rasio aspek saat ubah ukuran'
+              }
+              aria-label="Kunci rasio aspek"
+              className={`flex h-8 w-8 items-center justify-center rounded-md border transition-colors ${
+                el.keepAspectRatio
+                  ? 'border-indigo-600 bg-indigo-50 text-indigo-700 dark:border-indigo-400 dark:bg-indigo-950/40 dark:text-indigo-300'
+                  : 'border-zinc-200 text-zinc-400 hover:bg-zinc-100 hover:text-zinc-700 dark:border-zinc-700 dark:hover:bg-zinc-800 dark:hover:text-zinc-200'
+              }`}
+            >
+              {el.keepAspectRatio ? (
+                <Link2 className="h-3.5 w-3.5" />
+              ) : (
+                <Unlink2 className="h-3.5 w-3.5" />
+              )}
+            </button>
+            <NumField
+              label="Tinggi"
+              value={el.height}
+              min={4}
+              onChange={(v) => {
+                if (el.keepAspectRatio && el.width > 0 && el.height > 0) {
+                  const ratio = el.width / el.height;
+                  updateElement(el.id, {
+                    height: v,
+                    width: Math.max(16, Math.round(v * ratio)),
+                  });
+                } else {
+                  updateElement(el.id, { height: v });
+                }
+              }}
+            />
+          </div>
+
+          <div className="grid grid-cols-2 gap-2">
+            <NumField
+              label="Rotasi (°)"
+              value={el.rotation}
+              min={-360}
+              max={360}
+              onChange={(v) => updateElement(el.id, { rotation: v })}
+            />
+            <label className="flex flex-col gap-1 text-[11px] text-zinc-500 dark:text-zinc-400">
+              <span>Opasitas ({Math.round(el.opacity * 100)}%)</span>
+              <input
+                type="range"
+                min={0.05}
+                max={1}
+                step={0.05}
+                value={el.opacity}
+                onChange={(e) => updateElement(el.id, { opacity: Number(e.target.value) })}
+                className="mt-1.5 accent-indigo-600"
+              />
+            </label>
+          </div>
         </div>
 
         {/* === 1. TEXT ELEMENT CONTROLS === */}

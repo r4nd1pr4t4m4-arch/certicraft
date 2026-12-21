@@ -1,4 +1,4 @@
-import { useState } from 'react';
+import { useCallback, useEffect, useState } from 'react';
 import { useStore } from 'zustand';
 import {
   ArrowLeft,
@@ -13,6 +13,7 @@ import {
   Check,
   Globe,
   Lock,
+  History,
 } from 'lucide-react';
 import { useEditorStore, type EditorTab } from '@/src/store/useEditorStore';
 import { useSessionStore } from '@/src/store/useSessionStore';
@@ -22,6 +23,7 @@ import { triggerBlobDownload } from '@/src/lib/export/filename';
 import { getActiveVariableKeys } from '@/src/lib/variables/parser';
 import { BrandLogo } from '@/src/components/ui/BrandLogo';
 import { PublishPublicTemplateModal } from '@/src/components/gallery/PublishPublicTemplateModal';
+import { TemplateVersionModal } from './TemplateVersionModal';
 
 interface TopBarProps {
   onBackDashboard: () => void;
@@ -45,23 +47,58 @@ export function TopBar({ onBackDashboard, onNavigate }: TopBarProps) {
   const [titleDraft, setTitleDraft] = useState('');
   const [exportingPack, setExportingPack] = useState(false);
   const [publishOpen, setPublishOpen] = useState(false);
+  const [versionOpen, setVersionOpen] = useState(false);
 
   const pastCount = useStore(useEditorStore.temporal, (s) => s.pastStates.length);
   const futureCount = useStore(useEditorStore.temporal, (s) => s.futureStates.length);
 
-  const handleUndo = () => {
-    if (pastCount > 0) {
-      undoTemplate();
+  const handleUndo = useCallback(() => {
+    if (undoTemplate()) {
       toast('Perubahan diurungkan (Undo).', 'info');
     }
-  };
+  }, [toast, undoTemplate]);
 
-  const handleRedo = () => {
-    if (futureCount > 0) {
-      redoTemplate();
+  const handleRedo = useCallback(() => {
+    if (redoTemplate()) {
       toast('Perubahan diulangi (Redo).', 'info');
     }
-  };
+  }, [redoTemplate, toast]);
+
+  // Pintasan keyboard global Undo/Redo (aktif di semua tab editor: Desain, Data, Ekspor)
+  useEffect(() => {
+    const onKeyDown = (e: KeyboardEvent) => {
+      const target = e.target as HTMLElement | null;
+      if (
+        target &&
+        (target.tagName === 'INPUT' ||
+          target.tagName === 'TEXTAREA' ||
+          target.tagName === 'SELECT' ||
+          target.isContentEditable)
+      ) {
+        return;
+      }
+      if (
+        useEditorStore.getState().richTextSheetElementId ||
+        document.querySelector('[role="dialog"]')
+      ) {
+        return;
+      }
+
+      const mod = e.ctrlKey || e.metaKey;
+      const key = e.key.toLowerCase();
+      if (mod && key === 'z' && !e.shiftKey) {
+        e.preventDefault();
+        handleUndo();
+        return;
+      }
+      if ((mod && key === 'y') || (mod && e.shiftKey && key === 'z')) {
+        e.preventDefault();
+        handleRedo();
+      }
+    };
+    window.addEventListener('keydown', onKeyDown);
+    return () => window.removeEventListener('keydown', onKeyDown);
+  }, [handleRedo, handleUndo]);
 
   const handleStartEditTitle = () => {
     if (!template) return;
@@ -70,8 +107,9 @@ export function TopBar({ onBackDashboard, onNavigate }: TopBarProps) {
   };
 
   const handleCommitTitle = () => {
-    if (titleDraft.trim()) {
-      updateTemplateName(titleDraft.trim());
+    const trimmed = titleDraft.trim();
+    if (trimmed && trimmed !== template?.name) {
+      updateTemplateName(trimmed);
     }
     setEditingTitle(false);
   };
@@ -180,7 +218,7 @@ export function TopBar({ onBackDashboard, onNavigate }: TopBarProps) {
               type="button"
               onClick={handleUndo}
               disabled={pastCount === 0}
-              title="Urungkan (Ctrl+Z)"
+              title={pastCount > 0 ? `Urungkan (Ctrl+Z) · ${pastCount} langkah` : 'Urungkan (Ctrl+Z)'}
               className="flex h-8 w-8 items-center justify-center rounded-md text-zinc-600 transition-colors hover:bg-zinc-100 disabled:opacity-35 dark:text-zinc-300 dark:hover:bg-zinc-800"
             >
               <Undo2 className="h-4 w-4" />
@@ -189,7 +227,7 @@ export function TopBar({ onBackDashboard, onNavigate }: TopBarProps) {
               type="button"
               onClick={handleRedo}
               disabled={futureCount === 0}
-              title="Ulangi (Ctrl+Y)"
+              title={futureCount > 0 ? `Ulangi (Ctrl+Y) · ${futureCount} langkah` : 'Ulangi (Ctrl+Y)'}
               className="flex h-8 w-8 items-center justify-center rounded-md text-zinc-600 transition-colors hover:bg-zinc-100 disabled:opacity-35 dark:text-zinc-300 dark:hover:bg-zinc-800"
             >
               <Redo2 className="h-4 w-4" />
@@ -265,6 +303,17 @@ export function TopBar({ onBackDashboard, onNavigate }: TopBarProps) {
           <button
             type="button"
             disabled={!template}
+            onClick={() => setVersionOpen(true)}
+            title="Riwayat Versi & Snapshot Template"
+            className="inline-flex h-8 items-center gap-1.5 rounded-lg border border-zinc-200 bg-white px-2.5 text-xs font-semibold text-zinc-700 transition-colors hover:bg-zinc-50 disabled:opacity-50 whitespace-nowrap shrink-0 sm:h-9 sm:px-3 dark:border-zinc-700 dark:bg-zinc-900 dark:text-zinc-200 dark:hover:bg-zinc-800"
+          >
+            <History className="h-3.5 w-3.5" />
+            <span className="hidden xl:inline">Versi</span>
+          </button>
+
+          <button
+            type="button"
+            disabled={!template}
             onClick={async () => {
               await persistNow();
               setPublishOpen(true);
@@ -334,6 +383,7 @@ export function TopBar({ onBackDashboard, onNavigate }: TopBarProps) {
           onNavigate?.('/paket');
         }}
       />
+      <TemplateVersionModal open={versionOpen} onClose={() => setVersionOpen(false)} />
     </header>
   );
 }
