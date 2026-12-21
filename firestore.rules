@@ -329,6 +329,22 @@ service cloud.firestore {
         isValidIso(data.updatedAt);
     }
 
+    function isValidCustomBackground(data) {
+      return data.keys().hasAll(['id', 'ownerId', 'name', 'mimeType', 'width', 'height', 'sizeBytes', 'dataUrl', 'createdAt', 'updatedAt']) &&
+        data.keys().hasOnly(['id', 'ownerId', 'name', 'mimeType', 'width', 'height', 'sizeBytes', 'dataUrl', 'createdAt', 'updatedAt']) &&
+        isValidId(data.id) &&
+        isValidId(data.ownerId) &&
+        data.name is string && data.name.size() >= 1 && data.name.size() <= 120 &&
+        data.mimeType in ['image/png', 'image/jpeg', 'image/webp'] &&
+        data.width is number && data.width >= 1 && data.width <= 10000 &&
+        data.height is number && data.height >= 1 && data.height <= 10000 &&
+        data.sizeBytes is number && data.sizeBytes >= 1 && data.sizeBytes <= 950000 &&
+        data.dataUrl is string && data.dataUrl.size() >= 24 && data.dataUrl.size() <= 900000 &&
+        data.dataUrl.matches('^data:image/(png|jpeg|webp);base64,.*$') &&
+        isValidIso(data.createdAt) &&
+        isValidIso(data.updatedAt);
+    }
+
     function isValidIssuanceBatch(data) {
       return data.keys().hasAll([
         'id', 'ownerId', 'templateId', 'eventTitle', 'issuerName',
@@ -1258,6 +1274,21 @@ service cloud.firestore {
         incoming().ownerId == uid &&
         (isVerifiedOwner(uid) || isAdmin());
       allow delete: if isValidId(templateId) && (isVerifiedOwner(uid) || isAdmin());
+    }
+
+    match /users/{uid}/customBackgrounds/{bgId} {
+      allow get, list: if isSignedIn() && (request.auth.uid == uid || isAdmin());
+      allow create: if isValidId(bgId) && isValidCustomBackground(incoming()) &&
+        incoming().id == bgId &&
+        incoming().ownerId == uid &&
+        (isVerifiedOwner(uid) || isAdmin());
+      allow update: if isValidId(bgId) && isValidCustomBackground(incoming()) &&
+        incoming().id == existing().id &&
+        incoming().ownerId == existing().ownerId &&
+        incoming().createdAt == existing().createdAt &&
+        incoming().diff(existing()).affectedKeys().hasOnly(['name', 'updatedAt']) &&
+        (isVerifiedOwner(uid) || isAdmin());
+      allow delete: if isValidId(bgId) && (isVerifiedOwner(uid) || isAdmin());
     }
 
     match /issuanceBatches/{batchId} {

@@ -88,18 +88,22 @@ function parseRouteFromLocation(): AppRoute {
 export default function App() {
   const initTheme = useUiStore((s) => s.initTheme);
   const initAuthAndConfig = useAccountStore((s) => s.initAuthAndConfig);
+  const syncPendingReferralFromUrl = useAccountStore((s) => s.syncPendingReferralFromUrl);
   const [route, setRoute] = useState<AppRoute>(parseRouteFromLocation);
 
   useEffect(() => {
     initTheme();
     const unsubAuth = initAuthAndConfig();
-    const onPopState = () => setRoute(parseRouteFromLocation());
+    const onPopState = () => {
+      setRoute(parseRouteFromLocation());
+      void syncPendingReferralFromUrl();
+    };
     window.addEventListener('popstate', onPopState);
     return () => {
       window.removeEventListener('popstate', onPopState);
       unsubAuth();
     };
-  }, [initTheme, initAuthAndConfig]);
+  }, [initTheme, initAuthAndConfig, syncPendingReferralFromUrl]);
 
   const navigate = useCallback((path: string) => {
     const currentFull = `${window.location.pathname}${window.location.search}`;
@@ -107,8 +111,9 @@ export default function App() {
       window.history.pushState({}, '', path);
     }
     setRoute(parseRouteFromLocation());
+    void syncPendingReferralFromUrl();
     window.scrollTo({ top: 0, behavior: 'instant' });
-  }, []);
+  }, [syncPendingReferralFromUrl]);
 
   const navigateToEditor = useCallback(
     (templateId: string) => {

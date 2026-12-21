@@ -33,7 +33,7 @@ import type {
   ShapeElement,
   TextElement,
 } from '@/src/types/template';
-import type { BrandKitAsset, BrandKitRecord } from '@/src/types/cloud';
+import type { BrandKitAsset, BrandKitRecord, CustomBackgroundRecord } from '@/src/types/cloud';
 import { useEditorStore } from '@/src/store/useEditorStore';
 import { useAccountStore } from '@/src/store/useAccountStore';
 import { useUiStore } from '@/src/store/useThemeStore';
@@ -59,10 +59,17 @@ import {
 import { dataUrlToBlob } from '@/src/lib/canvas/signature-clean';
 import { loadGoogleFontOnDemand } from '@/src/lib/fonts/curated-fonts';
 import { fetchMyBrandKit } from '@/src/lib/cloud/v3-service';
+import {
+  deleteCustomBackground,
+  listCustomBackgrounds,
+  renameCustomBackground,
+  saveCustomBackgroundToCloud,
+} from '@/src/lib/cloud/custom-backgrounds-service';
 import { storageRepo } from '@/src/lib/storage';
 import { createId } from '@/src/lib/utils/id';
 import { Modal } from '@/src/components/ui/Modal';
 import { SignatureStampModal } from './SignatureStampModal';
+import { CustomBackgroundsSection } from './CustomBackgroundsSection';
 
 interface LeftToolPanelProps {
   onOpenFontManager: () => void;
@@ -89,11 +96,21 @@ export function LeftToolPanel({
     applyDuplexBackgrounds,
     setRichTextSheetElementId,
   } = useEditorStore();
-  const { user, getEffectiveTier } = useAccountStore();
+  const {
+    user,
+    subscription,
+    pricing,
+    getEffectiveTier,
+    getCloudUsageBytes,
+    refreshAccount,
+  } = useAccountStore();
   const { toast } = useUiStore();
 
   const [subTab, setSubTab] = useState<'elements' | 'background' | 'layers'>(defaultSubTab);
   const [uploadingBg, setUploadingBg] = useState(false);
+  const [saveBgToCloud, setSaveBgToCloud] = useState(true);
+  const [customBackgrounds, setCustomBackgrounds] = useState<CustomBackgroundRecord[]>([]);
+  const [applyingCustomBgId, setApplyingCustomBgId] = useState<string | null>(null);
   const [pdfModal, setPdfModal] = useState<PdfInspectionResult | null>(null);
   const [sigModalOpen, setSigModalOpen] = useState(false);
   const [brandKit, setBrandKit] = useState<BrandKitRecord | null>(null);
@@ -146,6 +163,25 @@ export function LeftToolPanel({
       active = false;
     };
   }, [hasBrandKitAccess, user, brandKitRefreshKey]);
+
+  const currentUid = user?.uid ?? null;
+  useEffect(() => {
+    if (!currentUid) {
+      setCustomBackgrounds([]);
+      return;
+    }
+    let active = true;
+    listCustomBackgrounds(currentUid)
+      .then((list) => {
+        if (active) setCustomBackgrounds(list);
+      })
+      .catch(() => {
+        if (active) setCustomBackgrounds([]);
+      });
+    return () => {
+      active = false;
+    };
+  }, [currentUid]);
 
   useEffect(() => {
     if (template) {
@@ -504,12 +540,119 @@ export function LeftToolPanel({
           { type: 'asset', assetId, fit: 'cover' },
           nextPaper
         );
-        toast('Background gambar berhasil dipasang dan dioptimalkan.', 'success');
+
+        const isPngOrJpg =
+          opt.mimeType === 'image/png' ||
+          opt.mimeType === 'image/jpeg' ||
+          file.type === 'image/png' ||
+          file.type === 'image/jpeg' ||
+          /\.(png|jpe?g)$/i.test(file.name);
+
+        if (user && saveBgToCloud && isPngOrJpg) {
+          try {
+            const { record } = await saveCustomBackgroundToCloud({
+              uid: user.uid,
+              fileName: file.name,
+              blob: opt.blob,
+              width: opt.width,
+              height: opt.height,
+              mimeType: opt.mimeType,
+              subscription,
+              pricing,
+              currentUsageBytes: getCloudUsageBytes(),
+            });
+            setCustomBackgrounds((prev) => [record, ...prev]);
+            void refreshAccount();
+            toast('Background dipasang dan disimpan ke Background Kustom (Cloud).', 'success');
+          } catch (cloudErr) {
+            toast(
+              `Background dipasang lokal, tetapi gagal disimpan ke Cloud: ${
+                cloudErr instanceof Error ? cloudErr.message : 'kesalahan tidak diketahui'
+              }`,
+              'error'
+            );
+          }
+        } else if (user && !saveBgToCloud && isPngOrJpg) {
+          toast('Background dipasang secara lokal (tidak disimpan ke Cloud).', 'success');
+        } else {
+          toast('Background gambar berhasil dipasang dan dioptimalkan.', 'success');
+        }
       }
     } catch (err) {
       toast(err instanceof Error ? err.message : 'Gagal memproses background', 'error');
     } finally {
       setUploadingBg(false);
+    }
+  };
+
+  const handleApplyCustomBackground = async (item: CustomBackgroundRecord) => {
+    setApplyingCustomBgId(item.id);
+    try {
+      const blob = await dataUrlToBlob(item.dataUrl);
+      const assetId = createId();
+      await storageRepo.saveAsset({
+        id: assetId,
+        templateId: template.id,
+        kind: 'background',
+        mimeType: item.mimeType,
+        width: item.width,
+        height: item.height,
+        blob,
+        sizeBytes: blob.size,
+        createdAt: new Date().toISOString(),
+      });
+
+      let nextPaper = undefined;
+      if (activePageIndex === 0) {
+        const isLandscape = item.width >= item.height;
+        const baseLong = template.paper.preset === 'f4' ? 330 : 297;
+        const shortMm = Math.round(
+          (Math.min(item.width, item.height) / Math.max(item.width, item.height)) * baseLong
+        );
+        nextPaper = createPaperConfig(
+          'custom',
+          isLandscape ? 'landscape' : 'portrait',
+          isLandscape ? baseLong : shortMm,
+          isLandscape ? shortMm : baseLong
+        );
+      }
+
+      updatePageBackground(activePageIndex, { type: 'asset', assetId, fit: 'cover' }, nextPaper);
+      toast(`Background "${item.name}" berhasil dipasang.`, 'success');
+      onActionDone?.();
+    } catch (err) {
+      toast(err instanceof Error ? err.message : 'Gagal memasang background kustom.', 'error');
+    } finally {
+      setApplyingCustomBgId(null);
+    }
+  };
+
+  const handleRenameCustomBackground = async (id: string, nextName: string) => {
+    if (!user) return;
+    try {
+      const savedName = await renameCustomBackground(user.uid, id, nextName);
+      setCustomBackgrounds((prev) =>
+        prev.map((item) =>
+          item.id === id ? { ...item, name: savedName, updatedAt: new Date().toISOString() } : item
+        )
+      );
+      toast('Nama background diperbarui.', 'success');
+    } catch (err) {
+      toast(err instanceof Error ? err.message : 'Gagal mengganti nama background.', 'error');
+      throw err;
+    }
+  };
+
+  const handleDeleteCustomBackground = async (id: string) => {
+    if (!user) return;
+    try {
+      await deleteCustomBackground(user.uid, id);
+      setCustomBackgrounds((prev) => prev.filter((item) => item.id !== id));
+      void refreshAccount();
+      toast('Background dihapus dari Cloud.', 'success');
+    } catch (err) {
+      toast(err instanceof Error ? err.message : 'Gagal menghapus background.', 'error');
+      throw err;
     }
   };
 
@@ -1217,6 +1360,25 @@ export function LeftToolPanel({
                 className="hidden"
               />
 
+              {user && (
+                <label className="mt-2.5 flex cursor-pointer items-start gap-2 rounded-lg border border-zinc-200 bg-zinc-50/70 px-2.5 py-2 text-[11px] text-zinc-700 transition-colors hover:bg-zinc-50 dark:border-zinc-800 dark:bg-zinc-900/60 dark:text-zinc-300 dark:hover:bg-zinc-900">
+                  <input
+                    type="checkbox"
+                    checked={saveBgToCloud}
+                    onChange={(e) => setSaveBgToCloud(e.target.checked)}
+                    className="mt-0.5 h-3.5 w-3.5 shrink-0 accent-indigo-600"
+                  />
+                  <span className="leading-snug">
+                    <span className="font-medium text-zinc-800 dark:text-zinc-200">
+                      Simpan ke Background Kustom (Cloud)
+                    </span>
+                    <span className="block text-[10px] text-zinc-500 dark:text-zinc-400">
+                      Hanya PNG/JPG yang disimpan sesuai kuota Cloud paket Anda.
+                    </span>
+                  </span>
+                </label>
+              )}
+
               {page.background.type === 'asset' && (
                 <div className="mt-2.5 flex items-center justify-between rounded-lg border border-zinc-200 p-2 text-xs dark:border-zinc-800">
                   <span className="text-zinc-600 dark:text-zinc-400">Mode Penyesuaian</span>
@@ -1245,6 +1407,16 @@ export function LeftToolPanel({
                 </div>
               )}
             </div>
+
+            {user && customBackgrounds.length > 0 && (
+              <CustomBackgroundsSection
+                items={customBackgrounds}
+                applyingId={applyingCustomBgId}
+                onApply={(item) => void handleApplyCustomBackground(item)}
+                onRename={handleRenameCustomBackground}
+                onDelete={handleDeleteCustomBackground}
+              />
+            )}
 
             {/* 20 Bingkai Vektor SVG Bawaan */}
             <div className="space-y-2.5 border-t border-zinc-200 pt-4 dark:border-zinc-800">

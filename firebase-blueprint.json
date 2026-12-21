@@ -688,6 +688,24 @@
         "createdAt": { "type": "string", "maxLength": 64 }
       },
       "required": ["id", "workspaceId", "ownerUid", "actorUid", "actorName", "action", "targetLabel", "createdAt"]
+    },
+    "CustomBackground": {
+      "title": "CustomBackground",
+      "description": "User-owned custom PNG/JPG/WebP certificate background stored in Cloud Firestore for cross-device reuse and counted against cloudUsage.assetsBytes.",
+      "type": "object",
+      "properties": {
+        "id": { "type": "string", "maxLength": 128 },
+        "ownerId": { "type": "string", "maxLength": 128 },
+        "name": { "type": "string", "maxLength": 120 },
+        "mimeType": { "type": "string", "enum": ["image/png", "image/jpeg", "image/webp"] },
+        "width": { "type": "number" },
+        "height": { "type": "number" },
+        "sizeBytes": { "type": "number" },
+        "dataUrl": { "type": "string", "maxLength": 900000 },
+        "createdAt": { "type": "string", "maxLength": 64 },
+        "updatedAt": { "type": "string", "maxLength": 64 }
+      },
+      "required": ["id", "ownerId", "name", "mimeType", "width", "height", "sizeBytes", "dataUrl", "createdAt", "updatedAt"]
     }
   },
   "firestore": {
@@ -822,6 +840,10 @@
     "/workspaceAuditLogs/{logId}": {
       "schema": { "$ref": "#/entities/WorkspaceAuditLog" },
       "description": "Append-only activity logs for institutional team workspaces."
+    },
+    "/users/{uid}/customBackgrounds/{bgId}": {
+      "schema": { "$ref": "#/entities/CustomBackground" },
+      "description": "User-owned custom PNG/JPG certificate backgrounds synced across devices and tracked in cloudUsage.assetsBytes."
     }
   }
 }

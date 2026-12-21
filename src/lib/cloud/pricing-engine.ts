@@ -142,13 +142,16 @@ export function calculateSubscriptionCheckout(params: {
   let autoDiscountLabel: string | null = null;
 
   if (isRenewal) {
-    autoDiscountPct = getRenewalDiscountPct(tier, cycle, pricing);
+    autoDiscountPct = Math.max(0, Number(getRenewalDiscountPct(tier, cycle, pricing)) || 0);
     if (autoDiscountPct > 0) {
       autoDiscountLabel = `Diskon Perpanjangan (${autoDiscountPct}%)`;
     }
-  } else if (hasReferralNewUserDiscount && pricing.referralNewUserDiscountPct > 0) {
-    autoDiscountPct = pricing.referralNewUserDiscountPct;
-    autoDiscountLabel = `Diskon Referral Pengguna Baru (${autoDiscountPct}%)`;
+  } else {
+    const refPct = Math.max(0, Math.min(50, Number(pricing.referralNewUserDiscountPct) || 0));
+    if (hasReferralNewUserDiscount && refPct > 0) {
+      autoDiscountPct = refPct;
+      autoDiscountLabel = `Diskon Referral Pengguna Baru (${autoDiscountPct}%)`;
+    }
   }
 
   const autoDiscountIdr = Math.round((baseAmountIdr * autoDiscountPct) / 100);
@@ -164,15 +167,16 @@ export function calculateSubscriptionCheckout(params: {
   ) {
     validCouponCode = coupon.code;
     if (coupon.discountType === 'percent') {
-      rawCouponDiscountIdr = Math.round((baseAmountIdr * Math.min(100, coupon.discountValue)) / 100);
+      rawCouponDiscountIdr = Math.round(
+        (baseAmountIdr * Math.min(100, Number(coupon.discountValue) || 0)) / 100
+      );
     } else {
-      rawCouponDiscountIdr = Math.round(coupon.discountValue);
+      rawCouponDiscountIdr = Math.round(Number(coupon.discountValue) || 0);
     }
   }
 
-  const maxAllowedDiscountIdr = Math.round(
-    (baseAmountIdr * Math.max(0, Math.min(90, pricing.maxCombinedDiscountPct))) / 100
-  );
+  const maxPct = Math.max(0, Math.min(90, Number(pricing.maxCombinedDiscountPct) || 40));
+  const maxAllowedDiscountIdr = Math.round((baseAmountIdr * maxPct) / 100);
   const rawCombined = autoDiscountIdr + rawCouponDiscountIdr;
   const cappedByMaxPct = rawCombined > maxAllowedDiscountIdr;
   const totalDiscountIdr = Math.min(baseAmountIdr, Math.min(rawCombined, maxAllowedDiscountIdr));

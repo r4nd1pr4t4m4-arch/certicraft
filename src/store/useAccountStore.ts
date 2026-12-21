@@ -53,22 +53,76 @@ import { generateReferralCodeFromName } from '@/src/lib/cloud/crypto-hash';
 import { clearWorkspaceAccessToken } from '@/src/lib/workspace/google-workspace-auth';
 
 const PENDING_REF_SESSION_KEY = 'mycerticraft_pending_ref_code';
+const PENDING_REF_STORAGE_KEY = 'mycerticraft_pending_ref_v1';
+const PENDING_REF_TTL_MS = 30 * 24 * 60 * 60 * 1000; // 30 hari
+
+function normalizeReferralCode(raw: string | null | undefined): string | null {
+  const clean = (raw || '').trim().toUpperCase();
+  return /^[A-Z0-9_-]{4,32}$/.test(clean) ? clean : null;
+}
+
+function readStoredPendingReferral(): string | null {
+  try {
+    const raw = localStorage.getItem(PENDING_REF_STORAGE_KEY);
+    if (raw) {
+      const parsed = JSON.parse(raw) as { code?: string; expiresAt?: number };
+      const code = normalizeReferralCode(parsed.code);
+      if (code && typeof parsed.expiresAt === 'number' && parsed.expiresAt > Date.now()) {
+        return code;
+      }
+      localStorage.removeItem(PENDING_REF_STORAGE_KEY);
+    }
+  } catch {
+    // ignore corrupt JSON or storage restriction
+  }
+  // Migrasi fallback dari sessionStorage versi sebelumnya
+  try {
+    const legacy = normalizeReferralCode(sessionStorage.getItem(PENDING_REF_SESSION_KEY));
+    if (legacy) {
+      localStorage.setItem(
+        PENDING_REF_STORAGE_KEY,
+        JSON.stringify({ code: legacy, expiresAt: Date.now() + PENDING_REF_TTL_MS })
+      );
+      return legacy;
+    }
+  } catch {
+    // ignore
+  }
+  return null;
+}
+
+function savePendingReferral(code: string): void {
+  try {
+    localStorage.setItem(
+      PENDING_REF_STORAGE_KEY,
+      JSON.stringify({ code, expiresAt: Date.now() + PENDING_REF_TTL_MS })
+    );
+    sessionStorage.setItem(PENDING_REF_SESSION_KEY, code);
+  } catch {
+    // ignore storage quota errors
+  }
+}
 
 export function capturePendingReferralFromUrl(): string | null {
   try {
     const params = new URLSearchParams(window.location.search);
-    const refParam = params.get('ref')?.trim().toUpperCase();
-    if (refParam && /^[A-Z0-9_-]{4,32}$/.test(refParam)) {
-      sessionStorage.setItem(PENDING_REF_SESSION_KEY, refParam);
+    const refParam = normalizeReferralCode(params.get('ref'));
+    if (refParam) {
+      savePendingReferral(refParam);
       return refParam;
     }
-    return sessionStorage.getItem(PENDING_REF_SESSION_KEY);
+    return readStoredPendingReferral();
   } catch {
     return null;
   }
 }
 
 export function clearPendingReferral(): void {
+  try {
+    localStorage.removeItem(PENDING_REF_STORAGE_KEY);
+  } catch {
+    // ignore
+  }
   try {
     sessionStorage.removeItem(PENDING_REF_SESSION_KEY);
   } catch {
@@ -125,6 +179,8 @@ interface AccountState {
   initAuthAndConfig: () => () => void;
   refreshConfig: () => Promise<void>;
   refreshAccount: () => Promise<void>;
+  syncPendingReferralFromUrl: () => Promise<void>;
+  applyReferralCodeManually: (rawCode: string) => Promise<{ ok: boolean; message: string }>;
   signInWithGoogle: () => Promise<User | null>;
   signOutAccount: () => Promise<void>;
   recordSingleDownloadIfFree: () => Promise<number>;
@@ -246,42 +302,78 @@ async function bootstrapOrLoadUserAccount(user: User, pendingRefCode: string | n
             commissionIdr: 0,
             createdAt: now,
           });
-          clearPendingReferral();
         } catch {
-          // Non-fatal
+          // Non-fatal: referredBy sudah tersimpan pada userProfiles
         }
+        clearPendingReferral();
       }
     } else {
       profile = profileSnap.data() as UserProfileRecord;
-      // If existing user has no referredBy yet and arrived with a pending referral code
-      if (!profile.referredBy && pendingRefCode && pendingRefCode !== profile.referralCode) {
+
+      // Pemulihan: jika referrals/ref_{uid} sudah ada namun userProfiles.referredBy masih kosong
+      if (!profile.referredBy) {
         try {
-          const codeSnap = await getDoc(doc(db, 'referralCodes', pendingRefCode));
-          if (codeSnap.exists()) {
-            const ownerUid = String(codeSnap.data().ownerUid || '');
-            if (ownerUid && ownerUid !== uid && codeSnap.data().active === true) {
+          const existingRefSnap = await getDoc(doc(db, 'referrals', `ref_${uid}`));
+          if (existingRefSnap.exists()) {
+            const refOwner = String(existingRefSnap.data().referrerUid || '');
+            if (refOwner && refOwner !== uid) {
               await setDoc(
                 profileRef,
-                { referredBy: ownerUid, updatedAt: now },
+                { referredBy: refOwner, updatedAt: now },
                 { merge: true }
               );
-              profile = { ...profile, referredBy: ownerUid, updatedAt: now };
-              const refRecordId = `ref_${uid}`;
-              await setDoc(doc(db, 'referrals', refRecordId), {
-                id: refRecordId,
-                referrerUid: ownerUid,
-                referredUid: uid,
-                referredName: displayName,
-                referralCode: pendingRefCode,
-                status: 'registered',
-                commissionIdr: 0,
-                createdAt: now,
-              });
+              profile = { ...profile, referredBy: refOwner, updatedAt: now };
               clearPendingReferral();
             }
           }
         } catch {
-          // ignore
+          // Non-fatal
+        }
+      }
+
+      // If existing user has no referredBy yet and arrived with a pending referral code
+      const cleanPending = normalizeReferralCode(pendingRefCode);
+      if (!profile.referredBy && cleanPending) {
+        if (cleanPending === profile.referralCode) {
+          clearPendingReferral();
+        } else {
+          try {
+            const codeSnap = await getDoc(doc(db, 'referralCodes', cleanPending));
+            if (codeSnap.exists()) {
+              const ownerUid = String(codeSnap.data().ownerUid || '');
+              if (ownerUid && ownerUid !== uid && codeSnap.data().active === true) {
+                await setDoc(
+                  profileRef,
+                  { referredBy: ownerUid, updatedAt: now },
+                  { merge: true }
+                );
+                profile = { ...profile, referredBy: ownerUid, updatedAt: now };
+                try {
+                  const refRecordId = `ref_${uid}`;
+                  const existingRefSnap = await getDoc(doc(db, 'referrals', refRecordId));
+                  if (!existingRefSnap.exists()) {
+                    await setDoc(doc(db, 'referrals', refRecordId), {
+                      id: refRecordId,
+                      referrerUid: ownerUid,
+                      referredUid: uid,
+                      referredName: displayName,
+                      referralCode: cleanPending,
+                      status: 'registered',
+                      commissionIdr: 0,
+                      createdAt: now,
+                    });
+                  }
+                } catch {
+                  // Non-fatal: referredBy sudah tersimpan pada profil
+                }
+                clearPendingReferral();
+              } else if (ownerUid === uid) {
+                clearPendingReferral();
+              }
+            }
+          } catch {
+            // ignore
+          }
         }
       }
     }
@@ -467,14 +559,100 @@ export const useAccountStore = create<AccountState>((set, get) => ({
     }
     set({ loadingAccount: true });
     try {
+      const pending = capturePendingReferralFromUrl() ?? get().pendingReferralCode;
       const [configs, data] = await Promise.all([
         fetchPublicAppConfigs(),
-        bootstrapOrLoadUserAccount(user, get().pendingReferralCode),
+        bootstrapOrLoadUserAccount(user, pending),
       ]);
-      set({ ...configs, ...data, loadingAccount: false });
+      set({
+        ...configs,
+        ...data,
+        pendingReferralCode: capturePendingReferralFromUrl(),
+        loadingAccount: false,
+      });
     } catch (err) {
       console.error('Refresh account error:', err);
       set({ loadingAccount: false });
+    }
+  },
+
+  syncPendingReferralFromUrl: async () => {
+    const code = capturePendingReferralFromUrl();
+    set({ pendingReferralCode: code });
+    const { user, profile, subscription } = get();
+    if (!code || !user || !profile || profile.referredBy || subscription?.hasSubscribedBefore) {
+      return;
+    }
+    await get().applyReferralCodeManually(code);
+  },
+
+  applyReferralCodeManually: async (rawCode: string) => {
+    const clean = normalizeReferralCode(rawCode);
+    if (!clean) {
+      return { ok: false, message: 'Format kode referral tidak valid.' };
+    }
+    const { user, profile, subscription } = get();
+    if (!user || !profile) {
+      savePendingReferral(clean);
+      set({ pendingReferralCode: clean });
+      return { ok: true, message: 'Kode referral disimpan dan akan diterapkan saat Anda masuk.' };
+    }
+    if (subscription?.hasSubscribedBefore) {
+      return { ok: false, message: 'Diskon referral hanya berlaku untuk pembelian langganan pertama.' };
+    }
+    if (profile.referredBy) {
+      return { ok: true, message: 'Akun Anda sudah terhubung dengan kode referral.' };
+    }
+    if (clean === profile.referralCode) {
+      clearPendingReferral();
+      set({ pendingReferralCode: null });
+      return { ok: false, message: 'Anda tidak dapat menggunakan kode referral milik sendiri.' };
+    }
+
+    try {
+      const codeSnap = await getDoc(doc(db, 'referralCodes', clean));
+      if (!codeSnap.exists() || codeSnap.data().active !== true) {
+        return { ok: false, message: 'Kode referral tidak ditemukan atau sudah tidak aktif.' };
+      }
+      const ownerUid = String(codeSnap.data().ownerUid || '');
+      if (!ownerUid || ownerUid === user.uid) {
+        clearPendingReferral();
+        set({ pendingReferralCode: null });
+        return { ok: false, message: 'Anda tidak dapat menggunakan kode referral milik sendiri.' };
+      }
+
+      const now = new Date().toISOString();
+      await setDoc(
+        doc(db, 'userProfiles', user.uid),
+        { referredBy: ownerUid, updatedAt: now },
+        { merge: true }
+      );
+      try {
+        const refRecordId = `ref_${user.uid}`;
+        const existingRefSnap = await getDoc(doc(db, 'referrals', refRecordId));
+        if (!existingRefSnap.exists()) {
+          await setDoc(doc(db, 'referrals', refRecordId), {
+            id: refRecordId,
+            referrerUid: ownerUid,
+            referredUid: user.uid,
+            referredName: profile.displayName || user.displayName || 'Pengguna',
+            referralCode: clean,
+            status: 'registered',
+            commissionIdr: 0,
+            createdAt: now,
+          });
+        }
+      } catch {
+        // Non-fatal: referredBy sudah tersimpan pada profil
+      }
+      clearPendingReferral();
+      set({
+        profile: { ...profile, referredBy: ownerUid, updatedAt: now },
+        pendingReferralCode: null,
+      });
+      return { ok: true, message: `Kode referral ${clean} berhasil diterapkan!` };
+    } catch {
+      return { ok: false, message: 'Gagal memverifikasi kode referral. Coba lagi.' };
     }
   },
 

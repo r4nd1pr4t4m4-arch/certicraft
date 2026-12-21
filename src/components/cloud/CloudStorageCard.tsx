@@ -90,6 +90,12 @@ export function CloudStorageCard({
       <div className="mt-2 flex flex-wrap items-center justify-between gap-2 text-[11px] text-zinc-500 tabular-nums dark:text-zinc-400">
         <div className="flex flex-wrap items-center gap-x-2">
           <span>Template {formatBytes(cloudUsage?.templatesBytes ?? 0)}</span>
+          {(cloudUsage?.assetsBytes ?? 0) > 0 && (
+            <>
+              <span>·</span>
+              <span>Aset {formatBytes(cloudUsage?.assetsBytes ?? 0)}</span>
+            </>
+          )}
           <span>·</span>
           <span>Batch {formatBytes(cloudUsage?.batchesBytes ?? 0)}</span>
           {(subscription?.permanentAddonMb ?? 0) > 0 && (

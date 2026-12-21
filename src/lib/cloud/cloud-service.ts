@@ -18,6 +18,7 @@ import type {
   CloudTemplateRecord,
   CloudUsageRecord,
   CouponRecord,
+  CustomBackgroundRecord,
   IssuanceBatchRecord,
   IssuedCertificateRecord,
   LegalConfig,
@@ -554,12 +555,41 @@ export async function submitSubscriptionOrder(params: {
     manualReference,
   } = params;
 
+  // Baca ulang profil & catatan referral langsung dari Firestore agar state React yang lama
+  // tidak pernah menghilangkan diskon referral pengguna baru pada pembelian pertama.
+  let freshProfile = profile;
+  let hasActiveReferralLink = Boolean(profile.referredBy && profile.referredBy !== uid);
+  let bonusClaimed = Boolean(profile.referralBonusClaimed);
+  if (!currentSub.hasSubscribedBefore && (!hasActiveReferralLink || !bonusClaimed)) {
+    try {
+      const [freshProfileSnap, refSnap] = await Promise.all([
+        getDoc(doc(db, 'userProfiles', uid)),
+        hasActiveReferralLink ? Promise.resolve(null) : getDoc(doc(db, 'referrals', `ref_${uid}`)),
+      ]);
+      if (freshProfileSnap.exists()) {
+        freshProfile = freshProfileSnap.data() as UserProfileRecord;
+        bonusClaimed = Boolean(freshProfile.referralBonusClaimed);
+        if (freshProfile.referredBy && freshProfile.referredBy !== uid) {
+          hasActiveReferralLink = true;
+        }
+      }
+      if (!hasActiveReferralLink && refSnap && refSnap.exists()) {
+        const refData = refSnap.data() as ReferralRecord;
+        if (refData.referrerUid && refData.referrerUid !== uid && refData.status === 'registered') {
+          hasActiveReferralLink = true;
+        }
+      }
+    } catch {
+      // Gunakan data lokal sebagai fallback jika koneksi Firestore terganggu sementara
+    }
+  }
+
   const breakdown = calculateSubscriptionCheckout({
     tier,
     cycle,
     pricing,
     isRenewal: Boolean(currentSub.hasSubscribedBefore),
-    hasReferralNewUserDiscount: Boolean(profile.referredBy && !profile.referralBonusClaimed),
+    hasReferralNewUserDiscount: Boolean(hasActiveReferralLink && !bonusClaimed),
     coupon,
     walletBalanceIdr: wallet.balanceIdr,
     useWallet,
@@ -987,9 +1017,10 @@ export async function listCloudTemplates(uid: string): Promise<CloudTemplateReco
 }
 
 export async function recalculateCloudUsage(uid: string): Promise<CloudUsageRecord> {
-  const [tplSnap, batchSnap] = await Promise.all([
+  const [tplSnap, batchSnap, bgSnap] = await Promise.all([
     getDocs(collection(db, 'users', uid, 'templates')),
     getDocs(query(collection(db, 'issuanceBatches'), where('ownerId', '==', uid))),
+    getDocs(query(collection(db, 'users', uid, 'customBackgrounds'), limit(200))),
   ]);
 
   let templatesBytes = 0;
@@ -1002,12 +1033,17 @@ export async function recalculateCloudUsage(uid: string): Promise<CloudUsageReco
     batchesBytes += Number((d.data() as IssuanceBatchRecord).sizeBytes || 0);
   });
 
+  let assetsBytes = 0;
+  bgSnap.forEach((d) => {
+    assetsBytes += Number((d.data() as CustomBackgroundRecord).sizeBytes || 0);
+  });
+
   const record: CloudUsageRecord = {
     uid,
     templatesBytes,
-    assetsBytes: 0,
+    assetsBytes,
     batchesBytes,
-    totalBytes: templatesBytes + batchesBytes,
+    totalBytes: templatesBytes + assetsBytes + batchesBytes,
     updatedAt: new Date().toISOString(),
   };
 

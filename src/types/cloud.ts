@@ -648,4 +648,21 @@ export interface WorkspaceAuditLogRecord {
   createdAt: string;
 }
 
+// ============================================================================
+// CUSTOM CLOUD BACKGROUNDS (USER-SCOPED, QUOTA-TRACKED IN assetsBytes)
+// ============================================================================
 
+export type CustomBackgroundMimeType = 'image/png' | 'image/jpeg' | 'image/webp';
+
+export interface CustomBackgroundRecord {
+  id: string;
+  ownerId: string;
+  name: string;
+  mimeType: CustomBackgroundMimeType;
+  width: number;
+  height: number;
+  sizeBytes: number;
+  dataUrl: string;
+  createdAt: string;
+  updatedAt: string;
+}

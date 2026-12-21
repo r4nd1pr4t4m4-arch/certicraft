@@ -47,8 +47,11 @@ export function PricingPage({ onNavigate }: PricingPageProps) {
     subscription,
     wallet,
     pricing,
+    pendingReferralCode,
     signInWithGoogle,
     refreshAccount,
+    syncPendingReferralFromUrl,
+    applyReferralCodeManually,
     getEffectiveTier,
     isPaidActive,
     getEffectiveCloudQuotaMb,
@@ -67,6 +70,8 @@ export function PricingPage({ onNavigate }: PricingPageProps) {
   const [couponInput, setCouponInput] = useState('');
   const [appliedCoupon, setAppliedCoupon] = useState<CouponRecord | null>(null);
   const [checkingCoupon, setCheckingCoupon] = useState(false);
+  const [referralInput, setReferralInput] = useState('');
+  const [applyingReferral, setApplyingReferral] = useState(false);
   const [useWalletSub, setUseWalletSub] = useState(true);
   const [payMethodSub, setPayMethodSub] = useState<'midtrans' | 'manual_transfer'>('midtrans');
   const [manualRefSub, setManualRefSub] = useState('');
@@ -90,10 +95,22 @@ export function PricingPage({ onNavigate }: PricingPageProps) {
     });
   }, [pricing.midtransEnabled]);
 
+  useEffect(() => {
+    if (user && profile && !profile.referredBy && !subscription?.hasSubscribedBefore) {
+      void syncPendingReferralFromUrl();
+    }
+  }, [user, profile?.uid, profile?.referredBy, subscription?.hasSubscribedBefore, pendingReferralCode, syncPendingReferralFromUrl]);
+
   const effectiveTier = getEffectiveTier();
   const paidActive = isPaidActive();
   const isRenewal = Boolean(subscription?.hasSubscribedBefore);
-  const hasRefDiscount = Boolean(profile?.referredBy && !profile?.referralBonusClaimed);
+  const refDiscountPct = Math.max(0, Math.min(50, Number(pricing.referralNewUserDiscountPct) || 0));
+  const hasRefDiscount = Boolean(
+    !isRenewal &&
+      refDiscountPct > 0 &&
+      profile?.referredBy &&
+      !profile?.referralBonusClaimed
+  );
 
   const subBreakdown = useMemo(() => {
     if (!checkoutTier) return null;
@@ -143,11 +160,41 @@ export function PricingPage({ onNavigate }: PricingPageProps) {
   const handleOpenCheckout = async (tier: 'pro' | 'institution') => {
     const ok = await ensureLoggedIn();
     if (!ok) return;
+
+    // Jika baru selesai login Google, tunggu data profil/langganan selesai dimuat agar diskon referral langsung terbaca.
+    let state = useAccountStore.getState();
+    if (!state.profile || state.loadingAccount) {
+      for (let i = 0; i < 20; i++) {
+        await new Promise((resolve) => setTimeout(resolve, 150));
+        state = useAccountStore.getState();
+        if (state.profile && !state.loadingAccount) break;
+      }
+    }
+    if (state.user && state.profile && !state.profile.referredBy && !state.subscription?.hasSubscribedBefore) {
+      await state.syncPendingReferralFromUrl();
+      state = useAccountStore.getState();
+    }
+
     setAppliedCoupon(null);
     setCouponInput('');
+    setReferralInput(state.pendingReferralCode || '');
     setManualRefSub('');
-    setUseWalletSub((wallet?.balanceIdr ?? 0) > 0);
+    setUseWalletSub((state.wallet?.balanceIdr ?? 0) > 0);
     setCheckoutTier(tier);
+  };
+
+  const handleApplyReferralInCheckout = async () => {
+    if (!referralInput.trim()) return;
+    setApplyingReferral(true);
+    try {
+      const res = await applyReferralCodeManually(referralInput);
+      toast(res.message, res.ok ? 'success' : 'error');
+      if (res.ok) {
+        setReferralInput('');
+      }
+    } finally {
+      setApplyingReferral(false);
+    }
   };
 
   const handleCheckCoupon = async () => {
@@ -185,19 +232,27 @@ export function PricingPage({ onNavigate }: PricingPageProps) {
   };
 
   const handleConfirmSubOrder = async () => {
-    if (!checkoutTier || !user || !subscription || !profile || !wallet) return;
+    const latest = useAccountStore.getState();
+    const activeUser = latest.user ?? user;
+    const activeSub = latest.subscription ?? subscription;
+    const activeProfile = latest.profile ?? profile;
+    const activeWallet = latest.wallet ?? wallet;
+    if (!checkoutTier || !activeUser || !activeSub || !activeProfile || !activeWallet) {
+      toast('Data akun sedang dimuat. Silakan coba beberapa saat lagi.', 'info');
+      return;
+    }
     setSubmittingSub(true);
     try {
       const res = await submitSubscriptionOrder({
-        uid: user.uid,
-        userEmail: user.email || '',
-        userName: profile.displayName || user.displayName || 'Pengguna',
+        uid: activeUser.uid,
+        userEmail: activeUser.email || '',
+        userName: activeProfile.displayName || activeUser.displayName || 'Pengguna',
         tier: checkoutTier,
         cycle,
-        pricing,
-        currentSub: subscription,
-        profile,
-        wallet,
+        pricing: latest.pricing,
+        currentSub: activeSub,
+        profile: activeProfile,
+        wallet: activeWallet,
         coupon: appliedCoupon,
         useWallet: useWalletSub,
         preferredGateway: payMethodSub,
@@ -289,11 +344,17 @@ export function PricingPage({ onNavigate }: PricingPageProps) {
 
   const proPrice = getBasePlanPrice('pro', cycle, pricing);
   const proOriginal = getOriginalPlanPrice('pro', cycle, pricing);
+  const proDisplayPrice = hasRefDiscount
+    ? Math.max(0, proPrice - Math.round((proPrice * refDiscountPct) / 100))
+    : proPrice;
   const proSavePct =
     proOriginal > proPrice ? Math.round(((proOriginal - proPrice) / proOriginal) * 100) : 0;
 
   const instPrice = getBasePlanPrice('institution', cycle, pricing);
   const instOriginal = getOriginalPlanPrice('institution', cycle, pricing);
+  const instDisplayPrice = hasRefDiscount
+    ? Math.max(0, instPrice - Math.round((instPrice * refDiscountPct) / 100))
+    : instPrice;
   const instSavePct =
     instOriginal > instPrice ? Math.round(((instOriginal - instPrice) / instOriginal) * 100) : 0;
 
@@ -524,21 +585,32 @@ export function PricingPage({ onNavigate }: PricingPageProps) {
               </p>
 
               <div className="mt-5">
-                {proOriginal > proPrice && (
+                {hasRefDiscount ? (
                   <div className="mb-0.5 flex items-baseline gap-2">
                     <span className="font-mono text-sm font-medium text-zinc-400 line-through decoration-zinc-400/80 tabular-nums dark:text-zinc-500">
-                      {formatIdr(proOriginal)}
+                      {formatIdr(proPrice)}
                     </span>
-                    {proSavePct > 0 && (
-                      <span className="text-[11px] font-semibold text-emerald-600 dark:text-emerald-400">
-                        Hemat {proSavePct}%
-                      </span>
-                    )}
+                    <span className="text-[11px] font-semibold text-emerald-600 dark:text-emerald-400">
+                      Hemat {refDiscountPct}% referral
+                    </span>
                   </div>
+                ) : (
+                  proOriginal > proPrice && (
+                    <div className="mb-0.5 flex items-baseline gap-2">
+                      <span className="font-mono text-sm font-medium text-zinc-400 line-through decoration-zinc-400/80 tabular-nums dark:text-zinc-500">
+                        {formatIdr(proOriginal)}
+                      </span>
+                      {proSavePct > 0 && (
+                        <span className="text-[11px] font-semibold text-emerald-600 dark:text-emerald-400">
+                          Hemat {proSavePct}%
+                        </span>
+                      )}
+                    </div>
+                  )
                 )}
                 <div className="flex items-baseline gap-1">
                   <span className="font-mono text-3xl font-bold tracking-tight tabular-nums">
-                    {formatIdr(proPrice)}
+                    {formatIdr(proDisplayPrice)}
                   </span>
                   <span className="text-xs text-zinc-500">
                     / {cycle === 'yearly' ? 'tahun' : 'bulan'}
@@ -549,7 +621,7 @@ export function PricingPage({ onNavigate }: PricingPageProps) {
                 {isRenewal
                   ? `Diskon perpanjangan Anda aktif: hemat ${proRenewPct}%`
                   : hasRefDiscount
-                    ? `Diskon referral pengguna baru aktif: hemat ${pricing.referralNewUserDiscountPct}%`
+                    ? `Diskon referral pengguna baru aktif: hemat ${refDiscountPct}% otomatis`
                     : `Diskon perpanjangan berikutnya ${proRenewPct}% · Bisa digabung kupon promo`}
               </p>
 
@@ -607,21 +679,32 @@ export function PricingPage({ onNavigate }: PricingPageProps) {
               </p>
 
               <div className="mt-5">
-                {instOriginal > instPrice && (
+                {hasRefDiscount ? (
                   <div className="mb-0.5 flex items-baseline gap-2">
                     <span className="font-mono text-sm font-medium text-zinc-400 line-through decoration-zinc-400/80 tabular-nums dark:text-zinc-500">
-                      {formatIdr(instOriginal)}
+                      {formatIdr(instPrice)}
                     </span>
-                    {instSavePct > 0 && (
-                      <span className="text-[11px] font-semibold text-emerald-600 dark:text-emerald-400">
-                        Hemat {instSavePct}%
-                      </span>
-                    )}
+                    <span className="text-[11px] font-semibold text-emerald-600 dark:text-emerald-400">
+                      Hemat {refDiscountPct}% referral
+                    </span>
                   </div>
+                ) : (
+                  instOriginal > instPrice && (
+                    <div className="mb-0.5 flex items-baseline gap-2">
+                      <span className="font-mono text-sm font-medium text-zinc-400 line-through decoration-zinc-400/80 tabular-nums dark:text-zinc-500">
+                        {formatIdr(instOriginal)}
+                      </span>
+                      {instSavePct > 0 && (
+                        <span className="text-[11px] font-semibold text-emerald-600 dark:text-emerald-400">
+                          Hemat {instSavePct}%
+                        </span>
+                      )}
+                    </div>
+                  )
                 )}
                 <div className="flex items-baseline gap-1">
                   <span className="font-mono text-3xl font-bold tracking-tight tabular-nums">
-                    {formatIdr(instPrice)}
+                    {formatIdr(instDisplayPrice)}
                   </span>
                   <span className="text-xs text-zinc-500">
                     / {cycle === 'yearly' ? 'tahun' : 'bulan'}
@@ -632,7 +715,7 @@ export function PricingPage({ onNavigate }: PricingPageProps) {
                 {isRenewal
                   ? `Diskon perpanjangan Anda aktif: hemat ${instRenewPct}%`
                   : hasRefDiscount
-                    ? `Diskon referral pengguna baru aktif: hemat ${pricing.referralNewUserDiscountPct}%`
+                    ? `Diskon referral pengguna baru aktif: hemat ${refDiscountPct}% otomatis`
                     : `Diskon perpanjangan berikutnya ${instRenewPct}% · Bisa digabung kupon promo`}
               </p>
 
@@ -936,6 +1019,32 @@ export function PricingPage({ onNavigate }: PricingPageProps) {
                 </p>
               )}
             </div>
+
+            {/* Optional Referral Code Input for eligible first-time buyers */}
+            {!isRenewal && !profile?.referredBy && !profile?.referralBonusClaimed && refDiscountPct > 0 && (
+              <div>
+                <label className="block font-medium text-zinc-700 dark:text-zinc-300">
+                  Kode Referral Teman (Opsional · Hemat {refDiscountPct}%)
+                </label>
+                <div className="mt-1.5 flex gap-2">
+                  <input
+                    type="text"
+                    value={referralInput}
+                    onChange={(e) => setReferralInput(e.target.value.toUpperCase())}
+                    placeholder="Masukkan kode referral teman..."
+                    className="h-9 min-w-0 flex-1 rounded-lg border border-zinc-200 bg-white px-3 font-mono uppercase dark:border-zinc-700 dark:bg-zinc-950"
+                  />
+                  <button
+                    type="button"
+                    disabled={applyingReferral || !referralInput.trim()}
+                    onClick={handleApplyReferralInCheckout}
+                    className="h-9 rounded-lg border border-zinc-200 bg-zinc-50 px-3 font-semibold text-zinc-800 hover:bg-zinc-100 disabled:opacity-50 dark:border-zinc-700 dark:bg-zinc-800 dark:text-zinc-100"
+                  >
+                    {applyingReferral ? '...' : 'Pakai'}
+                  </button>
+                </div>
+              </div>
+            )}
 
             {/* Use Wallet Balance Toggle */}
             {(wallet?.balanceIdr ?? 0) > 0 && (
