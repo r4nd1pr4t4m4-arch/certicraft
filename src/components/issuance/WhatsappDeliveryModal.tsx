@@ -19,6 +19,7 @@ import type {
   WhatsappIntegrationRecord,
 } from '@/src/types/cloud';
 import { buildClaimUrl, buildVerifyUrl } from '@/src/lib/cloud/crypto-hash';
+import { logWorkspaceAuditEvent } from '@/src/lib/cloud/v4-service';
 import {
   buildWaMeUrl,
   fetchWhatsappGatewayStatus,
@@ -74,7 +75,7 @@ export function WhatsappDeliveryModal({
   onCertificateUpdated,
 }: WhatsappDeliveryModalProps) {
   const { toast } = useUiStore();
-  const { user, getEffectiveTier } = useAccountStore();
+  const { user, profile, getEffectiveTier } = useAccountStore();
 
   const [loadingSources, setLoadingSources] = useState(false);
   const [gwStatus, setGwStatus] = useState<WhatsappGatewayStatus>({
@@ -342,6 +343,17 @@ export function WhatsappDeliveryModal({
     }
 
     setSendingBulk(false);
+    if (okCount > 0 && scope === 'workspace' && user && activeSource?.integration) {
+      void logWorkspaceAuditEvent({
+        workspaceId: scopeId,
+        ownerUid: activeSource.integration.ownerUid,
+        actorUid: user.uid,
+        actorName: profile?.displayName || user.displayName || user.email || 'Operator',
+        action: 'bulk_whatsapp_sent',
+        targetLabel: batch.eventTitle,
+        detail: `${okCount} berhasil${failCount > 0 ? `, ${failCount} gagal` : ''} via ${PROVIDER_LABELS[selectedProvider]}.`,
+      });
+    }
     toast(
       `Pengiriman selesai: ${okCount} berhasil${failCount > 0 ? `, ${failCount} gagal` : ''}.`,
       failCount > 0 ? 'info' : 'success'

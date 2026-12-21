@@ -53,6 +53,7 @@ interface EditorState {
 
   // Template mutations (tracked in Zundo Undo/Redo)
   updateTemplateName: (name: string) => void;
+  setGoogleSheetUrl: (url: string | undefined) => void;
   updatePaper: (newPaper: PaperConfig) => void;
   addPage: (maxPages?: number) => boolean;
   removePage: (idx: number) => void;
@@ -255,6 +256,13 @@ export const useEditorStore = create<EditorState>()(
 
         updateTemplateName: (name) => {
           mutateTemplate((tpl) => ({ ...tpl, name: name.trim() || 'Tanpa Judul' }));
+        },
+
+        setGoogleSheetUrl: (url) => {
+          mutateTemplate((tpl) => ({
+            ...tpl,
+            googleSheetUrl: url && url.trim() ? url.trim() : undefined,
+          }));
         },
 
         updatePaper: (newPaper) => {

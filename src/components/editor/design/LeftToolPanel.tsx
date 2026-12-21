@@ -322,6 +322,48 @@ export function LeftToolPanel({
     onActionDone?.();
   };
 
+  const addTranscriptTable = () => {
+    addElement({
+      id: createId(),
+      name: 'Tabel Transkrip / JP',
+      type: 'table',
+      rows: 4,
+      cols: 3,
+      colWidths: [0.58, 0.2, 0.22],
+      hasHeader: true,
+      dynamicMode: 'transcript',
+      dataKey: 'transkrip',
+      showTotalRow: true,
+      totalLabel: 'Total JP',
+      totalColIndex: 1,
+      headerBg: '#1E293B',
+      headerTextColor: '#FFFFFF',
+      bodyBg: '#FFFFFF',
+      textColor: '#1E293B',
+      borderColor: '#CBD5E1',
+      borderWidth: 1.5,
+      fontFamily: 'Plus Jakarta Sans',
+      fontSize: 15,
+      textAlign: 'left',
+      cellOverflow: 'shrink',
+      cells: [
+        ['Materi / Kompetensi', 'JP', 'Nilai'],
+        ['Pengantar & Dasar Materi', '2', 'A'],
+        ['Praktik Terbimbing', '4', 'A'],
+        ['Studi Kasus & Evaluasi', '2', 'B+'],
+      ],
+      x: Math.max(40, cx - 360),
+      y: Math.max(40, cy - 150),
+      width: 720,
+      height: 300,
+      rotation: 0,
+      opacity: 1,
+      locked: false,
+      visible: true,
+    });
+    onActionDone?.();
+  };
+
   const addShape = (shapeType: 'line' | 'rect' | 'circle') => {
     addElement({
       id: createId(),
@@ -679,6 +721,22 @@ export function LeftToolPanel({
                     </div>
                     <div className="text-[11px] text-zinc-500 dark:text-zinc-400">
                       Transkrip nilai &amp; kurikulum dengan {'{{variabel}}'} per sel
+                    </div>
+                  </div>
+                </button>
+
+                <button
+                  type="button"
+                  onClick={addTranscriptTable}
+                  className="col-span-2 flex items-center gap-2.5 rounded-lg border border-indigo-200 bg-indigo-50/40 p-3 text-left transition-colors hover:border-indigo-500 hover:bg-indigo-50/70 dark:border-indigo-900/50 dark:bg-indigo-950/20 dark:hover:border-indigo-400"
+                >
+                  <Table2 className="h-4 w-4 shrink-0 text-indigo-600 dark:text-indigo-400" />
+                  <div>
+                    <div className="text-xs font-semibold text-zinc-900 dark:text-zinc-100">
+                      Tabel Transkrip / JP Dinamis
+                    </div>
+                    <div className="text-[11px] text-zinc-500 dark:text-zinc-400">
+                      1 kolom Excel/Sheets + Total JP otomatis (cocok untuk Hal. 2)
                     </div>
                   </div>
                 </button>

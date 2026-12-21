@@ -4,19 +4,37 @@ import http from 'node:http';
 import path from 'node:path';
 import express from 'express';
 import {
+  handleDomainConfig,
   handleDomainVerifyDns,
+  handleEmailEncrypt,
+  handleEmailSend,
+  handleEmailStatus,
   handleIpFingerprint,
   handleMidtransCreateSnap,
   handleMidtransStatus,
   handleMidtransVerifyStatus,
   handleMidtransWebhook,
+  handleOgVerifyCard,
+  handleSheetsFetchCsv,
   handleWhatsappEncrypt,
   handleWhatsappSend,
   handleWhatsappStatus,
+  renderVerifyPageWithOg,
 } from './api/_shared.js';
 
 const PORT = Number(process.env.PORT || 3000);
 const isProduction = process.env.NODE_ENV === 'production';
+
+function resolveRequestOrigin(req: express.Request): string {
+  const fwdHost = String(req.headers['x-forwarded-host'] || '').split(',')[0].trim();
+  const host = fwdHost || String(req.headers.host || '').trim();
+  const fwdProto = String(req.headers['x-forwarded-proto'] || '').split(',')[0].trim();
+  const proto = fwdProto === 'http' || fwdProto === 'https' ? fwdProto : req.protocol || 'https';
+  if (host && /^[a-zA-Z0-9.-]+(:\d+)?$/.test(host)) {
+    return `${proto}://${host}`;
+  }
+  return (process.env.APP_URL || '').replace(/\/+$/, '');
+}
 
 async function startServer() {
   const app = express();
@@ -56,8 +74,26 @@ async function startServer() {
   app.post('/api/whatsapp/send', (req, res) => {
     void handleWhatsappSend(req, res);
   });
+  app.get('/api/email/status', (req, res) => {
+    handleEmailStatus(req, res);
+  });
+  app.post('/api/email/encrypt', (req, res) => {
+    void handleEmailEncrypt(req, res);
+  });
+  app.post('/api/email/send', (req, res) => {
+    void handleEmailSend(req, res);
+  });
+  app.post('/api/sheets/fetch-csv', (req, res) => {
+    void handleSheetsFetchCsv(req, res);
+  });
+  app.get('/api/domains/config', (req, res) => {
+    handleDomainConfig(req, res);
+  });
   app.post('/api/domains/verify-dns', (req, res) => {
     void handleDomainVerifyDns(req, res);
+  });
+  app.get('/api/og/verify-card', (req, res) => {
+    void handleOgVerifyCard(req, res);
   });
 
   const httpServer = http.createServer(app);
@@ -111,10 +147,46 @@ export function injectQuery(url) { return url; }
       },
       appType: 'spa',
     });
+
+    // Server-side Open Graph metadata injection for public certificate verification links
+    app.get('/verify/:code', async (req, res, next) => {
+      try {
+        const indexPath = path.resolve(process.cwd(), 'index.html');
+        const rawTemplate = fs.readFileSync(indexPath, 'utf8');
+        const transformed = await vite.transformIndexHtml(req.originalUrl, rawTemplate);
+        const injected = await renderVerifyPageWithOg(
+          transformed,
+          String(req.params.code || ''),
+          resolveRequestOrigin(req)
+        );
+        res.status(200).set({ 'Content-Type': 'text/html; charset=utf-8' }).end(injected);
+      } catch (err) {
+        next(err);
+      }
+    });
+
     app.use(vite.middlewares);
   } else {
     const distDir = path.resolve(process.cwd(), 'dist');
     app.use(express.static(distDir));
+    app.get('/verify/:code', async (req, res) => {
+      const indexFile = path.join(distDir, 'index.html');
+      if (!fs.existsSync(indexFile)) {
+        res.status(404).send('Build output not found.');
+        return;
+      }
+      try {
+        const rawHtml = fs.readFileSync(indexFile, 'utf8');
+        const injected = await renderVerifyPageWithOg(
+          rawHtml,
+          String(req.params.code || ''),
+          resolveRequestOrigin(req)
+        );
+        res.status(200).set({ 'Content-Type': 'text/html; charset=utf-8' }).end(injected);
+      } catch {
+        res.sendFile(indexFile);
+      }
+    });
     app.get('*', (_req, res) => {
       const indexFile = path.join(distDir, 'index.html');
       if (fs.existsSync(indexFile)) {

@@ -1,10 +1,14 @@
 import crypto from 'node:crypto';
 import dns from 'node:dns/promises';
 import fs from 'node:fs';
+import net from 'node:net';
 import path from 'node:path';
+import nodemailer from 'nodemailer';
 
 export interface ApiRequest {
   method?: string;
+  url?: string;
+  query?: Record<string, unknown>;
   headers: Record<string, string | string[] | undefined>;
   body?: unknown;
   ip?: string;
@@ -54,6 +58,27 @@ function loadFirebaseProjectId(): string {
 }
 
 const FIREBASE_PROJECT_ID = loadFirebaseProjectId();
+
+function loadFirebaseDatabaseId(): string {
+  const fromEnv = (process.env.FIREBASE_DATABASE_ID || '').trim();
+  if (fromEnv) return fromEnv;
+  try {
+    const cfgPath = path.resolve(process.cwd(), 'firebase-applet-config.json');
+    if (fs.existsSync(cfgPath)) {
+      const parsed = JSON.parse(fs.readFileSync(cfgPath, 'utf8')) as {
+        firestoreDatabaseId?: string;
+      };
+      if (parsed.firestoreDatabaseId && typeof parsed.firestoreDatabaseId === 'string') {
+        return parsed.firestoreDatabaseId.trim();
+      }
+    }
+  } catch {
+    // fallback below
+  }
+  return '(default)';
+}
+
+const FIREBASE_DATABASE_ID = loadFirebaseDatabaseId();
 const GOOGLE_CERTS_URL =
   'https://www.googleapis.com/robot/v1/metadata/x509/securetoken@system.gserviceaccount.com';
 
@@ -1103,6 +1128,35 @@ export async function handleDomainVerifyDns(
   const txtMatches = observedTxt.some((entry) => entry.includes(expectedTxtToken));
   const verified = cnameMatches && txtMatches;
 
+  const checkHttps = body.checkHttps === true;
+  let httpsReachable: boolean | undefined;
+  let httpsStatus: number | undefined;
+  if (checkHttps) {
+    const publicSafe = await resolvesToPublicIpOnly(hostname);
+    if (publicSafe) {
+      try {
+        const controller = new AbortController();
+        const timer = setTimeout(() => controller.abort(), 5000);
+        try {
+          const probe = await fetch(`https://${hostname}/`, {
+            method: 'GET',
+            redirect: 'manual',
+            signal: controller.signal,
+            headers: { 'User-Agent': 'myCertiCraft-DomainCheck/1.0' },
+          });
+          httpsStatus = probe.status;
+          httpsReachable = probe.status >= 200 && probe.status < 500;
+        } finally {
+          clearTimeout(timer);
+        }
+      } catch {
+        httpsReachable = false;
+      }
+    } else {
+      httpsReachable = false;
+    }
+  }
+
   let message = 'DNS terverifikasi penuh (CNAME & TXT cocok).';
   if (!cnameMatches && !txtMatches) {
     message = `Record CNAME (${expectedCname}) dan TXT verifikasi belum terdeteksi di DNS publik. Tunggu propagasi DNS 5–30 menit.`;
@@ -1110,6 +1164,8 @@ export async function handleDomainVerifyDns(
     message = `TXT sudah terdeteksi, namun CNAME untuk ${hostname} belum mengarah ke ${expectedCname}.`;
   } else if (!txtMatches) {
     message = `CNAME sudah mengarah ke target, namun TXT _mycerticraft-verify.${hostname} belum cocok.`;
+  } else if (checkHttps && httpsReachable === false) {
+    message = 'DNS valid, namun koneksi HTTPS ke domain belum merespons (cek SSL atau konfigurasi hosting custom domain).';
   }
 
   sendJson(res, 200, {
@@ -1119,7 +1175,917 @@ export async function handleDomainVerifyDns(
     expectedCname,
     observedCname,
     observedTxt,
+    ...(checkHttps ? { httpsReachable, httpsStatus: httpsStatus ?? null, httpsCheckedAt: new Date().toISOString() } : {}),
     message,
     checkedAt: new Date().toISOString(),
   });
+}
+
+// =========================================================================
+// VERSI 4: DOMAIN CONFIG, EMAIL BYOK, GOOGLE SHEETS PROXY, & OPEN GRAPH
+// =========================================================================
+
+function isPrivateOrReservedIp(ip: string): boolean {
+  const cleaned = ip.replace(/^::ffff:/i, '').toLowerCase();
+  const ver = net.isIP(cleaned);
+  if (ver === 4) {
+    const parts = cleaned.split('.').map(Number);
+    if (parts.length !== 4 || parts.some((n) => !Number.isFinite(n))) return true;
+    const [a, b] = parts;
+    if (a === 0 || a === 10 || a === 127) return true;
+    if (a === 169 && b === 254) return true;
+    if (a === 172 && b >= 16 && b <= 31) return true;
+    if (a === 192 && b === 168) return true;
+    if (a === 100 && b >= 64 && b <= 127) return true; // CGNAT
+    if (a >= 224) return true; // multicast / reserved
+    return false;
+  }
+  if (ver === 6) {
+    if (cleaned === '::' || cleaned === '::1') return true;
+    if (cleaned.startsWith('fc') || cleaned.startsWith('fd')) return true; // ULA
+    if (cleaned.startsWith('fe80') || cleaned.startsWith('fe9') || cleaned.startsWith('fea') || cleaned.startsWith('feb')) {
+      return true;
+    }
+    if (cleaned.startsWith('ff')) return true; // multicast
+    return false;
+  }
+  return true;
+}
+
+async function resolvesToPublicIpOnly(host: string): Promise<boolean> {
+  if (!isSafePublicFqdn(host)) return false;
+  const records = await withTimeout(
+    dns.lookup(host, { all: true }).catch(() => [] as Array<{ address: string }>),
+    4000,
+    [] as Array<{ address: string }>
+  );
+  if (records.length === 0) return false;
+  return records.every((rec) => !isPrivateOrReservedIp(rec.address));
+}
+
+function getExpectedCnameTarget(): string {
+  return (process.env.CUSTOM_DOMAIN_CNAME_TARGET || 'cname.vercel-dns.com')
+    .trim()
+    .toLowerCase();
+}
+
+export function handleDomainConfig(req: ApiRequest, res: ApiResponse): void {
+  setSecurityHeaders(res);
+  if (req.method && req.method !== 'GET') {
+    sendJson(res, 405, { error: 'Metode tidak diizinkan.' });
+    return;
+  }
+  const expectedCname = getExpectedCnameTarget();
+  const isCustomConfigured = Boolean((process.env.CUSTOM_DOMAIN_CNAME_TARGET || '').trim());
+  sendJson(res, 200, {
+    expectedCname,
+    isCustomConfigured,
+    optionalNote:
+      'Fitur custom domain bersifat opsional. Jika aplikasi Anda belum dipetakan ke custom domain pada penyedia hosting, peserta tetap dapat menggunakan tautan verifikasi default.',
+  });
+}
+
+function buildEmailCredentialAad(scope: string, scopeId: string, provider: string): Buffer {
+  return Buffer.from(`v1|email|${scope}|${scopeId}|${provider}`, 'utf8');
+}
+
+function isValidEmailAddress(raw: string): boolean {
+  const email = raw.trim();
+  if (!email || email.length > 180) return false;
+  if (/[\r\n<>]/.test(email)) return false;
+  return /^[^\s@]+@[^\s@]+\.[^\s@]{2,}$/.test(email);
+}
+
+function stripHeaderControls(raw: string, maxLen: number): string {
+  return raw.replace(/[\r\n\t]+/g, ' ').trim().slice(0, maxLen);
+}
+
+function escapeHtml(raw: string): string {
+  return raw
+    .replace(/&/g, '&amp;')
+    .replace(/</g, '&lt;')
+    .replace(/>/g, '&gt;')
+    .replace(/"/g, '&quot;')
+    .replace(/'/g, '&#39;');
+}
+
+function sanitizeHttpUrl(raw: string): string {
+  const trimmed = raw.trim();
+  if (!trimmed) return '';
+  try {
+    const parsed = new URL(trimmed);
+    if (parsed.protocol !== 'https:' && parsed.protocol !== 'http:') return '';
+    return parsed.toString();
+  } catch {
+    return '';
+  }
+}
+
+function sanitizeHexColor(raw: string, fallback = '#4F46E5'): string {
+  const clean = raw.trim();
+  return /^#[0-9a-fA-F]{6}$/.test(clean) ? clean : fallback;
+}
+
+const ALLOWED_SMTP_PORTS = new Set([465, 587, 2525, 25]);
+
+export function handleEmailStatus(req: ApiRequest, res: ApiResponse): void {
+  setSecurityHeaders(res);
+  if (req.method && req.method !== 'GET') {
+    sendJson(res, 405, { error: 'Metode tidak diizinkan.' });
+    return;
+  }
+  sendJson(res, 200, {
+    mode: 'byok',
+    encryptionReady: getIntegrationEncryptionKey() !== null,
+    providers: ['smtp', 'resend', 'brevo'],
+  });
+}
+
+export async function handleEmailEncrypt(req: ApiRequest, res: ApiResponse): Promise<void> {
+  setSecurityHeaders(res);
+  if (req.method && req.method !== 'POST') {
+    sendJson(res, 405, { error: 'Metode tidak diizinkan.' });
+    return;
+  }
+  const user = await authenticateRequest(req, res);
+  if (!user) return;
+
+  if (!checkUserRateLimit('email_encrypt', user.uid, 25, 60_000)) {
+    sendJson(res, 429, { error: 'Terlalu banyak permintaan penyimpanan kredensial email. Tunggu sebentar.' });
+    return;
+  }
+  if (!getIntegrationEncryptionKey()) {
+    sendJson(res, 503, {
+      error: 'INTEGRATION_ENCRYPTION_KEY belum dikonfigurasi di server. Hubungi pengelola server.',
+    });
+    return;
+  }
+
+  const body = parseJsonBody(req);
+  const scope = typeof body.scope === 'string' ? body.scope.trim() : '';
+  const scopeId = typeof body.scopeId === 'string' ? body.scopeId.trim() : '';
+  const provider = typeof body.provider === 'string' ? body.provider.trim().toLowerCase() : '';
+  const fromName = stripHeaderControls(typeof body.fromName === 'string' ? body.fromName : '', 100);
+  const fromEmail = typeof body.fromEmail === 'string' ? body.fromEmail.trim().toLowerCase() : '';
+
+  if (scope !== 'user' && scope !== 'workspace') {
+    sendJson(res, 400, { error: 'Cakupan integrasi email tidak valid.' });
+    return;
+  }
+  if (!/^[a-zA-Z0-9_-]{3,128}$/.test(scopeId)) {
+    sendJson(res, 400, { error: 'ID cakupan integrasi tidak valid.' });
+    return;
+  }
+  if (scope === 'user' && scopeId !== user.uid) {
+    sendJson(res, 403, { error: 'Anda hanya dapat mengenkripsi kredensial untuk akun sendiri.' });
+    return;
+  }
+  if (!['smtp', 'resend', 'brevo'].includes(provider)) {
+    sendJson(res, 400, { error: 'Penyedia email tidak valid (pilih smtp, resend, atau brevo).' });
+    return;
+  }
+  if (!fromName || !isValidEmailAddress(fromEmail)) {
+    sendJson(res, 400, { error: 'Nama pengirim dan alamat email pengirim (From) harus valid.' });
+    return;
+  }
+
+  let payload: Record<string, string>;
+  let maskedHint = '••••';
+  let smtpHost: string | undefined;
+  let smtpPort: number | undefined;
+  let smtpSecure: boolean | undefined;
+
+  if (provider === 'smtp') {
+    const rawHost = typeof body.host === 'string' ? body.host.trim().toLowerCase() : '';
+    const portNum = Number(body.port);
+    const smtpUser = typeof body.user === 'string' ? body.user.trim() : '';
+    const smtpPass = typeof body.pass === 'string' ? body.pass : '';
+    const secure = typeof body.secure === 'boolean' ? body.secure : portNum === 465;
+
+    if (!isSafePublicFqdn(rawHost)) {
+      sendJson(res, 400, { error: 'Host SMTP tidak valid. Gunakan domain publik seperti smtp.gmail.com.' });
+      return;
+    }
+    const safePublic = await resolvesToPublicIpOnly(rawHost);
+    if (!safePublic) {
+      sendJson(res, 400, { error: 'Host SMTP tidak dapat dijangkau atau mengarah ke jaringan privat.' });
+      return;
+    }
+    if (!Number.isInteger(portNum) || !ALLOWED_SMTP_PORTS.has(portNum)) {
+      sendJson(res, 400, { error: 'Port SMTP harus 465, 587, 2525, atau 25.' });
+      return;
+    }
+    if (!smtpUser || smtpUser.length > 200 || !smtpPass || smtpPass.length > 400) {
+      sendJson(res, 400, { error: 'Username dan password/App Password SMTP wajib diisi.' });
+      return;
+    }
+
+    payload = {
+      host: rawHost,
+      port: String(portNum),
+      user: smtpUser,
+      pass: smtpPass,
+      secure: secure ? 'true' : 'false',
+      fromName,
+      fromEmail,
+    };
+    maskedHint = maskSecretSuffix(smtpPass);
+    smtpHost = rawHost;
+    smtpPort = portNum;
+    smtpSecure = secure;
+  } else {
+    const apiKey = typeof body.apiKey === 'string' ? body.apiKey.trim() : '';
+    if (!apiKey || apiKey.length < 8 || apiKey.length > 400) {
+      sendJson(res, 400, { error: 'API Key harus terdiri dari 8 sampai 400 karakter.' });
+      return;
+    }
+    payload = { apiKey, fromName, fromEmail };
+    maskedHint = maskSecretSuffix(apiKey);
+  }
+
+  const aad = buildEmailCredentialAad(scope, scopeId, provider);
+  const ciphertext = encryptSecretPayload(payload, aad);
+  if (!ciphertext || ciphertext.length > 4096) {
+    sendJson(res, 500, { error: 'Gagal mengenkripsi kredensial email.' });
+    return;
+  }
+
+  sendJson(res, 200, {
+    ciphertext,
+    maskedHint,
+    fromName,
+    fromEmail,
+    ...(smtpHost ? { smtpHost, smtpPort, smtpSecure } : {}),
+  });
+}
+
+function buildBrandedCertificateEmailHtml(opts: {
+  brandName: string;
+  brandColor: string;
+  recipientName: string;
+  eventTitle: string;
+  issuerName: string;
+  messageText: string;
+  verifyUrl: string;
+  portalUrl: string;
+  accessCode: string;
+  certCode: string;
+  isTest: boolean;
+}): { html: string; text: string } {
+  const safeBrand = escapeHtml(opts.brandName || opts.issuerName || 'myCertiCraft');
+  const safeColor = sanitizeHexColor(opts.brandColor, '#4F46E5');
+  const safeRecipient = escapeHtml(opts.recipientName || 'Peserta');
+  const safeEvent = escapeHtml(opts.eventTitle || 'Sertifikat Digital');
+  const safeIssuer = escapeHtml(opts.issuerName || opts.brandName || 'Penyelenggara');
+  const safeMessageHtml = escapeHtml(opts.messageText).replace(/\n/g, '<br />');
+  const safeCertCode = escapeHtml(opts.certCode || '');
+  const safeAccessCode = escapeHtml(opts.accessCode || '');
+  const safeVerifyUrl = sanitizeHttpUrl(opts.verifyUrl);
+  const safePortalUrl = sanitizeHttpUrl(opts.portalUrl);
+
+  const primaryBtn = safeVerifyUrl
+    ? `<a href="${escapeHtml(safeVerifyUrl)}" target="_blank" rel="noopener noreferrer" style="display:inline-block;background-color:${safeColor};color:#ffffff;text-decoration:none;font-weight:600;font-size:14px;padding:12px 24px;border-radius:8px;margin-right:10px;margin-bottom:8px;">Lihat &amp; Verifikasi Sertifikat</a>`
+    : '';
+  const secondaryBtn = safePortalUrl
+    ? `<a href="${escapeHtml(safePortalUrl)}" target="_blank" rel="noopener noreferrer" style="display:inline-block;background-color:#f4f4f5;color:#18181b;text-decoration:none;font-weight:600;font-size:14px;padding:12px 20px;border-radius:8px;border:1px solid #e4e4e7;margin-bottom:8px;">Unduh PDF di Portal</a>`
+    : '';
+
+  const metaRows = [
+    safeCertCode ? `Kode Verifikasi: <strong style="font-family:monospace;">${safeCertCode}</strong>` : '',
+    safeAccessCode ? `Kode Akses Portal: <strong style="font-family:monospace;">${safeAccessCode}</strong>` : '',
+  ]
+    .filter(Boolean)
+    .join(' &nbsp;&middot;&nbsp; ');
+
+  const testBanner = opts.isTest
+    ? `<div style="background:#fef3c7;color:#92400e;font-size:12px;font-weight:600;padding:8px 16px;text-align:center;border-bottom:1px solid #fde68a;">EMAIL UJI COBA GATEWAY MANDIRI (BYOK)</div>`
+    : '';
+
+  const html = `<!doctype html>
+<html lang="id">
+<head><meta charset="utf-8" /><meta name="viewport" content="width=device-width,initial-scale=1" /></head>
+<body style="margin:0;padding:0;background-color:#f6f6f4;font-family:-apple-system,BlinkMacSystemFont,'Segoe UI',Roboto,Helvetica,Arial,sans-serif;color:#18181b;">
+  <table role="presentation" width="100%" cellspacing="0" cellpadding="0" style="background-color:#f6f6f4;padding:32px 16px;">
+    <tr>
+      <td align="center">
+        <table role="presentation" width="100%" cellspacing="0" cellpadding="0" style="max-width:600px;background-color:#ffffff;border:1px solid #e4e4e7;border-radius:12px;overflow:hidden;">
+          ${testBanner}
+          <tr>
+            <td style="padding:24px 28px;border-bottom:1px solid #f4f4f5;border-top:4px solid ${safeColor};">
+              <div style="font-size:16px;font-weight:700;color:#18181b;letter-spacing:-0.01em;">${safeBrand}</div>
+              <div style="font-size:12px;color:#71717a;margin-top:2px;">${safeIssuer}</div>
+            </td>
+          </tr>
+          <tr>
+            <td style="padding:28px;">
+              <p style="margin:0 0 6px;font-size:13px;color:#71717a;">Kepada Yth.</p>
+              <h1 style="margin:0 0 18px;font-size:20px;font-weight:700;color:#18181b;">${safeRecipient}</h1>
+              <div style="font-size:14px;line-height:1.65;color:#27272a;margin-bottom:22px;">${safeMessageHtml}</div>
+              ${
+                metaRows
+                  ? `<div style="background:#f8fafc;border:1px solid #e4e4e7;border-radius:8px;padding:12px 16px;font-size:12px;color:#3f3f46;margin-bottom:24px;">${metaRows}</div>`
+                  : ''
+              }
+              <div style="margin-bottom:10px;">
+                ${primaryBtn}${secondaryBtn}
+              </div>
+              <p style="margin:18px 0 0;font-size:12px;line-height:1.5;color:#71717a;">
+                Kegiatan: <strong>${safeEvent}</strong>
+              </p>
+            </td>
+          </tr>
+          <tr>
+            <td style="padding:16px 28px;background-color:#fafafa;border-top:1px solid #f4f4f5;font-size:11px;color:#71717a;">
+              Email ini dikirim otomatis oleh <strong>${safeIssuer}</strong>. Bila tombol tidak dapat diklik, salin tautan verifikasi: ${
+                safeVerifyUrl ? escapeHtml(safeVerifyUrl) : '-'
+              }
+            </td>
+          </tr>
+        </table>
+      </td>
+    </tr>
+  </table>
+</body>
+</html>`;
+
+  const textParts = [
+    `Kepada Yth. ${opts.recipientName || 'Peserta'},`,
+    '',
+    opts.messageText,
+    '',
+    opts.certCode ? `Kode Verifikasi: ${opts.certCode}` : '',
+    opts.accessCode ? `Kode Akses Portal: ${opts.accessCode}` : '',
+    safeVerifyUrl ? `Verifikasi Sertifikat: ${safeVerifyUrl}` : '',
+    safePortalUrl ? `Unduh PDF di Portal: ${safePortalUrl}` : '',
+    '',
+    `Kegiatan: ${opts.eventTitle || 'Sertifikat Digital'}`,
+    `Penyelenggara: ${opts.issuerName || opts.brandName || 'myCertiCraft'}`,
+  ].filter((line) => line !== undefined);
+
+  return { html, text: textParts.join('\n') };
+}
+
+export async function handleEmailSend(req: ApiRequest, res: ApiResponse): Promise<void> {
+  setSecurityHeaders(res);
+  if (req.method && req.method !== 'POST') {
+    sendJson(res, 405, { error: 'Metode tidak diizinkan.' });
+    return;
+  }
+  const user = await authenticateRequest(req, res);
+  if (!user) return;
+
+  const body = parseJsonBody(req);
+  const isTest = body.isTest === true;
+  if (!checkUserRateLimit(isTest ? 'email_test' : 'email_send', user.uid, isTest ? 12 : 45, 60_000)) {
+    sendJson(res, 429, { error: 'Batas pengiriman email per menit tercapai. Tunggu sebentar lalu coba lagi.' });
+    return;
+  }
+  if (!getIntegrationEncryptionKey()) {
+    sendJson(res, 503, { error: 'INTEGRATION_ENCRYPTION_KEY belum dikonfigurasi di server.' });
+    return;
+  }
+
+  const scope = typeof body.scope === 'string' ? body.scope.trim() : '';
+  const scopeId = typeof body.scopeId === 'string' ? body.scopeId.trim() : '';
+  const provider = typeof body.provider === 'string' ? body.provider.trim().toLowerCase() : '';
+  const ciphertext = typeof body.ciphertext === 'string' ? body.ciphertext.trim() : '';
+  const toEmail = typeof body.to === 'string' ? body.to.trim().toLowerCase() : '';
+  const subject = stripHeaderControls(typeof body.subject === 'string' ? body.subject : '', 160);
+  const messageText = typeof body.message === 'string' ? body.message.trim().slice(0, 4000) : '';
+
+  if (scope !== 'user' && scope !== 'workspace') {
+    sendJson(res, 400, { error: 'Cakupan gateway email tidak valid.' });
+    return;
+  }
+  if (!/^[a-zA-Z0-9_-]{3,128}$/.test(scopeId)) {
+    sendJson(res, 400, { error: 'ID cakupan gateway email tidak valid.' });
+    return;
+  }
+  if (scope === 'user' && scopeId !== user.uid) {
+    sendJson(res, 403, { error: 'Tidak diizinkan menggunakan kredensial akun lain.' });
+    return;
+  }
+  if (!['smtp', 'resend', 'brevo'].includes(provider)) {
+    sendJson(res, 400, { error: 'Penyedia email tidak valid.' });
+    return;
+  }
+  if (!ciphertext || ciphertext.length < 16 || ciphertext.length > 4096) {
+    sendJson(res, 400, { error: 'Kredensial email terenkripsi tidak ditemukan.' });
+    return;
+  }
+  if (!isValidEmailAddress(toEmail)) {
+    sendJson(res, 400, { error: 'Alamat email tujuan tidak valid.' });
+    return;
+  }
+  if (!subject || !messageText) {
+    sendJson(res, 400, { error: 'Subjek dan isi email wajib diisi.' });
+    return;
+  }
+
+  const aad = buildEmailCredentialAad(scope, scopeId, provider);
+  const secret = decryptSecretPayload(ciphertext, aad);
+  if (!secret || !secret.fromEmail || !secret.fromName) {
+    sendJson(res, 400, {
+      error: 'Gagal mendekripsi kredensial email (kemungkinan kunci server berubah). Simpan ulang di pengaturan.',
+    });
+    return;
+  }
+
+  const { html, text } = buildBrandedCertificateEmailHtml({
+    brandName: typeof body.brandName === 'string' ? body.brandName.trim().slice(0, 100) : secret.fromName,
+    brandColor: typeof body.brandColor === 'string' ? body.brandColor : '#4F46E5',
+    recipientName: typeof body.recipientName === 'string' ? body.recipientName.trim().slice(0, 120) : 'Peserta',
+    eventTitle: typeof body.eventTitle === 'string' ? body.eventTitle.trim().slice(0, 140) : '',
+    issuerName: typeof body.issuerName === 'string' ? body.issuerName.trim().slice(0, 120) : secret.fromName,
+    messageText,
+    verifyUrl: typeof body.verifyUrl === 'string' ? body.verifyUrl : '',
+    portalUrl: typeof body.portalUrl === 'string' ? body.portalUrl : '',
+    accessCode: typeof body.accessCode === 'string' ? body.accessCode.trim().slice(0, 40) : '',
+    certCode: typeof body.certCode === 'string' ? body.certCode.trim().slice(0, 64) : '',
+    isTest,
+  });
+
+  const safeFromName = stripHeaderControls(secret.fromName, 100).replace(/"/g, '');
+  const formattedFrom = `"${safeFromName}" <${secret.fromEmail}>`;
+
+  try {
+    if (provider === 'smtp') {
+      const host = (secret.host || '').trim().toLowerCase();
+      const port = Number(secret.port || 587);
+      const secure = secret.secure === 'true';
+      if (!isSafePublicFqdn(host) || !ALLOWED_SMTP_PORTS.has(port) || !secret.user || !secret.pass) {
+        sendJson(res, 400, { error: 'Konfigurasi SMTP tersimpan tidak lengkap atau tidak valid.' });
+        return;
+      }
+      const safePublic = await resolvesToPublicIpOnly(host);
+      if (!safePublic) {
+        sendJson(res, 400, { error: 'Host SMTP mengarah ke alamat privat yang tidak diizinkan.' });
+        return;
+      }
+
+      const transporter = nodemailer.createTransport({
+        host,
+        port,
+        secure,
+        auth: { user: secret.user, pass: secret.pass },
+        connectionTimeout: 8000,
+        greetingTimeout: 8000,
+        socketTimeout: 10000,
+      });
+
+      const info = await transporter.sendMail({
+        from: formattedFrom,
+        to: toEmail,
+        subject,
+        text,
+        html,
+      });
+
+      sendJson(res, 200, {
+        sent: true,
+        provider: 'smtp',
+        to: toEmail,
+        detail: info.messageId ? `Terkirim (${info.messageId})` : 'Terkirim via SMTP',
+      });
+      return;
+    }
+
+    if (provider === 'resend') {
+      if (!secret.apiKey) {
+        sendJson(res, 400, { error: 'API Key Resend tidak ditemukan. Simpan ulang kredensial.' });
+        return;
+      }
+      const gwRes = await fetch('https://api.resend.com/emails', {
+        method: 'POST',
+        headers: {
+          Authorization: `Bearer ${secret.apiKey}`,
+          'Content-Type': 'application/json',
+        },
+        body: JSON.stringify({
+          from: formattedFrom,
+          to: [toEmail],
+          subject,
+          html,
+          text,
+        }),
+      });
+      const data = (await gwRes.json().catch(() => ({}))) as { id?: string; message?: string };
+      if (!gwRes.ok) {
+        sendJson(res, 502, {
+          sent: false,
+          provider: 'resend',
+          error: data.message || 'Resend menolak pengiriman email. Periksa API Key dan domain pengirim.',
+        });
+        return;
+      }
+      sendJson(res, 200, {
+        sent: true,
+        provider: 'resend',
+        to: toEmail,
+        detail: data.id ? `Terkirim (ID: ${data.id})` : 'Terkirim via Resend',
+      });
+      return;
+    }
+
+    // Brevo
+    if (!secret.apiKey) {
+      sendJson(res, 400, { error: 'API Key Brevo tidak ditemukan. Simpan ulang kredensial.' });
+      return;
+    }
+    const gwRes = await fetch('https://api.brevo.com/v3/smtp/email', {
+      method: 'POST',
+      headers: {
+        'api-key': secret.apiKey,
+        'Content-Type': 'application/json',
+        Accept: 'application/json',
+      },
+      body: JSON.stringify({
+        sender: { name: safeFromName, email: secret.fromEmail },
+        to: [{ email: toEmail }],
+        subject,
+        htmlContent: html,
+        textContent: text,
+      }),
+    });
+    const data = (await gwRes.json().catch(() => ({}))) as { messageId?: string; message?: string };
+    if (!gwRes.ok) {
+      sendJson(res, 502, {
+        sent: false,
+        provider: 'brevo',
+        error: data.message || 'Brevo menolak pengiriman email. Periksa API Key dan sender terverifikasi.',
+      });
+      return;
+    }
+    sendJson(res, 200, {
+      sent: true,
+      provider: 'brevo',
+      to: toEmail,
+      detail: data.messageId ? `Terkirim (ID: ${data.messageId})` : 'Terkirim via Brevo',
+    });
+  } catch (err) {
+    const rawMsg = err instanceof Error ? err.message : 'Gagal menghubungi server email.';
+    sendJson(res, 502, {
+      sent: false,
+      provider,
+      error: `Gagal mengirim email melalui ${provider.toUpperCase()}: ${rawMsg.slice(0, 180)}`,
+    });
+  }
+}
+
+function isAllowedGoogleSheetHost(hostname: string): boolean {
+  const h = hostname.toLowerCase();
+  return h === 'docs.google.com' || h.endsWith('.googleusercontent.com');
+}
+
+function normalizeGoogleSheetCsvUrl(rawUrl: string): string | null {
+  let parsed: URL;
+  try {
+    parsed = new URL(rawUrl.trim());
+  } catch {
+    return null;
+  }
+  if (parsed.protocol !== 'https:') return null;
+  const host = parsed.hostname.toLowerCase();
+  if (!isAllowedGoogleSheetHost(host)) return null;
+
+  // Already a published CSV URL (/spreadsheets/d/e/.../pub?output=csv)
+  if (parsed.pathname.includes('/spreadsheets/d/e/') && parsed.pathname.endsWith('/pub')) {
+    parsed.searchParams.set('output', 'csv');
+    return parsed.toString();
+  }
+
+  // Already an export URL
+  if (parsed.pathname.includes('/spreadsheets/d/') && parsed.pathname.endsWith('/export')) {
+    parsed.searchParams.set('format', 'csv');
+    return parsed.toString();
+  }
+
+  // Standard Google Sheets share/edit URL -> convert to CSV export URL
+  const idMatch = /\/spreadsheets\/d\/([a-zA-Z0-9_-]{16,120})/.exec(parsed.pathname);
+  if (idMatch) {
+    const sheetId = idMatch[1];
+    let gid = parsed.searchParams.get('gid') || '';
+    if (!gid && parsed.hash) {
+      const hashGid = /gid=(\d+)/.exec(parsed.hash);
+      if (hashGid) gid = hashGid[1];
+    }
+    const exportUrl = new URL(`https://docs.google.com/spreadsheets/d/${sheetId}/export`);
+    exportUrl.searchParams.set('format', 'csv');
+    if (gid && /^\d+$/.test(gid)) exportUrl.searchParams.set('gid', gid);
+    return exportUrl.toString();
+  }
+
+  if (host.endsWith('.googleusercontent.com')) {
+    return parsed.toString();
+  }
+  return null;
+}
+
+export async function handleSheetsFetchCsv(req: ApiRequest, res: ApiResponse): Promise<void> {
+  setSecurityHeaders(res);
+  if (req.method && req.method !== 'POST') {
+    sendJson(res, 405, { error: 'Metode tidak diizinkan.' });
+    return;
+  }
+  const user = await authenticateRequest(req, res);
+  if (!user) return;
+
+  if (!checkUserRateLimit('sheets_csv', user.uid, 25, 60_000)) {
+    sendJson(res, 429, { error: 'Terlalu banyak permintaan sinkronisasi Google Sheets. Tunggu sebentar.' });
+    return;
+  }
+
+  const body = parseJsonBody(req);
+  const rawUrl = typeof body.url === 'string' ? body.url.trim() : '';
+  const sourceUrl = normalizeGoogleSheetCsvUrl(rawUrl);
+  if (!sourceUrl) {
+    sendJson(res, 400, {
+      error:
+        'Tautan Google Sheets tidak valid. Gunakan URL resmi https://docs.google.com/spreadsheets/d/... yang dapat dilihat siapa saja dengan tautan.',
+    });
+    return;
+  }
+
+  const MAX_CSV_BYTES = 2 * 1024 * 1024;
+  try {
+    let currentUrl = sourceUrl;
+    let finalRes: Response | null = null;
+    for (let hop = 0; hop < 4; hop++) {
+      const controller = new AbortController();
+      const timer = setTimeout(() => controller.abort(), 8000);
+      let resp: Response;
+      try {
+        resp = await fetch(currentUrl, {
+          method: 'GET',
+          redirect: 'manual',
+          signal: controller.signal,
+          headers: {
+            Accept: 'text/csv,text/plain;q=0.9,*/*;q=0.1',
+            'User-Agent': 'myCertiCraft-SheetsSync/1.0',
+          },
+        });
+      } finally {
+        clearTimeout(timer);
+      }
+
+      if (resp.status >= 300 && resp.status < 400) {
+        const loc = resp.headers.get('location') || '';
+        if (!loc) break;
+        const nextUrl = new URL(loc, currentUrl);
+        if (nextUrl.hostname.toLowerCase() === 'accounts.google.com') {
+          sendJson(res, 403, {
+            error:
+              'Google Sheets masih terkunci privat. Ubah akses berbagi menjadi "Siapa saja yang memiliki tautan dapat melihat" atau Publikasikan ke Web sebagai CSV.',
+          });
+          return;
+        }
+        if (nextUrl.protocol !== 'https:' || !isAllowedGoogleSheetHost(nextUrl.hostname)) {
+          sendJson(res, 400, { error: 'Pengalihan URL Google Sheets menuju domain yang tidak diizinkan.' });
+          return;
+        }
+        currentUrl = nextUrl.toString();
+        continue;
+      }
+
+      finalRes = resp;
+      break;
+    }
+
+    if (!finalRes) {
+      sendJson(res, 502, { error: 'Terlalu banyak pengalihan saat mengambil Google Sheets.' });
+      return;
+    }
+    if (!finalRes.ok) {
+      sendJson(res, 502, {
+        error:
+          'Google Sheets menolak akses. Pastikan akses berbagi "Siapa saja dengan tautan (Viewer)" sudah aktif atau gunakan tautan Publikasikan ke Web (CSV).',
+      });
+      return;
+    }
+
+    const contentType = (finalRes.headers.get('content-type') || '').toLowerCase();
+    if (contentType.includes('text/html')) {
+      sendJson(res, 403, {
+        error:
+          'Respons Google Sheets berupa halaman login HTML, bukan CSV. Aktifkan "Siapa saja yang memiliki tautan dapat melihat" pada Google Sheets Anda.',
+      });
+      return;
+    }
+
+    const declaredLen = Number(finalRes.headers.get('content-length') || 0);
+    if (declaredLen > MAX_CSV_BYTES) {
+      sendJson(res, 413, { error: 'Ukuran CSV Google Sheets melebihi batas maksimal 2 MB.' });
+      return;
+    }
+
+    const buf = Buffer.from(await finalRes.arrayBuffer());
+    if (buf.byteLength > MAX_CSV_BYTES) {
+      sendJson(res, 413, { error: 'Ukuran CSV Google Sheets melebihi batas maksimal 2 MB.' });
+      return;
+    }
+    const csv = buf.toString('utf8');
+    const rowHint = Math.max(0, csv.split(/\r?\n/).filter((l) => l.trim().length > 0).length - 1);
+
+    sendJson(res, 200, {
+      csv,
+      sourceUrl,
+      rowHint,
+      fetchedAt: new Date().toISOString(),
+    });
+  } catch {
+    sendJson(res, 502, { error: 'Gagal mengunduh CSV dari Google Sheets (waktu habis atau koneksi terputus).' });
+  }
+}
+
+interface PublicCertSummary {
+  code: string;
+  recipientName: string;
+  eventTitle: string;
+  issuerName: string;
+  serialNumber: string;
+  status: string;
+  issuedAt: string;
+  revisionCount: number;
+}
+
+function readFirestoreString(fields: Record<string, unknown>, key: string): string {
+  const field = fields[key] as { stringValue?: string } | undefined;
+  return typeof field?.stringValue === 'string' ? field.stringValue : '';
+}
+
+function readFirestoreInt(fields: Record<string, unknown>, key: string): number {
+  const field = fields[key] as { integerValue?: string | number; doubleValue?: number } | undefined;
+  if (typeof field?.integerValue === 'string') return Number(field.integerValue) || 0;
+  if (typeof field?.integerValue === 'number') return field.integerValue;
+  if (typeof field?.doubleValue === 'number') return Math.floor(field.doubleValue);
+  return 0;
+}
+
+async function fetchPublicCertificateSummary(code: string): Promise<PublicCertSummary | null> {
+  const cleanCode = code.trim();
+  if (!/^[a-zA-Z0-9_-]{3,64}$/.test(cleanCode)) return null;
+  if (!FIREBASE_PROJECT_ID) return null;
+
+  const url = `https://firestore.googleapis.com/v1/projects/${encodeURIComponent(
+    FIREBASE_PROJECT_ID
+  )}/databases/${encodeURIComponent(
+    FIREBASE_DATABASE_ID
+  )}/documents/certificates/${encodeURIComponent(cleanCode)}`;
+
+  const controller = new AbortController();
+  const timer = setTimeout(() => controller.abort(), 3500);
+  try {
+    const resp = await fetch(url, { signal: controller.signal });
+    if (!resp.ok) return null;
+    const doc = (await resp.json()) as { fields?: Record<string, unknown> };
+    const fields = doc.fields;
+    if (!fields || typeof fields !== 'object') return null;
+    return {
+      code: readFirestoreString(fields, 'code') || cleanCode,
+      recipientName: readFirestoreString(fields, 'recipientName') || 'Penerima Sertifikat',
+      eventTitle: readFirestoreString(fields, 'eventTitle') || 'Sertifikat Digital',
+      issuerName: readFirestoreString(fields, 'issuerName') || 'myCertiCraft',
+      serialNumber: readFirestoreString(fields, 'serialNumber'),
+      status: readFirestoreString(fields, 'status') || 'active',
+      issuedAt: readFirestoreString(fields, 'issuedAt'),
+      revisionCount: readFirestoreInt(fields, 'revisionCount'),
+    };
+  } catch {
+    return null;
+  } finally {
+    clearTimeout(timer);
+  }
+}
+
+function escapeXml(raw: string): string {
+  return raw
+    .replace(/&/g, '&amp;')
+    .replace(/</g, '&lt;')
+    .replace(/>/g, '&gt;')
+    .replace(/"/g, '&quot;')
+    .replace(/'/g, '&apos;');
+}
+
+function truncateText(raw: string, maxLen: number): string {
+  const clean = raw.replace(/\s+/g, ' ').trim();
+  if (clean.length <= maxLen) return clean;
+  return `${clean.slice(0, Math.max(1, maxLen - 1))}…`;
+}
+
+export async function handleOgVerifyCard(req: ApiRequest, res: ApiResponse): Promise<void> {
+  if (req.method && req.method !== 'GET') {
+    sendJson(res, 405, { error: 'Metode tidak diizinkan.' });
+    return;
+  }
+  let rawCode = '';
+  if (typeof req.query?.code === 'string') {
+    rawCode = req.query.code;
+  } else if (typeof req.url === 'string') {
+    try {
+      rawCode = new URL(req.url, 'http://localhost').searchParams.get('code') || '';
+    } catch {
+      rawCode = '';
+    }
+  }
+  const cert = await fetchPublicCertificateSummary(rawCode);
+  const isRevoked = cert?.status === 'revoked';
+  const statusLabel = cert
+    ? isRevoked
+      ? 'SERTIFIKAT DICABUT'
+      : 'TERVERIFIKASI ASLI'
+    : 'VERIFIKASI SERTIFIKAT DIGITAL';
+  const accent = !cert ? '#4F46E5' : isRevoked ? '#DC2626' : '#059669';
+  const softBg = !cert ? '#EEF2FF' : isRevoked ? '#FEF2F2' : '#ECFDF5';
+
+  const recipient = escapeXml(truncateText(cert?.recipientName || 'Cek Keaslian Sertifikat', 42));
+  const eventTitle = escapeXml(
+    truncateText(cert?.eventTitle || 'Portal Verifikasi Resmi myCertiCraft', 60)
+  );
+  const issuer = escapeXml(truncateText(cert?.issuerName || 'myCertiCraft', 48));
+  const codeText = escapeXml(truncateText(cert?.code || rawCode.trim() || 'VERIFIKASI', 36));
+  const serialText = cert?.serialNumber ? ` · Seri ${escapeXml(truncateText(cert.serialNumber, 28))}` : '';
+  const revText = cert && cert.revisionCount > 0 ? ` · Revisi ke-${cert.revisionCount}` : '';
+
+  const svg = `<svg xmlns="http://www.w3.org/2000/svg" width="1200" height="630" viewBox="0 0 1200 630">
+  <rect width="1200" height="630" fill="#F6F6F4"/>
+  <rect x="48" y="48" width="1104" height="534" rx="24" fill="#FFFFFF" stroke="#E4E4E7" stroke-width="2"/>
+  <rect x="48" y="48" width="1104" height="10" rx="5" fill="${accent}"/>
+  <rect x="96" y="108" width="290" height="44" rx="22" fill="${softBg}"/>
+  <circle cx="122" cy="130" r="7" fill="${accent}"/>
+  <text x="142" y="136" font-family="system-ui, -apple-system, sans-serif" font-size="16" font-weight="700" fill="${accent}" letter-spacing="0.06em">${statusLabel}</text>
+  <text x="1104" y="138" text-anchor="end" font-family="system-ui, -apple-system, sans-serif" font-size="22" font-weight="700" fill="#18181B">myCertiCraft</text>
+  <text x="96" y="250" font-family="system-ui, -apple-system, sans-serif" font-size="22" font-weight="500" fill="#71717A">Diberikan kepada</text>
+  <text x="96" y="318" font-family="system-ui, -apple-system, sans-serif" font-size="54" font-weight="700" fill="#18181B">${recipient}</text>
+  <text x="96" y="382" font-family="system-ui, -apple-system, sans-serif" font-size="28" font-weight="500" fill="#3F3F46">${eventTitle}</text>
+  <line x1="96" y1="456" x2="1104" y2="456" stroke="#E4E4E7" stroke-width="2"/>
+  <text x="96" y="502" font-family="system-ui, -apple-system, sans-serif" font-size="18" font-weight="500" fill="#71717A">Penerbit</text>
+  <text x="96" y="534" font-family="system-ui, -apple-system, sans-serif" font-size="24" font-weight="700" fill="#18181B">${issuer}</text>
+  <text x="1104" y="502" text-anchor="end" font-family="system-ui, -apple-system, sans-serif" font-size="18" font-weight="500" fill="#71717A">Kode Verifikasi</text>
+  <text x="1104" y="534" text-anchor="end" font-family="ui-monospace, SFMono-Regular, Menlo, monospace" font-size="22" font-weight="700" fill="#18181B">${codeText}${serialText}${revText}</text>
+</svg>`;
+
+  res.setHeader('Content-Type', 'image/svg+xml; charset=utf-8');
+  res.setHeader('Cache-Control', 'public, max-age=300, s-maxage=300');
+  res.setHeader('X-Content-Type-Options', 'nosniff');
+  res.statusCode = 200;
+  if (typeof res.end === 'function') res.end(svg);
+}
+
+export async function renderVerifyPageWithOg(
+  baseHtml: string,
+  code: string,
+  reqOrigin: string
+): Promise<string> {
+  const cleanCode = code.trim();
+  const safeOrigin = sanitizeHttpUrl(reqOrigin).replace(/\/+$/, '');
+  const cert = await fetchPublicCertificateSummary(cleanCode);
+
+  const title = cert
+    ? cert.status === 'revoked'
+      ? `Sertifikat Dicabut: ${cert.recipientName} — ${cert.issuerName}`
+      : `Sertifikat Terverifikasi: ${cert.recipientName} — ${cert.eventTitle}`
+    : `Verifikasi Sertifikat ${cleanCode} — myCertiCraft`;
+
+  const description = cert
+    ? cert.status === 'revoked'
+      ? `Sertifikat atas nama ${cert.recipientName} untuk ${cert.eventTitle} oleh ${cert.issuerName} berstatus dicabut (Kode: ${cert.code}).`
+      : `Sertifikat resmi atas nama ${cert.recipientName} untuk ${cert.eventTitle} yang diterbitkan oleh ${cert.issuerName} (Kode: ${cert.code}).`
+    : `Periksa keaslian sertifikat digital berkode ${cleanCode} melalui portal verifikasi resmi myCertiCraft.`;
+
+  const verifyUrl = safeOrigin ? `${safeOrigin}/verify/${encodeURIComponent(cleanCode)}` : '';
+  const ogImageUrl = safeOrigin
+    ? `${safeOrigin}/api/og/verify-card?code=${encodeURIComponent(cleanCode)}`
+    : `/api/og/verify-card?code=${encodeURIComponent(cleanCode)}`;
+
+  const escTitle = escapeHtml(title);
+  const escDesc = escapeHtml(description);
+  const escImage = escapeHtml(ogImageUrl);
+  const escUrl = escapeHtml(verifyUrl);
+
+  let html = baseHtml;
+  html = html.replace(/<title>[^<]*<\/title>/i, `<title>${escTitle}</title>`);
+  html = html.replace(
+    /<meta\s+name="description"\s+content="[^"]*"\s*\/?>/i,
+    `<meta name="description" content="${escDesc}" />`
+  );
+  html = html.replace(
+    /<meta\s+property="og:title"\s+content="[^"]*"\s*\/?>/i,
+    `<meta property="og:title" content="${escTitle}" />`
+  );
+  html = html.replace(
+    /<meta\s+property="og:description"\s+content="[^"]*"\s*\/?>/i,
+    `<meta property="og:description" content="${escDesc}" />`
+  );
+
+  const extraTags = [
+    `<meta property="og:image" content="${escImage}" />`,
+    verifyUrl ? `<meta property="og:url" content="${escUrl}" />` : '',
+    `<meta name="twitter:title" content="${escTitle}" />`,
+    `<meta name="twitter:description" content="${escDesc}" />`,
+    `<meta name="twitter:image" content="${escImage}" />`,
+  ]
+    .filter(Boolean)
+    .join('\n    ');
+
+  return html.replace('</head>', `    ${extraTags}\n  </head>`);
 }

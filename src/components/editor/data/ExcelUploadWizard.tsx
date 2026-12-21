@@ -12,7 +12,10 @@ import {
   UserPlus,
   Loader2,
   Lock,
+  RefreshCw,
 } from 'lucide-react';
+import * as XLSX from 'xlsx';
+import { fetchGoogleSheetCsv } from '@/src/lib/cloud/v4-service';
 import type { BulkRow } from '@/src/types/session';
 import { useEditorStore } from '@/src/store/useEditorStore';
 import { useSessionStore } from '@/src/store/useSessionStore';
@@ -45,7 +48,7 @@ interface ExcelUploadWizardProps {
 }
 
 export function ExcelUploadWizard({ onNavigate }: ExcelUploadWizardProps) {
-  const { template } = useEditorStore();
+  const { template, setGoogleSheetUrl } = useEditorStore();
   const { isPaidActive } = useAccountStore();
   const {
     bulkRows,
@@ -77,6 +80,7 @@ export function ExcelUploadWizard({ onNavigate }: ExcelUploadWizardProps) {
 
   // Google Sheets direct import modal (Pro & Instansi)
   const [sheetsModalOpen, setSheetsModalOpen] = useState(false);
+  const [refreshingSheet, setRefreshingSheet] = useState(false);
   const paidActive = isPaidActive();
 
   // Photo ZIP & Mapper state
@@ -344,34 +348,83 @@ export function ExcelUploadWizard({ onNavigate }: ExcelUploadWizardProps) {
           />
         </div>
 
-        {/* Direct Google Sheets Import (Pro & Instansi) */}
-        <button
-          type="button"
-          onClick={() => {
-            if (!paidActive) {
-              toast('Impor langsung Google Sheets tersedia di paket Pro & Instansi.', 'info');
-              onNavigate?.('/paket');
-              return;
-            }
-            setSheetsModalOpen(true);
-          }}
-          className="mt-2 inline-flex h-10 w-full items-center justify-between gap-2 rounded-lg border border-emerald-200 bg-emerald-50/70 px-3 text-xs font-semibold text-emerald-800 transition-colors hover:bg-emerald-100/80 dark:border-emerald-900/60 dark:bg-emerald-950/30 dark:text-emerald-300 dark:hover:bg-emerald-950/50"
-        >
-          <span className="inline-flex items-center gap-2">
-            <FileSpreadsheet className="h-4 w-4 shrink-0 text-emerald-600 dark:text-emerald-400" />
-            <span>Impor Langsung dari Google Sheets</span>
-          </span>
-          {!paidActive ? (
-            <span className="inline-flex items-center gap-1 text-[10px] font-semibold text-amber-700 dark:text-amber-400">
-              <Lock className="h-3 w-3" />
-              Pro / Instansi
+        {/* Direct Google Sheets Import & Refresh (Pro & Instansi) */}
+        <div className="mt-2 flex items-center gap-2">
+          <button
+            type="button"
+            onClick={() => {
+              if (!paidActive) {
+                toast('Impor langsung Google Sheets tersedia di paket Pro & Instansi.', 'info');
+                onNavigate?.('/paket');
+                return;
+              }
+              setSheetsModalOpen(true);
+            }}
+            className="inline-flex h-10 flex-1 items-center justify-between gap-2 rounded-lg border border-emerald-200 bg-emerald-50/70 px-3 text-xs font-semibold text-emerald-800 transition-colors hover:bg-emerald-100/80 dark:border-emerald-900/60 dark:bg-emerald-950/30 dark:text-emerald-300 dark:hover:bg-emerald-950/50"
+          >
+            <span className="inline-flex items-center gap-2 truncate">
+              <FileSpreadsheet className="h-4 w-4 shrink-0 text-emerald-600 dark:text-emerald-400" />
+              <span className="truncate">
+                {template.googleSheetUrl
+                  ? 'Google Sheets Terhubung (Ganti)'
+                  : 'Impor Langsung dari Google Sheets'}
+              </span>
             </span>
-          ) : (
-            <span className="text-[10px] font-medium text-emerald-700/80 dark:text-emerald-400/80">
-              Siap
-            </span>
+            {!paidActive ? (
+              <span className="inline-flex shrink-0 items-center gap-1 text-[10px] font-semibold text-amber-700 dark:text-amber-400">
+                <Lock className="h-3 w-3" />
+                Pro / Instansi
+              </span>
+            ) : (
+              <span className="shrink-0 text-[10px] font-medium text-emerald-700/80 dark:text-emerald-400/80">
+                {template.googleSheetUrl ? 'Ubah' : 'Siap'}
+              </span>
+            )}
+          </button>
+
+          {paidActive && template.googleSheetUrl && (
+            <button
+              type="button"
+              disabled={refreshingSheet}
+              onClick={async () => {
+                if (!template.googleSheetUrl) return;
+                setRefreshingSheet(true);
+                try {
+                  const { csv } = await fetchGoogleSheetCsv(template.googleSheetUrl);
+                  const wb = XLSX.read(csv, { type: 'string', raw: true });
+                  const sheetNames = wb.SheetNames.length > 0 ? wb.SheetNames : ['GoogleSheets'];
+                  const sheets: Record<string, unknown[][]> = {};
+                  for (const name of sheetNames) {
+                    const ws = wb.Sheets[name];
+                    sheets[name] = ws
+                      ? XLSX.utils
+                          .sheet_to_json<unknown[]>(ws, { header: 1, defval: '' })
+                          .slice(0, 25000)
+                      : [];
+                  }
+                  const firstSheet = sheetNames[0];
+                  setWbInfo({ fileName: 'Google Sheets (CSV)', sheetNames, sheets });
+                  setSelectedSheet(firstSheet);
+                  setHeaderRowIdx(0);
+                  setWizardStep('sheet');
+                  toast('Data terbaru dari Google Sheets siap dipetakan.', 'success');
+                } catch (err) {
+                  toast(
+                    err instanceof Error ? err.message : 'Gagal me-refresh Google Sheets.',
+                    'error'
+                  );
+                } finally {
+                  setRefreshingSheet(false);
+                }
+              }}
+              title="Tarik ulang data terbaru dari Google Sheets tersimpan"
+              className="inline-flex h-10 shrink-0 items-center gap-1.5 rounded-lg border border-emerald-200 bg-white px-3 text-xs font-semibold text-emerald-700 hover:bg-emerald-50 disabled:opacity-50 dark:border-emerald-900/60 dark:bg-zinc-950 dark:text-emerald-300"
+            >
+              <RefreshCw className={`h-3.5 w-3.5 ${refreshingSheet ? 'animate-spin' : ''}`} />
+              <span>Refresh</span>
+            </button>
           )}
-        </button>
+        </div>
 
         {bulkRows.length === 0 && (
           <button
@@ -647,7 +700,9 @@ export function ExcelUploadWizard({ onNavigate }: ExcelUploadWizardProps) {
       <GoogleSheetsImportModal
         open={sheetsModalOpen}
         onClose={() => setSheetsModalOpen(false)}
-        onWorkbookLoaded={(info) => {
+        initialUrl={template.googleSheetUrl}
+        onWorkbookLoaded={(info, sourceUrl) => {
+          if (sourceUrl) setGoogleSheetUrl(sourceUrl);
           const firstSheet = info.sheetNames[0];
           setWbInfo(info);
           setSelectedSheet(firstSheet);

@@ -854,6 +854,122 @@ export function PropertyInspector({ onOpenFontManager }: PropertyInspectorProps)
               />
             </label>
 
+            {/* Mode Tabel Dinamis / Transkrip JP */}
+            <div className="space-y-2 rounded-lg border border-zinc-200 bg-zinc-50/70 p-2.5 dark:border-zinc-800 dark:bg-zinc-950/60">
+              <div className="text-[11px] font-semibold text-zinc-700 dark:text-zinc-200">
+                Mode Isi Tabel
+              </div>
+              <div className="grid grid-cols-2 gap-1 rounded-md bg-zinc-200/70 p-0.5 text-[11px] dark:bg-zinc-900">
+                {(
+                  [
+                    ['static', 'Statis'],
+                    ['transcript', 'Transkrip / JP'],
+                  ] as const
+                ).map(([mode, label]) => {
+                  const active = (el.dynamicMode || 'static') === mode;
+                  return (
+                    <button
+                      key={mode}
+                      type="button"
+                      onClick={() =>
+                        updateElement(el.id, {
+                          dynamicMode: mode,
+                          dataKey: mode === 'transcript' ? el.dataKey || 'transkrip' : el.dataKey,
+                          showTotalRow: mode === 'transcript' ? el.showTotalRow ?? true : el.showTotalRow,
+                          totalLabel: mode === 'transcript' ? el.totalLabel || 'Total JP' : el.totalLabel,
+                          totalColIndex:
+                            mode === 'transcript'
+                              ? el.totalColIndex ?? Math.min(1, Math.max(0, el.cols - 1))
+                              : el.totalColIndex,
+                        } as Partial<TableElement>)
+                      }
+                      className={`h-7 rounded font-semibold transition-colors ${
+                        active
+                          ? 'bg-white text-indigo-700 shadow-xs dark:bg-zinc-800 dark:text-indigo-300'
+                          : 'text-zinc-600 dark:text-zinc-400'
+                      }`}
+                    >
+                      {label}
+                    </button>
+                  );
+                })}
+              </div>
+
+              {el.dynamicMode === 'transcript' && (
+                <div className="space-y-2 pt-1 text-[11px]">
+                  <label className="block space-y-1">
+                    <span className="text-zinc-600 dark:text-zinc-400">
+                      Variabel Sumber (1 kolom Excel/Sheets)
+                    </span>
+                    <input
+                      type="text"
+                      value={el.dataKey || ''}
+                      onChange={(e) =>
+                        updateElement(el.id, {
+                          dataKey: e.target.value.replace(/[^a-zA-Z0-9_]/g, '').toLowerCase(),
+                        } as Partial<TableElement>)
+                      }
+                      placeholder="transkrip"
+                      className="h-8 w-full rounded border border-zinc-200 bg-white px-2 font-mono text-[11px] dark:border-zinc-700 dark:bg-zinc-900"
+                    />
+                  </label>
+                  <p className="text-[10px] leading-snug text-zinc-500">
+                    Format: <span className="font-mono">Materi|2|A; Praktik|4|A</span> atau JSON
+                    array.
+                  </p>
+                  <label className="flex items-center justify-between text-zinc-700 dark:text-zinc-300">
+                    <span>Tampilkan Baris Total Otomatis</span>
+                    <input
+                      type="checkbox"
+                      checked={Boolean(el.showTotalRow)}
+                      onChange={(e) =>
+                        updateElement(el.id, {
+                          showTotalRow: e.target.checked,
+                        } as Partial<TableElement>)
+                      }
+                      className="accent-indigo-600"
+                    />
+                  </label>
+                  {el.showTotalRow && (
+                    <div className="grid grid-cols-2 gap-2">
+                      <label className="block space-y-1">
+                        <span className="text-zinc-500">Label Total</span>
+                        <input
+                          type="text"
+                          value={el.totalLabel || 'Total JP'}
+                          onChange={(e) =>
+                            updateElement(el.id, {
+                              totalLabel: e.target.value,
+                            } as Partial<TableElement>)
+                          }
+                          className="h-7 w-full rounded border border-zinc-200 bg-white px-2 text-[11px] dark:border-zinc-700 dark:bg-zinc-900"
+                        />
+                      </label>
+                      <label className="block space-y-1">
+                        <span className="text-zinc-500">Kolom Dijumlah</span>
+                        <select
+                          value={el.totalColIndex ?? Math.min(1, Math.max(0, el.cols - 1))}
+                          onChange={(e) =>
+                            updateElement(el.id, {
+                              totalColIndex: Number(e.target.value),
+                            } as Partial<TableElement>)
+                          }
+                          className="h-7 w-full rounded border border-zinc-200 bg-white px-1.5 text-[11px] dark:border-zinc-700 dark:bg-zinc-900"
+                        >
+                          {Array.from({ length: el.cols }, (_, idx) => (
+                            <option key={idx} value={idx}>
+                              Kolom {idx + 1}
+                              {el.hasHeader && el.cells[0]?.[idx] ? ` (${el.cells[0][idx]})` : ''}
+                            </option>
+                          ))}
+                        </select>
+                      </label>
+                    </div>
+                  )}
+                </div>
+              )}
+            </div>
+
             <div className="grid grid-cols-2 gap-2 text-[11px] text-zinc-500">
               <label className="flex flex-col gap-1">
                 <span>Latar Header</span>

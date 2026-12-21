@@ -20,7 +20,12 @@ import type {
   TableElement,
   TextElement,
 } from '@/src/types/template';
-import { interpolateString } from '@/src/lib/variables/parser';
+import { interpolateString, normalizeVariableKey } from '@/src/lib/variables/parser';
+import {
+  formatTranscriptNumber,
+  parseTranscriptRows,
+  SAMPLE_TRANSCRIPT_INPUT,
+} from '@/src/lib/canvas/transcript-parser';
 import { ptToLogicalPx } from './coordinate-math';
 import { frameSvgToDataUrl } from '@/src/lib/frames/built-in-frames';
 import { ornamentSvgToDataUrl } from '@/src/lib/frames/ornaments';
@@ -361,8 +366,43 @@ export function buildFabricTableElement(
   ctx: RenderContextData
 ): Group {
   const objects: FabricObject[] = [];
-  const rows = Math.max(1, el.rows);
   const cols = Math.max(1, el.cols);
+
+  const isTranscript = el.dynamicMode === 'transcript' && Boolean(el.dataKey);
+  let effectiveCells: string[][] = el.cells;
+  let totalRowIndex = -1;
+
+  if (isTranscript) {
+    const headerRow = el.hasHeader
+      ? el.cells[0] ?? Array.from({ length: cols }, (_, i) => `Kolom ${i + 1}`)
+      : null;
+    const key = normalizeVariableKey(el.dataKey || '');
+    const rawVal = ctx.values[key] ?? '';
+    const sourceText =
+      rawVal.trim() || (ctx.preservePlaceholders ? SAMPLE_TRANSCRIPT_INPUT : '');
+    const parsed = parseTranscriptRows(sourceText, cols, {
+      showTotalRow: el.showTotalRow,
+      totalColIndex: el.totalColIndex,
+    });
+    const bodyRows = parsed.rows.length > 0 ? parsed.rows : ctx.preservePlaceholders ? [] : [];
+    const assembled: string[][] = [];
+    if (headerRow) assembled.push(headerRow);
+    assembled.push(...bodyRows);
+
+    if (el.showTotalRow && bodyRows.length > 0) {
+      const totalCol = Math.max(0, Math.min(cols - 1, el.totalColIndex ?? Math.min(1, cols - 1)));
+      const labelIdx = totalCol > 0 ? 0 : Math.min(1, cols - 1);
+      const tRow = Array.from({ length: cols }, () => '');
+      tRow[labelIdx] = el.totalLabel?.trim() || 'Total JP';
+      tRow[totalCol] = parsed.hasNumericTotal ? formatTranscriptNumber(parsed.totalSum) : '0';
+      totalRowIndex = assembled.length;
+      assembled.push(tRow);
+    }
+
+    effectiveCells = assembled.length > 0 ? assembled : el.cells;
+  }
+
+  const rows = Math.max(1, isTranscript ? effectiveCells.length : el.rows);
 
   const weights =
     el.colWidths.length === cols
@@ -377,12 +417,17 @@ export function buildFabricTableElement(
 
   for (let r = 0; r < rows; r++) {
     const isHeader = el.hasHeader && r === 0;
+    const isTotalRow = totalRowIndex !== -1 && r === totalRowIndex;
     let curX = 0;
     const curY = r * rowHeight;
 
     for (let c = 0; c < cols; c++) {
       const cw = colPixelWidths[c];
-      const cellFill = isHeader ? el.headerBg : el.bodyBg || '#FFFFFF';
+      const cellFill = isHeader
+        ? el.headerBg
+        : isTotalRow
+        ? '#F1F5F9'
+        : el.bodyBg || '#FFFFFF';
       const cellTextColor = isHeader ? el.headerTextColor : el.textColor;
 
       objects.push(
@@ -399,7 +444,7 @@ export function buildFabricTableElement(
         })
       );
 
-      const rawText = el.cells[r]?.[c] ?? '';
+      const rawText = effectiveCells[r]?.[c] ?? '';
       const cellText = interpolateString(rawText, ctx.values, ctx.preservePlaceholders);
 
       if (cellText) {
@@ -416,7 +461,7 @@ export function buildFabricTableElement(
             width: innerW,
             fontFamily: el.fontFamily || 'Plus Jakarta Sans',
             fontSize: fs,
-            fontWeight: isHeader ? 'bold' : 'normal',
+            fontWeight: isHeader || isTotalRow ? 'bold' : 'normal',
             fill: cellTextColor || '#1E293B',
             textAlign: isHeader ? 'center' : el.textAlign,
             lineHeight: 1.25,

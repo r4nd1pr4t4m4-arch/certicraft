@@ -83,6 +83,12 @@ export interface TableElement extends BaseElement {
   fontSize: number;
   textAlign: 'left' | 'center' | 'right';
   cellOverflow: 'shrink' | 'wrap';
+  // Optional dynamic transcript / JP mode reading from a single recipient column (JSON array or semicolon/pipe format)
+  dynamicMode?: 'static' | 'transcript';
+  dataKey?: string;
+  showTotalRow?: boolean;
+  totalLabel?: string;
+  totalColIndex?: number;
 }
 
 export interface ShapeElement extends BaseElement {
@@ -156,6 +162,7 @@ export interface TemplateRecord {
   isRemixLocked?: boolean;
   sourcePublicTemplateId?: string;
   sourcePublicTemplateTitle?: string;
+  googleSheetUrl?: string;
   exportSettings: {
     filenamePattern: string;
     defaultDpi: 150 | 300;

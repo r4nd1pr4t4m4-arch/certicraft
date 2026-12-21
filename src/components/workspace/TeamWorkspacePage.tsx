@@ -1,4 +1,4 @@
-import { useCallback, useEffect, useState } from 'react';
+import { useCallback, useEffect, useMemo, useState } from 'react';
 import {
   Users,
   CheckSquare,
@@ -14,10 +14,14 @@ import {
   Copy,
   ShieldCheck,
   MessageSquare,
+  Mail,
+  ClipboardList,
+  Search,
 } from 'lucide-react';
 import { AppHeader } from '@/src/components/layout/AppHeader';
 import { AppFooter } from '@/src/components/layout/AppFooter';
 import { WhatsappGatewaySettings } from '@/src/components/integrations/WhatsappGatewaySettings';
+import { EmailGatewaySettings } from '@/src/components/integrations/EmailGatewaySettings';
 import { useAccountStore } from '@/src/store/useAccountStore';
 import { useUiStore } from '@/src/store/useThemeStore';
 import {
@@ -32,11 +36,19 @@ import {
   removeWorkspaceMember,
   reviewBatchApproval,
   updateWorkspaceMemberRole,
-  verifyCustomDomainDns,
 } from '@/src/lib/cloud/v3-service';
+import {
+  fetchCustomDomainConfig,
+  listWorkspaceAuditLogs,
+  logWorkspaceAuditEvent,
+  verifyCustomDomainDnsAndHttps,
+  type CustomDomainConfigInfo,
+} from '@/src/lib/cloud/v4-service';
 import type {
   BatchApprovalRequestRecord,
   CustomDomainRecord,
+  WorkspaceAuditAction,
+  WorkspaceAuditLogRecord,
   WorkspaceMemberRecord,
   WorkspaceRecord,
   WorkspaceRole,
@@ -46,7 +58,8 @@ interface TeamWorkspacePageProps {
   onNavigate: (path: string) => void;
 }
 
-type WorkspaceTab = 'members' | 'approvals' | 'domains' | 'whatsapp';
+type WorkspaceTab = 'members' | 'approvals' | 'domains' | 'whatsapp' | 'audit';
+type GatewaySubTab = 'whatsapp' | 'email';
 
 const ROLE_LABELS: Record<WorkspaceRole, string> = {
   owner: 'Pemilik (Owner)',
@@ -55,6 +68,27 @@ const ROLE_LABELS: Record<WorkspaceRole, string> = {
   operator: 'Operator Data',
   approver: 'Penyetuju (Approver)',
 };
+
+const AUDIT_ACTION_LABELS: Record<WorkspaceAuditAction, string> = {
+  gateway_updated: 'Gateway Diperbarui',
+  gateway_deleted: 'Gateway Dihapus',
+  batch_approved: 'Batch Disetujui',
+  batch_revision: 'Revisi Batch Diminta',
+  cert_revoked: 'Sertifikat Dicabut',
+  cert_restored: 'Sertifikat Dipulihkan',
+  cert_revised: 'Data Sertifikat Direvisi',
+  bulk_email_sent: 'Kirim Email Massal',
+  bulk_whatsapp_sent: 'Kirim WhatsApp Massal',
+  domain_verified: 'Domain Diverifikasi',
+};
+
+function formatAuditTimestamp(iso?: string): string {
+  if (!iso) return '-';
+  const d = new Date(iso);
+  if (Number.isNaN(d.getTime())) return iso.slice(0, 16).replace('T', ' ');
+  const pad = (n: number) => String(n).padStart(2, '0');
+  return `${d.getFullYear()}-${pad(d.getMonth() + 1)}-${pad(d.getDate())} ${pad(d.getHours())}:${pad(d.getMinutes())}`;
+}
 
 export function TeamWorkspacePage({ onNavigate }: TeamWorkspacePageProps) {
   const { user, profile, signInWithGoogle, getEffectiveTier } = useAccountStore();
@@ -86,19 +120,39 @@ export function TeamWorkspacePage({ onNavigate }: TeamWorkspacePageProps) {
   const [domains, setDomains] = useState<CustomDomainRecord[]>([]);
   const [newHostname, setNewHostname] = useState('');
   const [addingDomain, setAddingDomain] = useState(false);
+  const [domainConfig, setDomainConfig] = useState<CustomDomainConfigInfo>({
+    expectedCname: 'cname.vercel-dns.com',
+    isCustomConfigured: false,
+    optionalNote:
+      'Fitur custom domain bersifat opsional. Peserta tetap dapat menggunakan tautan verifikasi default.',
+  });
+  const [httpsStatusMap, setHttpsStatusMap] = useState<
+    Record<string, { reachable: boolean; status: number | null }>
+  >({});
+
+  // Gateway Sub-Tab
+  const [gatewaySubTab, setGatewaySubTab] = useState<GatewaySubTab>('whatsapp');
+
+  // Workspace Audit Log
+  const [auditLogs, setAuditLogs] = useState<WorkspaceAuditLogRecord[]>([]);
+  const [loadingAudit, setLoadingAudit] = useState(false);
+  const [auditActionFilter, setAuditActionFilter] = useState<string>('all');
+  const [auditSearch, setAuditSearch] = useState('');
 
   const loadAll = useCallback(async () => {
     if (!user || !isInstansi) return;
     setLoading(true);
     try {
-      const [wsList, aprList, domList] = await Promise.all([
+      const [wsList, aprList, domList, domCfg] = await Promise.all([
         listMyWorkspaces(user.uid, user.email),
         listWorkspaceApprovals(user.uid),
         listMyCustomDomains(user.uid),
+        fetchCustomDomainConfig(),
       ]);
       setWorkspaces(wsList);
       setApprovals(aprList);
       setDomains(domList);
+      setDomainConfig(domCfg);
       const current = activeWs ? wsList.find((w) => w.id === activeWs.id) ?? wsList[0] ?? null : wsList[0] ?? null;
       setActiveWs(current);
       if (current && current.ownerUid === user.uid) {
@@ -114,10 +168,33 @@ export function TeamWorkspacePage({ onNavigate }: TeamWorkspacePageProps) {
     }
   }, [user, isInstansi, activeWs, toast]);
 
+  const loadAuditLogs = useCallback(async () => {
+    if (!user || !isInstansi) return;
+    if (activeWs && activeWs.ownerUid !== user.uid) {
+      setAuditLogs([]);
+      return;
+    }
+    setLoadingAudit(true);
+    try {
+      const logs = await listWorkspaceAuditLogs(user.uid, activeWs?.id, 120);
+      setAuditLogs(logs);
+    } catch {
+      setAuditLogs([]);
+    } finally {
+      setLoadingAudit(false);
+    }
+  }, [user, isInstansi, activeWs]);
+
   useEffect(() => {
     void loadAll();
     // eslint-disable-next-line react-hooks/exhaustive-deps
   }, [user?.uid, isInstansi]);
+
+  useEffect(() => {
+    if (tab === 'audit') {
+      void loadAuditLogs();
+    }
+  }, [tab, activeWs?.id, loadAuditLogs]);
 
   const handleCreateWorkspace = async () => {
     if (!user || !newWsName.trim()) return;
@@ -206,6 +283,17 @@ export function TeamWorkspacePage({ onNavigate }: TeamWorkspacePageProps) {
         reviewNote: reviewNotes[approval.id],
       });
       setApprovals((prev) => prev.map((a) => (a.id === updated.id ? updated : a)));
+      void logWorkspaceAuditEvent({
+        workspaceId: approval.workspaceId || activeWs?.id,
+        ownerUid: approval.ownerUid || activeWs?.ownerUid,
+        actorUid: user.uid,
+        actorName: profile?.displayName || user.displayName || 'Approver',
+        action: decision === 'approved' ? 'batch_approved' : 'batch_revision',
+        targetLabel: approval.eventTitle,
+        detail:
+          reviewNotes[approval.id]?.trim() ||
+          `${approval.recipientCount} peserta · ${decision === 'approved' ? 'Disetujui' : 'Perlu revisi'}`,
+      });
       toast(
         decision === 'approved'
           ? 'Batch sertifikat disetujui untuk diterbitkan.'
@@ -241,11 +329,31 @@ export function TeamWorkspacePage({ onNavigate }: TeamWorkspacePageProps) {
   const handleVerifyDomain = async (domain: CustomDomainRecord) => {
     setBusyId(domain.id);
     try {
-      const res = await verifyCustomDomainDns(domain);
+      const res = await verifyCustomDomainDnsAndHttps(domain);
       setDomains((prev) => prev.map((d) => (d.id === res.domain.id ? res.domain : d)));
+      setHttpsStatusMap((prev) => ({
+        ...prev,
+        [domain.id]: { reachable: res.httpsReachable, status: res.httpsStatus },
+      }));
+      if (res.expectedCname) {
+        setDomainConfig((prev) => ({ ...prev, expectedCname: res.expectedCname }));
+      }
+      if (res.verified && user) {
+        void logWorkspaceAuditEvent({
+          workspaceId: domain.workspaceId || activeWs?.id,
+          ownerUid: domain.ownerUid,
+          actorUid: user.uid,
+          actorName: profile?.displayName || user.displayName || 'Pemilik',
+          action: 'domain_verified',
+          targetLabel: domain.hostname,
+          detail: res.httpsReachable
+            ? `DNS & HTTPS aktif (${res.httpsStatus ?? 200})`
+            : 'DNS terverifikasi · HTTPS belum merespons',
+        });
+      }
       toast(res.message, res.verified ? 'success' : 'info');
     } catch (err) {
-      toast(err instanceof Error ? err.message : 'Gagal memeriksa DNS.', 'error');
+      toast(err instanceof Error ? err.message : 'Gagal memeriksa DNS & HTTPS.', 'error');
     } finally {
       setBusyId(null);
     }
@@ -265,6 +373,20 @@ export function TeamWorkspacePage({ onNavigate }: TeamWorkspacePageProps) {
   };
 
   const pendingApprovalsCount = approvals.filter((a) => a.status === 'pending_approval').length;
+
+  const filteredAuditLogs = useMemo(() => {
+    const q = auditSearch.trim().toLowerCase();
+    return auditLogs.filter((entry) => {
+      if (auditActionFilter !== 'all' && entry.action !== auditActionFilter) return false;
+      if (!q) return true;
+      return (
+        (entry.targetLabel || '').toLowerCase().includes(q) ||
+        (entry.actorName || '').toLowerCase().includes(q) ||
+        (entry.detail || '').toLowerCase().includes(q) ||
+        AUDIT_ACTION_LABELS[entry.action].toLowerCase().includes(q)
+      );
+    });
+  }, [auditLogs, auditActionFilter, auditSearch]);
 
   return (
     <div className="flex min-h-screen flex-col bg-[#F6F6F4] text-zinc-900 dark:bg-[#0D1015] dark:text-zinc-100">
@@ -314,7 +436,7 @@ export function TeamWorkspacePage({ onNavigate }: TeamWorkspacePageProps) {
           </div>
         ) : (
           <div className="mt-6 space-y-6">
-            {/* Clean 3-Tab Switcher */}
+            {/* Workspace Tab Switcher */}
             <div className="flex flex-wrap gap-2 border-b border-zinc-200 pb-3 dark:border-zinc-800">
               {(
                 [
@@ -325,7 +447,8 @@ export function TeamWorkspacePage({ onNavigate }: TeamWorkspacePageProps) {
                     CheckSquare,
                   ],
                   ['domains', `Domain Verifikasi (${domains.length})`, Globe],
-                  ['whatsapp', 'Gateway WhatsApp', MessageSquare],
+                  ['whatsapp', 'Gateway WA & Email', MessageSquare],
+                  ['audit', 'Audit Log', ClipboardList],
                 ] as const
               ).map(([key, label, Icon]) => (
                 <button
@@ -632,18 +755,185 @@ export function TeamWorkspacePage({ onNavigate }: TeamWorkspacePageProps) {
                 {!activeWs ? (
                   <div className="rounded-xl border border-zinc-200 bg-white p-10 text-center text-xs text-zinc-500 dark:border-zinc-800 dark:bg-zinc-900">
                     Buat ruang kerja terlebih dahulu di tab Anggota &amp; Peran untuk mengatur
-                    gateway WhatsApp tim.
+                    gateway WhatsApp &amp; Email tim.
                   </div>
                 ) : (
-                  <WhatsappGatewaySettings
-                    scope="workspace"
-                    scopeId={activeWs.id}
-                    ownerUid={activeWs.ownerUid}
-                    heading={`Gateway WhatsApp · ${activeWs.name}`}
-                    description="Pemilik ruang kerja mengatur token sekali saja. Seluruh operator tim dapat mengirim sertifikat massal memakai gateway ini tanpa pernah melihat token asli."
-                    canEdit={activeWs.ownerUid === user.uid}
-                  />
+                  <div className="space-y-5">
+                    <div className="inline-flex rounded-xl bg-zinc-200/70 p-1 dark:bg-zinc-900">
+                      <button
+                        type="button"
+                        onClick={() => setGatewaySubTab('whatsapp')}
+                        className={`inline-flex h-9 items-center gap-2 rounded-lg px-4 text-xs font-semibold transition-colors ${
+                          gatewaySubTab === 'whatsapp'
+                            ? 'bg-white text-zinc-900 shadow-sm dark:bg-zinc-800 dark:text-zinc-100'
+                            : 'text-zinc-600 hover:text-zinc-900 dark:text-zinc-400 dark:hover:text-zinc-100'
+                        }`}
+                      >
+                        <MessageSquare className="h-3.5 w-3.5" />
+                        <span>WhatsApp Gateway</span>
+                      </button>
+                      <button
+                        type="button"
+                        onClick={() => setGatewaySubTab('email')}
+                        className={`inline-flex h-9 items-center gap-2 rounded-lg px-4 text-xs font-semibold transition-colors ${
+                          gatewaySubTab === 'email'
+                            ? 'bg-white text-zinc-900 shadow-sm dark:bg-zinc-800 dark:text-zinc-100'
+                            : 'text-zinc-600 hover:text-zinc-900 dark:text-zinc-400 dark:hover:text-zinc-100'
+                        }`}
+                      >
+                        <Mail className="h-3.5 w-3.5" />
+                        <span>Email Gateway</span>
+                      </button>
+                    </div>
+
+                    {gatewaySubTab === 'whatsapp' ? (
+                      <WhatsappGatewaySettings
+                        scope="workspace"
+                        scopeId={activeWs.id}
+                        ownerUid={activeWs.ownerUid}
+                        heading={`Gateway WhatsApp · ${activeWs.name}`}
+                        description="Pemilik ruang kerja mengatur token sekali saja. Seluruh operator tim dapat mengirim sertifikat massal memakai gateway ini tanpa pernah melihat token asli."
+                        canEdit={activeWs.ownerUid === user.uid}
+                      />
+                    ) : (
+                      <EmailGatewaySettings
+                        scope="workspace"
+                        scopeId={activeWs.id}
+                        ownerUid={activeWs.ownerUid}
+                        heading={`Gateway Email · ${activeWs.name}`}
+                        description="Konfigurasi SMTP, Resend, atau Brevo sekali untuk seluruh operator tim. Kredensial terenkripsi AES-256-GCM di server dan tidak pernah ditampilkan kembali."
+                        canEdit={activeWs.ownerUid === user.uid}
+                      />
+                    )}
+                  </div>
                 )}
+              </div>
+            ) : tab === 'audit' ? (
+              <div className="space-y-5">
+                {workspaces.length > 1 && (
+                  <div className="flex flex-wrap items-center gap-2">
+                    <span className="text-xs font-semibold text-zinc-500">Pilih Ruang Kerja:</span>
+                    {workspaces.map((ws) => (
+                      <button
+                        key={ws.id}
+                        type="button"
+                        onClick={() => setActiveWs(ws)}
+                        className={`h-8 rounded-lg border px-3 text-xs font-semibold transition-colors ${
+                          activeWs?.id === ws.id
+                            ? 'border-indigo-600 bg-indigo-50 text-indigo-700 dark:border-indigo-400 dark:bg-indigo-950/30 dark:text-indigo-300'
+                            : 'border-zinc-200 bg-white text-zinc-700 hover:bg-zinc-50 dark:border-zinc-800 dark:bg-zinc-900 dark:text-zinc-300'
+                        }`}
+                      >
+                        {ws.name}
+                      </button>
+                    ))}
+                  </div>
+                )}
+
+                <div className="rounded-xl border border-zinc-200 bg-white p-5 dark:border-zinc-800 dark:bg-zinc-900">
+                  <div className="flex flex-wrap items-start justify-between gap-3 border-b border-zinc-200 pb-4 dark:border-zinc-800">
+                    <div>
+                      <h2 className="text-sm font-semibold">
+                        Audit Log Aktivitas Ruang Kerja
+                        {activeWs ? ` · ${activeWs.name}` : ''}
+                      </h2>
+                      <p className="mt-0.5 text-xs text-zinc-500">
+                        Jejak kronologis permanen (append-only) untuk perubahan gateway,
+                        persetujuan batch, revisi/pencabutan sertifikat, pengiriman massal, dan
+                        verifikasi domain.
+                      </p>
+                    </div>
+                    <button
+                      type="button"
+                      disabled={loadingAudit}
+                      onClick={() => void loadAuditLogs()}
+                      className="inline-flex h-9 items-center gap-1.5 rounded-lg border border-zinc-200 px-3 text-xs font-semibold text-zinc-700 hover:bg-zinc-50 disabled:opacity-50 dark:border-zinc-700 dark:text-zinc-200 dark:hover:bg-zinc-800"
+                    >
+                      <RefreshCw className={`h-3.5 w-3.5 ${loadingAudit ? 'animate-spin' : ''}`} />
+                      <span>Segarkan</span>
+                    </button>
+                  </div>
+
+                  {activeWs && activeWs.ownerUid !== user.uid ? (
+                    <div className="py-12 text-center text-xs text-zinc-500">
+                      Audit log lengkap hanya dapat dilihat oleh pemilik ruang kerja (Owner).
+                    </div>
+                  ) : (
+                    <>
+                      <div className="mt-4 flex flex-col gap-2 sm:flex-row">
+                        <div className="relative flex-1">
+                          <Search className="pointer-events-none absolute top-1/2 left-3 h-3.5 w-3.5 -translate-y-1/2 text-zinc-400" />
+                          <input
+                            type="text"
+                            value={auditSearch}
+                            onChange={(e) => setAuditSearch(e.target.value)}
+                            placeholder="Cari target, pelaku, atau detail aktivitas..."
+                            className="h-9 w-full rounded-lg border border-zinc-200 bg-white pr-3 pl-9 text-xs focus:border-indigo-500 focus:outline-none dark:border-zinc-700 dark:bg-zinc-950"
+                          />
+                        </div>
+                        <select
+                          value={auditActionFilter}
+                          onChange={(e) => setAuditActionFilter(e.target.value)}
+                          className="h-9 rounded-lg border border-zinc-200 bg-white px-3 text-xs dark:border-zinc-700 dark:bg-zinc-950"
+                        >
+                          <option value="all">Semua Aktivitas</option>
+                          <option value="gateway_updated">Gateway Diperbarui</option>
+                          <option value="gateway_deleted">Gateway Dihapus</option>
+                          <option value="batch_approved">Persetujuan Batch</option>
+                          <option value="batch_revision">Revisi Batch</option>
+                          <option value="cert_revised">Revisi Sertifikat</option>
+                          <option value="cert_revoked">Pencabutan Sertifikat</option>
+                          <option value="cert_restored">Pemulihan Sertifikat</option>
+                          <option value="bulk_email_sent">Kirim Email Massal</option>
+                          <option value="bulk_whatsapp_sent">Kirim WhatsApp Massal</option>
+                          <option value="domain_verified">Verifikasi Domain</option>
+                        </select>
+                      </div>
+
+                      {loadingAudit ? (
+                        <div className="flex justify-center py-12">
+                          <Loader2 className="h-6 w-6 animate-spin text-indigo-600" />
+                        </div>
+                      ) : filteredAuditLogs.length === 0 ? (
+                        <div className="py-12 text-center text-xs text-zinc-500">
+                          {auditLogs.length === 0
+                            ? 'Belum ada catatan aktivitas untuk ruang kerja ini.'
+                            : 'Tidak ada catatan aktivitas yang sesuai dengan filter.'}
+                        </div>
+                      ) : (
+                        <div className="mt-4 divide-y divide-zinc-200 text-xs dark:divide-zinc-800">
+                          {filteredAuditLogs.map((entry) => (
+                            <div
+                              key={entry.id}
+                              className="flex flex-col gap-1 py-3 sm:flex-row sm:items-baseline sm:justify-between sm:gap-4"
+                            >
+                              <div className="min-w-0 flex-1">
+                                <div className="flex flex-wrap items-center gap-x-2 gap-y-0.5">
+                                  <span className="font-semibold text-zinc-900 dark:text-zinc-100">
+                                    {AUDIT_ACTION_LABELS[entry.action] || entry.action}
+                                  </span>
+                                  <span aria-hidden="true" className="text-zinc-400">
+                                    ·
+                                  </span>
+                                  <span className="text-zinc-700 dark:text-zinc-300">
+                                    {entry.targetLabel}
+                                  </span>
+                                </div>
+                                <div className="mt-0.5 text-[11px] text-zinc-500 dark:text-zinc-400">
+                                  Oleh {entry.actorName}
+                                  {entry.detail ? ` · ${entry.detail}` : ''}
+                                </div>
+                              </div>
+                              <div className="shrink-0 font-mono text-[11px] text-zinc-500 tabular-nums dark:text-zinc-400">
+                                {formatAuditTimestamp(entry.createdAt)}
+                              </div>
+                            </div>
+                          ))}
+                        </div>
+                      )}
+                    </>
+                  )}
+                </div>
               </div>
             ) : (
               <div className="space-y-5">
@@ -653,6 +943,12 @@ export function TeamWorkspacePage({ onNavigate }: TeamWorkspacePageProps) {
                     Gunakan subdomain resmi seperti{' '}
                     <code className="font-mono">sertifikat.instansi.ac.id</code> pada kode QR &amp;
                     tautan Portal Klaim Anda.
+                  </p>
+                  <p className="mt-1.5 text-[11px] text-zinc-500 dark:text-zinc-400">
+                    {domainConfig.optionalNote} Target CNAME server saat ini:{' '}
+                    <code className="font-mono text-zinc-800 dark:text-zinc-200">
+                      {domainConfig.expectedCname}
+                    </code>
                   </p>
                   <div className="mt-3 flex flex-col gap-2 sm:flex-row">
                     <input
@@ -676,128 +972,148 @@ export function TeamWorkspacePage({ onNavigate }: TeamWorkspacePageProps) {
 
                 {domains.length > 0 && (
                   <div className="space-y-4">
-                    {domains.map((dom) => (
-                      <div
-                        key={dom.id}
-                        className="rounded-xl border border-zinc-200 bg-white p-5 text-xs dark:border-zinc-800 dark:bg-zinc-900"
-                      >
-                        <div className="flex flex-wrap items-center justify-between gap-2 border-b border-zinc-200 pb-3 dark:border-zinc-800">
-                          <div className="flex items-center gap-2">
-                            <ShieldCheck
-                              className={`h-4 w-4 ${
-                                dom.dnsStatus === 'verified'
-                                  ? 'text-emerald-600'
-                                  : dom.dnsStatus === 'failed'
-                                  ? 'text-red-500'
-                                  : 'text-amber-500'
-                              }`}
-                            />
-                            <span className="font-mono text-sm font-bold">{dom.hostname}</span>
-                            <span
-                              className={`text-[11px] font-semibold ${
-                                dom.dnsStatus === 'verified'
-                                  ? 'text-emerald-600 dark:text-emerald-400'
-                                  : dom.dnsStatus === 'failed'
-                                  ? 'text-red-600 dark:text-red-400'
-                                  : 'text-amber-600 dark:text-amber-400'
-                              }`}
-                            >
-                              {dom.dnsStatus === 'verified'
-                                ? 'Terverifikasi'
-                                : dom.dnsStatus === 'failed'
-                                ? 'Belum Cocok'
-                                : 'Menunggu DNS'}
-                            </span>
-                          </div>
-                          <div className="flex items-center gap-2">
-                            <button
-                              type="button"
-                              disabled={busyId === dom.id}
-                              onClick={() => void handleVerifyDomain(dom)}
-                              className="inline-flex h-8 items-center gap-1.5 rounded-lg bg-indigo-600 px-3 text-xs font-semibold text-white hover:bg-indigo-700 disabled:opacity-50"
-                            >
-                              <RefreshCw
-                                className={`h-3.5 w-3.5 ${busyId === dom.id ? 'animate-spin' : ''}`}
+                    {domains.map((dom) => {
+                      const httpsInfo = httpsStatusMap[dom.id];
+                      return (
+                        <div
+                          key={dom.id}
+                          className="rounded-xl border border-zinc-200 bg-white p-5 text-xs dark:border-zinc-800 dark:bg-zinc-900"
+                        >
+                          <div className="flex flex-wrap items-center justify-between gap-2 border-b border-zinc-200 pb-3 dark:border-zinc-800">
+                            <div className="flex flex-wrap items-center gap-x-2 gap-y-1">
+                              <ShieldCheck
+                                className={`h-4 w-4 ${
+                                  dom.dnsStatus === 'verified'
+                                    ? 'text-emerald-600'
+                                    : dom.dnsStatus === 'failed'
+                                    ? 'text-red-500'
+                                    : 'text-amber-500'
+                                }`}
                               />
-                              <span>Cek Verifikasi DNS</span>
-                            </button>
-                            <button
-                              type="button"
-                              disabled={busyId === dom.id}
-                              onClick={() => void handleDeleteDomain(dom.id)}
-                              className="flex h-8 w-8 items-center justify-center rounded-lg border border-red-200 text-red-600 hover:bg-red-50 dark:border-red-900/50"
-                            >
-                              <Trash2 className="h-3.5 w-3.5" />
-                            </button>
-                          </div>
-                        </div>
-
-                        <div className="mt-3 grid grid-cols-1 gap-3 sm:grid-cols-2">
-                          <div className="rounded-lg bg-zinc-50 p-3 dark:bg-zinc-950">
-                            <div className="font-semibold text-zinc-700 dark:text-zinc-300">
-                              1. Record CNAME
-                            </div>
-                            <div className="mt-1 font-mono text-[11px] text-zinc-500">
-                              Host: <span className="text-zinc-900 dark:text-zinc-100">{dom.hostname}</span>
-                            </div>
-                            <div className="mt-0.5 flex items-center justify-between font-mono text-[11px] text-zinc-500">
-                              <span>
-                                Target:{' '}
-                                <span className="text-zinc-900 dark:text-zinc-100">
-                                  cname.vercel-dns.com
-                                </span>
+                              <span className="font-mono text-sm font-bold">{dom.hostname}</span>
+                              <span
+                                className={`text-[11px] font-semibold ${
+                                  dom.dnsStatus === 'verified'
+                                    ? 'text-emerald-600 dark:text-emerald-400'
+                                    : dom.dnsStatus === 'failed'
+                                    ? 'text-red-600 dark:text-red-400'
+                                    : 'text-amber-600 dark:text-amber-400'
+                                }`}
+                              >
+                                {dom.dnsStatus === 'verified'
+                                  ? 'Terverifikasi'
+                                  : dom.dnsStatus === 'failed'
+                                  ? 'Belum Cocok'
+                                  : 'Menunggu DNS'}
                               </span>
+                              {httpsInfo && (
+                                <span
+                                  className={`text-[11px] ${
+                                    httpsInfo.reachable
+                                      ? 'font-medium text-emerald-600 dark:text-emerald-400'
+                                      : 'text-zinc-500 dark:text-zinc-400'
+                                  }`}
+                                >
+                                  ·{' '}
+                                  {httpsInfo.reachable
+                                    ? `HTTPS Aktif${httpsInfo.status ? ` (${httpsInfo.status})` : ''}`
+                                    : 'HTTPS Belum Merespons'}
+                                </span>
+                              )}
+                            </div>
+                            <div className="flex items-center gap-2">
                               <button
                                 type="button"
-                                onClick={() => {
-                                  void navigator.clipboard.writeText('cname.vercel-dns.com');
-                                  toast('Target CNAME disalin.', 'success');
-                                }}
-                                className="text-indigo-600 hover:underline"
+                                disabled={busyId === dom.id}
+                                onClick={() => void handleVerifyDomain(dom)}
+                                className="inline-flex h-8 items-center gap-1.5 rounded-lg bg-indigo-600 px-3 text-xs font-semibold text-white hover:bg-indigo-700 disabled:opacity-50"
                               >
-                                <Copy className="h-3 w-3" />
+                                <RefreshCw
+                                  className={`h-3.5 w-3.5 ${busyId === dom.id ? 'animate-spin' : ''}`}
+                                />
+                                <span>Cek DNS &amp; HTTPS</span>
+                              </button>
+                              <button
+                                type="button"
+                                disabled={busyId === dom.id}
+                                onClick={() => void handleDeleteDomain(dom.id)}
+                                className="flex h-8 w-8 items-center justify-center rounded-lg border border-red-200 text-red-600 hover:bg-red-50 dark:border-red-900/50"
+                              >
+                                <Trash2 className="h-3.5 w-3.5" />
                               </button>
                             </div>
                           </div>
 
-                          <div className="rounded-lg bg-zinc-50 p-3 dark:bg-zinc-950">
-                            <div className="font-semibold text-zinc-700 dark:text-zinc-300">
-                              2. Record TXT Verifikasi
-                            </div>
-                            <div className="mt-1 break-all font-mono text-[11px] text-zinc-500">
-                              Host:{' '}
-                              <span className="text-zinc-900 dark:text-zinc-100">
-                                _mycerticraft-verify.{dom.hostname}
-                              </span>
-                            </div>
-                            <div className="mt-0.5 flex items-center justify-between gap-2 font-mono text-[11px] text-zinc-500">
-                              <span className="break-all">
-                                Value:{' '}
+                          <div className="mt-3 grid grid-cols-1 gap-3 sm:grid-cols-2">
+                            <div className="rounded-lg bg-zinc-50 p-3 dark:bg-zinc-950">
+                              <div className="font-semibold text-zinc-700 dark:text-zinc-300">
+                                1. Record CNAME
+                              </div>
+                              <div className="mt-1 font-mono text-[11px] text-zinc-500">
+                                Host:{' '}
                                 <span className="text-zinc-900 dark:text-zinc-100">
-                                  {dom.txtToken}
+                                  {dom.hostname}
                                 </span>
-                              </span>
-                              <button
-                                type="button"
-                                onClick={() => {
-                                  void navigator.clipboard.writeText(dom.txtToken);
-                                  toast('Token TXT disalin.', 'success');
-                                }}
-                                className="shrink-0 text-indigo-600 hover:underline"
-                              >
-                                <Copy className="h-3 w-3" />
-                              </button>
+                              </div>
+                              <div className="mt-0.5 flex items-center justify-between font-mono text-[11px] text-zinc-500">
+                                <span>
+                                  Target:{' '}
+                                  <span className="text-zinc-900 dark:text-zinc-100">
+                                    {domainConfig.expectedCname}
+                                  </span>
+                                </span>
+                                <button
+                                  type="button"
+                                  onClick={() => {
+                                    void navigator.clipboard.writeText(domainConfig.expectedCname);
+                                    toast('Target CNAME disalin.', 'success');
+                                  }}
+                                  className="text-indigo-600 hover:underline"
+                                >
+                                  <Copy className="h-3 w-3" />
+                                </button>
+                              </div>
+                            </div>
+
+                            <div className="rounded-lg bg-zinc-50 p-3 dark:bg-zinc-950">
+                              <div className="font-semibold text-zinc-700 dark:text-zinc-300">
+                                2. Record TXT Verifikasi
+                              </div>
+                              <div className="mt-1 break-all font-mono text-[11px] text-zinc-500">
+                                Host:{' '}
+                                <span className="text-zinc-900 dark:text-zinc-100">
+                                  _mycerticraft-verify.{dom.hostname}
+                                </span>
+                              </div>
+                              <div className="mt-0.5 flex items-center justify-between gap-2 font-mono text-[11px] text-zinc-500">
+                                <span className="break-all">
+                                  Value:{' '}
+                                  <span className="text-zinc-900 dark:text-zinc-100">
+                                    {dom.txtToken}
+                                  </span>
+                                </span>
+                                <button
+                                  type="button"
+                                  onClick={() => {
+                                    void navigator.clipboard.writeText(dom.txtToken);
+                                    toast('Token TXT disalin.', 'success');
+                                  }}
+                                  className="shrink-0 text-indigo-600 hover:underline"
+                                >
+                                  <Copy className="h-3 w-3" />
+                                </button>
+                              </div>
                             </div>
                           </div>
-                        </div>
 
-                        {dom.lastCheckMessage && (
-                          <p className="mt-3 text-[11px] text-zinc-600 dark:text-zinc-400">
-                            Status pengecekan terakhir: {dom.lastCheckMessage}
-                          </p>
-                        )}
-                      </div>
-                    ))}
+                          {dom.lastCheckMessage && (
+                            <p className="mt-3 text-[11px] text-zinc-600 dark:text-zinc-400">
+                              Status pengecekan terakhir: {dom.lastCheckMessage}
+                            </p>
+                          )}
+                        </div>
+                      );
+                    })}
                   </div>
                 )}
               </div>

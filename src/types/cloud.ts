@@ -349,8 +349,18 @@ export interface IssuedCertificateRecord {
   recipientEmail?: string;
   lastDeliveredAt?: string;
   publicValues?: Record<string, string>;
+  revisionCount?: number;
+  lastRevisedAt?: string;
+  revisionHistory?: CertificateRevisionEntry[];
   createdAt: string;
   updatedAt: string;
+}
+
+export interface CertificateRevisionEntry {
+  at: string;
+  byName: string;
+  note: string;
+  changes: string[];
 }
 
 export interface PortalLookupRecord {
@@ -580,4 +590,62 @@ export interface WhatsappIntegrationRecord {
   providers: Partial<Record<WhatsappGatewayProvider, EncryptedWhatsappProviderConfig>>;
   updatedAt: string;
 }
+
+// ============================================================================
+// BYOK EMAIL GATEWAY INTEGRATIONS (AES-256-GCM SERVER-ENCRYPTED)
+// ============================================================================
+
+export type EmailGatewayProvider = 'smtp' | 'resend' | 'brevo';
+
+export interface EncryptedEmailProviderConfig {
+  ciphertext: string;
+  maskedHint: string;
+  fromName: string;
+  fromEmail: string;
+  smtpHost?: string;
+  smtpPort?: number;
+  configuredAt: string;
+  lastTestedAt?: string;
+  lastTestStatus?: 'ok' | 'failed';
+  lastTestMessage?: string;
+}
+
+export interface EmailIntegrationRecord {
+  id: string; // user_${uid} | ws_${workspaceId}
+  scope: WhatsappIntegrationScope;
+  ownerUid: string;
+  workspaceId?: string;
+  defaultProvider?: EmailGatewayProvider;
+  providers: Partial<Record<EmailGatewayProvider, EncryptedEmailProviderConfig>>;
+  updatedAt: string;
+}
+
+// ============================================================================
+// WORKSPACE AUDIT LOGS (APPEND-ONLY)
+// ============================================================================
+
+export type WorkspaceAuditAction =
+  | 'gateway_updated'
+  | 'gateway_deleted'
+  | 'batch_approved'
+  | 'batch_revision'
+  | 'cert_revoked'
+  | 'cert_restored'
+  | 'cert_revised'
+  | 'bulk_email_sent'
+  | 'bulk_whatsapp_sent'
+  | 'domain_verified';
+
+export interface WorkspaceAuditLogRecord {
+  id: string;
+  workspaceId: string;
+  ownerUid: string;
+  actorUid: string;
+  actorName: string;
+  action: WorkspaceAuditAction;
+  targetLabel: string;
+  detail?: string;
+  createdAt: string;
+}
+
 

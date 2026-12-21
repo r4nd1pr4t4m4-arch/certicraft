@@ -398,7 +398,8 @@ service cloud.firestore {
         'status', 'revokedReason', 'revokedAt', 'allowPdfDownload',
         'scanCount', 'downloadCount', 'lastScannedAt', 'lastDownloadedAt',
         'deliveryStatus', 'deliveryChannel', 'recipientPhone', 'recipientEmail',
-        'lastDeliveredAt', 'publicValues', 'createdAt', 'updatedAt'
+        'lastDeliveredAt', 'publicValues', 'revisionCount', 'lastRevisedAt', 'revisionHistory',
+        'createdAt', 'updatedAt'
       ]) &&
       isValidId(data.code) && data.code.size() <= 64 &&
       isValidId(data.batchId) &&
@@ -425,6 +426,9 @@ service cloud.firestore {
       (!('recipientEmail' in data) || (data.recipientEmail is string && data.recipientEmail.size() <= 160)) &&
       (!('lastDeliveredAt' in data) || isValidIso(data.lastDeliveredAt)) &&
       (!('publicValues' in data) || data.publicValues is map) &&
+      (!('revisionCount' in data) || (data.revisionCount is number && data.revisionCount >= 0 && data.revisionCount <= 1000)) &&
+      (!('lastRevisedAt' in data) || isValidIso(data.lastRevisedAt)) &&
+      (!('revisionHistory' in data) || (data.revisionHistory is list && data.revisionHistory.size() <= 20)) &&
       isValidIso(data.createdAt) &&
       isValidIso(data.updatedAt);
     }
@@ -679,6 +683,63 @@ service cloud.firestore {
         (!('wablas' in data.providers) || isValidWhatsappIntegrationProvider(data.providers.wablas)) &&
         (!('meta_cloud' in data.providers) || isValidWhatsappIntegrationProvider(data.providers.meta_cloud)) &&
         isValidIso(data.updatedAt);
+    }
+
+    function isValidEmailIntegrationProvider(p) {
+      return p is map &&
+        p.keys().hasAll(['ciphertext', 'maskedHint', 'fromName', 'fromEmail', 'configuredAt']) &&
+        p.keys().hasOnly([
+          'ciphertext', 'maskedHint', 'fromName', 'fromEmail',
+          'smtpHost', 'smtpPort', 'configuredAt', 'lastTestedAt', 'lastTestStatus', 'lastTestMessage'
+        ]) &&
+        p.ciphertext is string && p.ciphertext.size() >= 16 && p.ciphertext.size() <= 4096 &&
+        p.maskedHint is string && p.maskedHint.size() >= 1 && p.maskedHint.size() <= 24 &&
+        p.fromName is string && p.fromName.size() >= 1 && p.fromName.size() <= 120 &&
+        p.fromEmail is string && p.fromEmail.size() >= 3 && p.fromEmail.size() <= 160 &&
+        (!('smtpHost' in p) || (p.smtpHost is string && p.smtpHost.size() <= 160)) &&
+        (!('smtpPort' in p) || (p.smtpPort is number && p.smtpPort >= 1 && p.smtpPort <= 65535)) &&
+        isValidIso(p.configuredAt) &&
+        (!('lastTestedAt' in p) || isValidIso(p.lastTestedAt)) &&
+        (!('lastTestStatus' in p) || p.lastTestStatus in ['ok', 'failed']) &&
+        (!('lastTestMessage' in p) || (p.lastTestMessage is string && p.lastTestMessage.size() <= 200));
+    }
+
+    function isValidEmailIntegration(data) {
+      return data.keys().hasAll(['id', 'scope', 'ownerUid', 'providers', 'updatedAt']) &&
+        data.keys().hasOnly(['id', 'scope', 'ownerUid', 'workspaceId', 'defaultProvider', 'providers', 'updatedAt']) &&
+        isValidId(data.id) &&
+        data.scope in ['user', 'workspace'] &&
+        isValidId(data.ownerUid) &&
+        (!('workspaceId' in data) || isValidId(data.workspaceId)) &&
+        (!('defaultProvider' in data) || data.defaultProvider in ['smtp', 'resend', 'brevo']) &&
+        data.providers is map &&
+        data.providers.keys().hasOnly(['smtp', 'resend', 'brevo']) &&
+        (!('smtp' in data.providers) || isValidEmailIntegrationProvider(data.providers.smtp)) &&
+        (!('resend' in data.providers) || isValidEmailIntegrationProvider(data.providers.resend)) &&
+        (!('brevo' in data.providers) || isValidEmailIntegrationProvider(data.providers.brevo)) &&
+        isValidIso(data.updatedAt);
+    }
+
+    function isValidWorkspaceAuditLog(data) {
+      return data.keys().hasAll([
+        'id', 'workspaceId', 'ownerUid', 'actorUid', 'actorName', 'action', 'targetLabel', 'createdAt'
+      ]) &&
+      data.keys().hasOnly([
+        'id', 'workspaceId', 'ownerUid', 'actorUid', 'actorName', 'action', 'targetLabel', 'detail', 'createdAt'
+      ]) &&
+      isValidId(data.id) &&
+      isValidId(data.workspaceId) &&
+      isValidId(data.ownerUid) &&
+      isValidId(data.actorUid) &&
+      data.actorName is string && data.actorName.size() >= 1 && data.actorName.size() <= 120 &&
+      data.action in [
+        'gateway_updated', 'gateway_deleted', 'batch_approved', 'batch_revision',
+        'cert_revoked', 'cert_restored', 'cert_revised',
+        'bulk_email_sent', 'bulk_whatsapp_sent', 'domain_verified'
+      ] &&
+      data.targetLabel is string && data.targetLabel.size() >= 1 && data.targetLabel.size() <= 200 &&
+      (!('detail' in data) || (data.detail is string && data.detail.size() <= 400)) &&
+      isValidIso(data.createdAt);
     }
 
     function isValidTemplatePurchase(data) {
@@ -1630,6 +1691,87 @@ service cloud.firestore {
       allow delete: if isValidId(integrationId) && (
         (isVerifiedUser() && resource.data.ownerUid == request.auth.uid) || isAdmin()
       );
+    }
+
+    match /emailIntegrations/{integrationId} {
+      allow get: if isSignedIn() && isValidId(integrationId) && (
+        resource == null ||
+        resource.data.ownerUid == request.auth.uid ||
+        (
+          resource.data.scope == 'workspace' &&
+          'workspaceId' in resource.data &&
+          request.auth.token.email is string &&
+          exists(/databases/$(database)/documents/workspaces/$(resource.data.workspaceId)) &&
+          request.auth.token.email in get(/databases/$(database)/documents/workspaces/$(resource.data.workspaceId)).data.memberEmails
+        ) ||
+        isAdmin()
+      );
+      allow list: if isSignedIn() && (resource.data.ownerUid == request.auth.uid || isAdmin());
+      allow create: if isValidId(integrationId) && isValidEmailIntegration(incoming()) &&
+        incoming().id == integrationId && (
+          isAdmin() ||
+          (
+            incoming().scope == 'user' &&
+            callerHasActivePaidPlan() &&
+            incoming().ownerUid == request.auth.uid &&
+            integrationId == ('user_' + request.auth.uid) &&
+            !('workspaceId' in incoming())
+          ) ||
+          (
+            incoming().scope == 'workspace' &&
+            callerHasInstitutionPlan() &&
+            incoming().ownerUid == request.auth.uid &&
+            'workspaceId' in incoming() &&
+            integrationId == ('ws_' + incoming().workspaceId) &&
+            exists(/databases/$(database)/documents/workspaces/$(incoming().workspaceId)) &&
+            get(/databases/$(database)/documents/workspaces/$(incoming().workspaceId)).data.ownerUid == request.auth.uid
+          )
+        );
+      allow update: if isValidId(integrationId) && isValidEmailIntegration(incoming()) &&
+        incoming().id == existing().id &&
+        incoming().scope == existing().scope &&
+        incoming().ownerUid == existing().ownerUid &&
+        incoming().get('workspaceId', '') == existing().get('workspaceId', '') && (
+          isAdmin() ||
+          (
+            existing().scope == 'user' &&
+            callerHasActivePaidPlan() &&
+            existing().ownerUid == request.auth.uid
+          ) ||
+          (
+            existing().scope == 'workspace' &&
+            callerHasInstitutionPlan() &&
+            existing().ownerUid == request.auth.uid &&
+            exists(/databases/$(database)/documents/workspaces/$(existing().workspaceId)) &&
+            get(/databases/$(database)/documents/workspaces/$(existing().workspaceId)).data.ownerUid == request.auth.uid
+          )
+        );
+      allow delete: if isValidId(integrationId) && (
+        (isVerifiedUser() && resource.data.ownerUid == request.auth.uid) || isAdmin()
+      );
+    }
+
+    match /workspaceAuditLogs/{logId} {
+      allow get, list: if isSignedIn() && (
+        resource.data.ownerUid == request.auth.uid ||
+        isAdmin()
+      );
+      allow create: if isValidId(logId) && isValidWorkspaceAuditLog(incoming()) &&
+        incoming().id == logId && (
+          isAdmin() ||
+          (
+            isVerifiedUser() &&
+            incoming().actorUid == request.auth.uid &&
+            exists(/databases/$(database)/documents/workspaces/$(incoming().workspaceId)) &&
+            incoming().ownerUid == get(/databases/$(database)/documents/workspaces/$(incoming().workspaceId)).data.ownerUid &&
+            (
+              get(/databases/$(database)/documents/workspaces/$(incoming().workspaceId)).data.ownerUid == request.auth.uid ||
+              (request.auth.token.email is string && request.auth.token.email in get(/databases/$(database)/documents/workspaces/$(incoming().workspaceId)).data.memberEmails)
+            )
+          )
+        );
+      allow update: if false;
+      allow delete: if isAdmin() && isValidId(logId);
     }
   }
 }

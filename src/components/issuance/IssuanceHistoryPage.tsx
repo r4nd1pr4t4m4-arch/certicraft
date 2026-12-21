@@ -12,11 +12,14 @@ import {
   Loader2,
   LogIn,
   MessageSquare,
+  Mail,
+  Plus,
 } from 'lucide-react';
 import { AppHeader } from '@/src/components/layout/AppHeader';
 import { AppFooter } from '@/src/components/layout/AppFooter';
 import { Modal } from '@/src/components/ui/Modal';
 import { WhatsappDeliveryModal } from '@/src/components/issuance/WhatsappDeliveryModal';
+import { EmailDeliveryModal } from '@/src/components/issuance/EmailDeliveryModal';
 import { useAccountStore } from '@/src/store/useAccountStore';
 import { useUiStore } from '@/src/store/useThemeStore';
 import type {
@@ -24,6 +27,7 @@ import type {
   IssuanceBatchRecord,
   IssuedCertificateRecord,
   PublicPortalRecord,
+  WorkspaceRecord,
 } from '@/src/types/cloud';
 import {
   deleteIssuanceBatch,
@@ -35,7 +39,11 @@ import {
 } from '@/src/lib/cloud/cloud-service';
 import { buildClaimUrl, buildVerifyUrl } from '@/src/lib/cloud/crypto-hash';
 import { downloadPublishedCertificatePdf } from '@/src/lib/cloud/portal-pdf';
-import { isCertificateExpired } from '@/src/lib/cloud/v3-service';
+import { isCertificateExpired, listMyWorkspaces } from '@/src/lib/cloud/v3-service';
+import {
+  logWorkspaceAuditEvent,
+  reviseIssuedCertificateWithHistory,
+} from '@/src/lib/cloud/v4-service';
 import { formatBytes } from '@/src/lib/storage';
 
 interface IssuanceHistoryPageProps {
@@ -50,29 +58,41 @@ const DELIVERY_LABELS: Record<DeliveryStatus, { label: string; className: string
 };
 
 export function IssuanceHistoryPage({ onNavigate }: IssuanceHistoryPageProps) {
-  const { user, signInWithGoogle, refreshAccount } = useAccountStore();
+  const { user, profile, signInWithGoogle, refreshAccount, getEffectiveTier } = useAccountStore();
   const { toast } = useUiStore();
+  const isPaid = (() => {
+    const t = getEffectiveTier();
+    return t === 'pro' || t === 'institution';
+  })();
 
   const [loading, setLoading] = useState(false);
   const [batches, setBatches] = useState<IssuanceBatchRecord[]>([]);
+  const [workspaces, setWorkspaces] = useState<WorkspaceRecord[]>([]);
   const [selectedBatch, setSelectedBatch] = useState<IssuanceBatchRecord | null>(null);
   const [selectedPortal, setSelectedPortal] = useState<PublicPortalRecord | null>(null);
   const [certs, setCerts] = useState<IssuedCertificateRecord[]>([]);
   const [loadingCerts, setLoadingCerts] = useState(false);
   const [certQuery, setCertQuery] = useState('');
 
-  // Edit modal
+  // Edit / Re-Issue modal
   const [editTarget, setEditTarget] = useState<IssuedCertificateRecord | null>(null);
   const [editName, setEditName] = useState('');
   const [editSerial, setEditSerial] = useState('');
+  const [editEmail, setEditEmail] = useState('');
+  const [editPhone, setEditPhone] = useState('');
+  const [editValidUntil, setEditValidUntil] = useState('');
+  const [editNote, setEditNote] = useState('');
+  const [editPublicFields, setEditPublicFields] = useState<Array<{ key: string; value: string }>>([]);
+  const [newPublicKey, setNewPublicKey] = useState('');
   const [savingEdit, setSavingEdit] = useState(false);
 
   // Revoke reason modal
   const [revokeTarget, setRevokeTarget] = useState<IssuedCertificateRecord | null>(null);
   const [revokeReason, setRevokeReason] = useState('');
 
-  // WhatsApp delivery modal
+  // Delivery modals
   const [waModalOpen, setWaModalOpen] = useState(false);
+  const [emailModalOpen, setEmailModalOpen] = useState(false);
 
   const [busyCode, setBusyCode] = useState<string | null>(null);
 
@@ -97,6 +117,13 @@ export function IssuanceHistoryPage({ onNavigate }: IssuanceHistoryPageProps) {
 
   useEffect(() => {
     void loadBatches();
+    if (user) {
+      void listMyWorkspaces(user.uid, user.email)
+        .then(setWorkspaces)
+        .catch(() => setWorkspaces([]));
+    } else {
+      setWorkspaces([]);
+    }
     // eslint-disable-next-line react-hooks/exhaustive-deps
   }, [user?.uid]);
 
@@ -137,18 +164,75 @@ export function IssuanceHistoryPage({ onNavigate }: IssuanceHistoryPageProps) {
     return { delivered, totalScans, totalDownloads, expiredCount };
   }, [certs]);
 
+  const openEditModal = (cert: IssuedCertificateRecord) => {
+    setEditTarget(cert);
+    setEditName(cert.recipientName);
+    setEditSerial(cert.serialNumber || '');
+    setEditEmail(cert.recipientEmail || '');
+    setEditPhone(cert.recipientPhone || '');
+    setEditValidUntil(cert.validUntil || '');
+    setEditNote('');
+    setNewPublicKey('');
+    setEditPublicFields(
+      Object.entries(cert.publicValues || {}).map(([key, value]) => ({
+        key,
+        value: String(value ?? ''),
+      }))
+    );
+  };
+
   const handleSaveEdit = async () => {
     if (!editTarget || !editName.trim()) return;
+    if (isPaid && !editNote.trim()) {
+      toast('Tuliskan catatan revisi singkat agar riwayat perubahan jelas.', 'error');
+      return;
+    }
     setSavingEdit(true);
     try {
-      const updated = await updateIssuedCertificate({
-        cert: editTarget,
-        newRecipientName: editName,
-        newSerialNumber: editSerial,
-      });
-      setCerts((prev) => prev.map((c) => (c.code === updated.code ? updated : c)));
-      setEditTarget(null);
-      toast('Data sertifikat & indeks pencarian portal diperbarui.', 'success');
+      const primaryWs = workspaces[0];
+      if (isPaid) {
+        const publicValues: Record<string, string> = {};
+        for (const row of editPublicFields) {
+          const k = row.key.trim();
+          if (k) publicValues[k] = row.value;
+        }
+        const { updated, changes } = await reviseIssuedCertificateWithHistory({
+          cert: editTarget,
+          actorName: profile?.displayName || user?.displayName || 'Pengelola',
+          note: editNote.trim(),
+          patch: {
+            recipientName: editName,
+            serialNumber: editSerial,
+            recipientEmail: editEmail,
+            recipientPhone: editPhone,
+            validUntil: editValidUntil,
+            publicValues: Object.keys(publicValues).length > 0 ? publicValues : editTarget.publicValues,
+          },
+        });
+        setCerts((prev) => prev.map((c) => (c.code === updated.code ? updated : c)));
+        if (primaryWs && user) {
+          await logWorkspaceAuditEvent({
+            workspaceId: primaryWs.id,
+            ownerUid: primaryWs.ownerUid,
+            actorUid: user.uid,
+            actorName: profile?.displayName || user.displayName || 'Pengelola',
+            action: 'cert_revised',
+            targetLabel: `${updated.code} · ${updated.recipientName}`,
+            detail: `${changes.join(', ')} — ${editNote.trim()}`,
+          });
+        }
+        setEditTarget(null);
+        toast(`Revisi ke-${updated.revisionCount ?? 1} tersimpan. QR & tautan verifikasi tetap sama.`, 'success');
+      } else {
+        const updated = await updateIssuedCertificate({
+          cert: editTarget,
+          newRecipientName: editName,
+          newSerialNumber: editSerial,
+        });
+        setCerts((prev) => prev.map((c) => (c.code === updated.code ? updated : c)));
+        setEditTarget(null);
+        toast('Data sertifikat & indeks pencarian portal diperbarui.', 'success');
+      }
     } catch (err) {
       toast(err instanceof Error ? err.message : 'Gagal menyimpan koreksi.', 'error');
     } finally {
@@ -160,15 +244,28 @@ export function IssuanceHistoryPage({ onNavigate }: IssuanceHistoryPageProps) {
     if (!selectedBatch) return;
     setBusyCode(cert.code);
     try {
+      const willRevoke = cert.status === 'active';
       const updated = await toggleRevokeCertificate({
         cert,
         batch: selectedBatch,
-        revoke: cert.status === 'active',
+        revoke: willRevoke,
         reason,
       });
       setCerts((prev) => prev.map((c) => (c.code === updated.code ? updated : c)));
       setRevokeTarget(null);
       setRevokeReason('');
+      const primaryWs = workspaces[0];
+      if (primaryWs && user) {
+        await logWorkspaceAuditEvent({
+          workspaceId: primaryWs.id,
+          ownerUid: primaryWs.ownerUid,
+          actorUid: user.uid,
+          actorName: profile?.displayName || user.displayName || 'Pengelola',
+          action: willRevoke ? 'cert_revoked' : 'cert_restored',
+          targetLabel: `${updated.code} · ${updated.recipientName}`,
+          detail: reason?.trim() || undefined,
+        });
+      }
       await loadBatches();
       toast(
         updated.status === 'revoked'
@@ -231,11 +328,11 @@ export function IssuanceHistoryPage({ onNavigate }: IssuanceHistoryPageProps) {
       <main className="mx-auto max-w-7xl px-4 py-8 sm:px-6 lg:px-8">
         <div className="border-b border-zinc-200 pb-5 dark:border-zinc-800">
           <h1 className="text-2xl font-bold tracking-tight sm:text-3xl">
-            Riwayat Terbit, Distribusi WhatsApp &amp; Portal Klaim
+            Riwayat Terbit, Distribusi &amp; Portal Klaim
           </h1>
           <p className="mt-1.5 text-sm text-zinc-600 dark:text-zinc-400">
-            Pantau status pengiriman, scan QR, unduhan peserta, kirim massal via WhatsApp, koreksi
-            data, atau cabut sertifikat secara real-time.
+            Pantau status pengiriman, scan QR, unduhan peserta, kirim massal via WhatsApp atau Email,
+            revisi data tanpa ubah QR, atau cabut sertifikat secara real-time.
           </p>
         </div>
 
@@ -355,7 +452,15 @@ export function IssuanceHistoryPage({ onNavigate }: IssuanceHistoryPageProps) {
                         className="inline-flex h-8 items-center gap-1.5 rounded-lg bg-emerald-600 px-3 text-xs font-semibold text-white hover:bg-emerald-700"
                       >
                         <MessageSquare className="h-3.5 w-3.5" />
-                        <span>Kirim WhatsApp</span>
+                        <span>Kirim WA</span>
+                      </button>
+                      <button
+                        type="button"
+                        onClick={() => setEmailModalOpen(true)}
+                        className="inline-flex h-8 items-center gap-1.5 rounded-lg border border-indigo-200 bg-indigo-50 px-3 text-xs font-semibold text-indigo-700 hover:bg-indigo-100 dark:border-indigo-900/50 dark:bg-indigo-950/40 dark:text-indigo-300"
+                      >
+                        <Mail className="h-3.5 w-3.5" />
+                        <span>Kirim Email</span>
                       </button>
                       <button
                         type="button"
@@ -476,6 +581,11 @@ export function IssuanceHistoryPage({ onNavigate }: IssuanceHistoryPageProps) {
                               <div className="mt-0.5 flex flex-wrap items-center gap-x-2 font-mono text-[11px] text-zinc-500 tabular-nums">
                                 <span>{cert.code}</span>
                                 {cert.serialNumber && <span>· {cert.serialNumber}</span>}
+                                {(cert.revisionCount || 0) > 0 && (
+                                  <span className="text-indigo-600 dark:text-indigo-400">
+                                    · Revisi ke-{cert.revisionCount}
+                                  </span>
+                                )}
                                 <span>· {cert.scanCount ?? 0} scan</span>
                                 <span>· {cert.downloadCount ?? 0} unduh</span>
                               </div>
@@ -498,15 +608,11 @@ export function IssuanceHistoryPage({ onNavigate }: IssuanceHistoryPageProps) {
                               </button>
                               <button
                                 type="button"
-                                onClick={() => {
-                                  setEditTarget(cert);
-                                  setEditName(cert.recipientName);
-                                  setEditSerial(cert.serialNumber || '');
-                                }}
+                                onClick={() => openEditModal(cert)}
                                 className="inline-flex h-8 items-center gap-1 rounded-md border border-zinc-200 px-2 text-[11px] font-medium hover:bg-zinc-50 dark:border-zinc-700"
                               >
                                 <Pencil className="h-3 w-3" />
-                                <span>Koreksi</span>
+                                <span>{isPaid ? 'Revisi' : 'Koreksi'}</span>
                               </button>
                               {selectedPortal?.templateSnapshot && (
                                 <button
@@ -563,13 +669,13 @@ export function IssuanceHistoryPage({ onNavigate }: IssuanceHistoryPageProps) {
 
       <AppFooter onNavigate={onNavigate} />
 
-      {/* Edit / Koreksi Modal */}
+      {/* Edit / Re-Issue Per Peserta Modal */}
       <Modal
         open={Boolean(editTarget)}
         onClose={() => setEditTarget(null)}
-        title="Koreksi Data Sertifikat"
-        subtitle={`Kode: ${editTarget?.code} — Perbaikan otomatis memperbarui halaman verifikasi dan pencarian Portal Peserta.`}
-        maxWidthClass="max-w-md"
+        title={isPaid ? 'Revisi / Re-Issue Data Sertifikat' : 'Koreksi Data Sertifikat'}
+        subtitle={`Kode: ${editTarget?.code} — Kode QR & tautan /verify/${editTarget?.code} tetap sama tanpa perlu mencetak ulang dari nol.`}
+        maxWidthClass="max-w-lg"
         footer={
           <>
             <button
@@ -581,36 +687,163 @@ export function IssuanceHistoryPage({ onNavigate }: IssuanceHistoryPageProps) {
             </button>
             <button
               type="button"
-              disabled={savingEdit || !editName.trim()}
+              disabled={savingEdit || !editName.trim() || (isPaid && !editNote.trim())}
               onClick={() => void handleSaveEdit()}
               className="h-9 rounded-lg bg-indigo-600 px-4 text-xs font-semibold text-white hover:bg-indigo-700 disabled:opacity-50"
             >
-              {savingEdit ? 'Menyimpan...' : 'Simpan Koreksi'}
+              {savingEdit ? 'Menyimpan...' : isPaid ? 'Simpan Revisi' : 'Simpan Koreksi'}
             </button>
           </>
         }
       >
         <div className="space-y-3 text-xs">
-          <label className="block space-y-1">
-            <span className="font-medium text-zinc-700 dark:text-zinc-300">Nama Penerima</span>
-            <input
-              type="text"
-              value={editName}
-              onChange={(e) => setEditName(e.target.value)}
-              className="h-9 w-full rounded-lg border border-zinc-200 bg-white px-3 dark:border-zinc-700 dark:bg-zinc-950"
-            />
-          </label>
-          <label className="block space-y-1">
-            <span className="font-medium text-zinc-700 dark:text-zinc-300">
-              Nomor Sertifikat (Opsional)
-            </span>
-            <input
-              type="text"
-              value={editSerial}
-              onChange={(e) => setEditSerial(e.target.value)}
-              className="h-9 w-full rounded-lg border border-zinc-200 bg-white px-3 font-mono dark:border-zinc-700 dark:bg-zinc-950"
-            />
-          </label>
+          <div className="grid grid-cols-1 gap-3 sm:grid-cols-2">
+            <label className="block space-y-1">
+              <span className="font-medium text-zinc-700 dark:text-zinc-300">Nama Penerima</span>
+              <input
+                type="text"
+                value={editName}
+                onChange={(e) => setEditName(e.target.value)}
+                className="h-9 w-full rounded-lg border border-zinc-200 bg-white px-3 dark:border-zinc-700 dark:bg-zinc-950"
+              />
+            </label>
+            <label className="block space-y-1">
+              <span className="font-medium text-zinc-700 dark:text-zinc-300">
+                Nomor Sertifikat (Opsional)
+              </span>
+              <input
+                type="text"
+                value={editSerial}
+                onChange={(e) => setEditSerial(e.target.value)}
+                className="h-9 w-full rounded-lg border border-zinc-200 bg-white px-3 font-mono dark:border-zinc-700 dark:bg-zinc-950"
+              />
+            </label>
+          </div>
+
+          {isPaid ? (
+            <>
+              <div className="grid grid-cols-1 gap-3 sm:grid-cols-3">
+                <label className="block space-y-1">
+                  <span className="font-medium text-zinc-700 dark:text-zinc-300">Email Peserta</span>
+                  <input
+                    type="email"
+                    value={editEmail}
+                    onChange={(e) => setEditEmail(e.target.value)}
+                    placeholder="nama@email.com"
+                    className="h-9 w-full rounded-lg border border-zinc-200 bg-white px-2.5 font-mono text-[11px] dark:border-zinc-700 dark:bg-zinc-950"
+                  />
+                </label>
+                <label className="block space-y-1">
+                  <span className="font-medium text-zinc-700 dark:text-zinc-300">Nomor WA</span>
+                  <input
+                    type="tel"
+                    value={editPhone}
+                    onChange={(e) => setEditPhone(e.target.value)}
+                    placeholder="0812xxx"
+                    className="h-9 w-full rounded-lg border border-zinc-200 bg-white px-2.5 font-mono text-[11px] dark:border-zinc-700 dark:bg-zinc-950"
+                  />
+                </label>
+                <label className="block space-y-1">
+                  <span className="font-medium text-zinc-700 dark:text-zinc-300">Berlaku Hingga</span>
+                  <input
+                    type="date"
+                    value={editValidUntil}
+                    onChange={(e) => setEditValidUntil(e.target.value)}
+                    className="h-9 w-full rounded-lg border border-zinc-200 bg-white px-2 font-mono text-[11px] dark:border-zinc-700 dark:bg-zinc-950"
+                  />
+                </label>
+              </div>
+
+              <div className="space-y-2 border-t border-zinc-200 pt-3 dark:border-zinc-800">
+                <div className="flex items-center justify-between">
+                  <span className="font-medium text-zinc-700 dark:text-zinc-300">
+                    Data Publik / Transkrip JP (Opsional)
+                  </span>
+                </div>
+                {editPublicFields.length > 0 && (
+                  <div className="space-y-2">
+                    {editPublicFields.map((row, idx) => (
+                      <div key={row.key} className="grid grid-cols-12 gap-2">
+                        <input
+                          type="text"
+                          value={row.key}
+                          readOnly
+                          className="col-span-4 h-8 rounded-md border border-zinc-200 bg-zinc-50 px-2 font-mono text-[11px] text-zinc-600 dark:border-zinc-700 dark:bg-zinc-900 dark:text-zinc-300"
+                        />
+                        <input
+                          type="text"
+                          value={row.value}
+                          onChange={(e) =>
+                            setEditPublicFields((prev) =>
+                              prev.map((item, i) =>
+                                i === idx ? { ...item, value: e.target.value } : item
+                              )
+                            )
+                          }
+                          className="col-span-8 h-8 rounded-md border border-zinc-200 bg-white px-2 text-[11px] dark:border-zinc-700 dark:bg-zinc-950"
+                        />
+                      </div>
+                    ))}
+                  </div>
+                )}
+                <div className="flex gap-2">
+                  <input
+                    type="text"
+                    value={newPublicKey}
+                    onChange={(e) => setNewPublicKey(e.target.value)}
+                    placeholder="Tambah variabel (mis. transkrip atau predikat)"
+                    className="h-8 flex-1 rounded-md border border-zinc-200 bg-white px-2.5 font-mono text-[11px] dark:border-zinc-700 dark:bg-zinc-950"
+                  />
+                  <button
+                    type="button"
+                    onClick={() => {
+                      const k = newPublicKey.trim();
+                      if (!k || editPublicFields.some((f) => f.key === k)) return;
+                      setEditPublicFields((prev) => [...prev, { key: k, value: '' }]);
+                      setNewPublicKey('');
+                    }}
+                    className="inline-flex h-8 items-center gap-1 rounded-md border border-zinc-200 px-2.5 text-[11px] font-semibold hover:bg-zinc-50 dark:border-zinc-700"
+                  >
+                    <Plus className="h-3 w-3" />
+                    <span>Tambah</span>
+                  </button>
+                </div>
+              </div>
+
+              <label className="block space-y-1 border-t border-zinc-200 pt-3 dark:border-zinc-800">
+                <span className="font-medium text-zinc-700 dark:text-zinc-300">
+                  Catatan Revisi (wajib, tercatat di riwayat verifikasi)
+                </span>
+                <input
+                  type="text"
+                  value={editNote}
+                  onChange={(e) => setEditNote(e.target.value)}
+                  placeholder="Contoh: Perbaikan ejaan gelar dan nilai praktik"
+                  className="h-9 w-full rounded-lg border border-zinc-200 bg-white px-3 dark:border-zinc-700 dark:bg-zinc-950"
+                />
+              </label>
+
+              {editTarget?.revisionHistory && editTarget.revisionHistory.length > 0 && (
+                <div className="rounded-lg bg-zinc-50 p-2.5 text-[11px] text-zinc-600 dark:bg-zinc-950 dark:text-zinc-400">
+                  <div className="font-semibold text-zinc-700 dark:text-zinc-200">
+                    Riwayat Revisi ({editTarget.revisionCount ?? editTarget.revisionHistory.length})
+                  </div>
+                  <ul className="mt-1 space-y-1">
+                    {editTarget.revisionHistory.slice(0, 3).map((h, i) => (
+                      <li key={i} className="font-mono text-[10px]">
+                        {h.at.slice(0, 10)} · {h.byName}: {h.note}
+                      </li>
+                    ))}
+                  </ul>
+                </div>
+              )}
+            </>
+          ) : (
+            <p className="rounded-lg bg-zinc-50 p-2.5 text-[11px] leading-relaxed text-zinc-600 dark:bg-zinc-950 dark:text-zinc-400">
+              Upgrade ke paket <strong>Pro atau Instansi</strong> untuk membuka revisi penuh per
+              peserta (ubah email, WA, masa berlaku, nilai/transkrip JP, dan catatan riwayat revisi).
+            </p>
+          )}
         </div>
       </Modal>
 
@@ -667,6 +900,25 @@ export function IssuanceHistoryPage({ onNavigate }: IssuanceHistoryPageProps) {
               prev.map((c) =>
                 c.code === certCode
                   ? { ...c, deliveryStatus: 'sent', deliveryChannel: 'whatsapp' }
+                  : c
+              )
+            );
+          }}
+        />
+      )}
+
+      {/* Email Mass Delivery Modal */}
+      {selectedBatch && (
+        <EmailDeliveryModal
+          open={emailModalOpen}
+          onClose={() => setEmailModalOpen(false)}
+          batch={selectedBatch}
+          certificates={certs}
+          onCertificateUpdated={(certCode) => {
+            setCerts((prev) =>
+              prev.map((c) =>
+                c.code === certCode
+                  ? { ...c, deliveryStatus: 'sent', deliveryChannel: 'email' }
                   : c
               )
             );

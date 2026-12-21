@@ -53,6 +53,12 @@ export function syncTemplateVariables(
           if (!detected.has(tag.key)) detected.set(tag.key, { raw: tag.raw, isImage: false });
         }
       } else if (el.type === 'table') {
+        if (el.dynamicMode === 'transcript' && el.dataKey) {
+          const tKey = normalizeVariableKey(el.dataKey);
+          if (tKey && !detected.has(tKey)) {
+            detected.set(tKey, { raw: el.dataKey, isImage: false });
+          }
+        }
         for (const row of el.cells) {
           for (const cell of row) {
             for (const tag of extractTagsFromString(cell)) {
@@ -162,6 +168,10 @@ export function getActiveVariableKeys(template: TemplateRecord): Set<string> {
       } else if (el.type === 'qr') {
         extractTagsFromString(el.content).forEach((t) => keys.add(t.key));
       } else if (el.type === 'table') {
+        if (el.dynamicMode === 'transcript' && el.dataKey) {
+          const tKey = normalizeVariableKey(el.dataKey);
+          if (tKey) keys.add(tKey);
+        }
         el.cells.forEach((row) =>
           row.forEach((cell) => extractTagsFromString(cell).forEach((t) => keys.add(t.key)))
         );

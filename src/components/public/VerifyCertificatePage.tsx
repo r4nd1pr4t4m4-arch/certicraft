@@ -9,6 +9,9 @@ import {
   SearchX,
   ArrowLeft,
   Linkedin,
+  History,
+  ChevronDown,
+  ChevronUp,
 } from 'lucide-react';
 import { BrandLogo } from '@/src/components/ui/BrandLogo';
 import { useUiStore } from '@/src/store/useThemeStore';
@@ -34,6 +37,7 @@ export function VerifyCertificatePage({ code, onNavigate }: VerifyCertificatePag
   const [cert, setCert] = useState<IssuedCertificateRecord | null>(null);
   const [portal, setPortal] = useState<PublicPortalRecord | null>(null);
   const [downloading, setDownloading] = useState(false);
+  const [showRevisionLog, setShowRevisionLog] = useState(false);
 
   useEffect(() => {
     let active = true;
@@ -58,6 +62,38 @@ export function VerifyCertificatePage({ code, onNavigate }: VerifyCertificatePag
       active = false;
     };
   }, [code]);
+
+  useEffect(() => {
+    if (!cert) return;
+    const prevTitle = document.title;
+    const title =
+      cert.status === 'revoked'
+        ? `Sertifikat Dicabut: ${cert.recipientName} — ${cert.issuerName}`
+        : `Sertifikat Terverifikasi: ${cert.recipientName} — ${cert.eventTitle}`;
+    const desc =
+      cert.status === 'revoked'
+        ? `Sertifikat atas nama ${cert.recipientName} (${cert.code}) berstatus dicabut oleh ${cert.issuerName}.`
+        : `Sertifikat resmi atas nama ${cert.recipientName} untuk ${cert.eventTitle} oleh ${cert.issuerName} (Kode: ${cert.code}).`;
+    document.title = title;
+
+    const setMeta = (attr: 'property' | 'name', key: string, value: string) => {
+      let el = document.querySelector(`meta[${attr}="${key}"]`);
+      if (!el) {
+        el = document.createElement('meta');
+        el.setAttribute(attr, key);
+        document.head.appendChild(el);
+      }
+      el.setAttribute('content', value);
+    };
+    setMeta('name', 'description', desc);
+    setMeta('property', 'og:title', title);
+    setMeta('property', 'og:description', desc);
+    setMeta('name', 'twitter:title', title);
+    setMeta('name', 'twitter:description', desc);
+    return () => {
+      document.title = prevTitle;
+    };
+  }, [cert]);
 
   const handleDownloadPdf = async () => {
     if (!cert || !portal) return;
@@ -231,6 +267,43 @@ export function VerifyCertificatePage({ code, onNavigate }: VerifyCertificatePag
                     <dd className="mt-0.5 font-mono text-red-600 tabular-nums dark:text-red-400">
                       {cert.revokedAt.slice(0, 10)}
                     </dd>
+                  </div>
+                )}
+                {(cert.revisionCount || 0) > 0 && (
+                  <div className="sm:col-span-2 border-t border-zinc-100 pt-3 dark:border-zinc-800">
+                    <button
+                      type="button"
+                      onClick={() => setShowRevisionLog((v) => !v)}
+                      className="inline-flex items-center gap-1.5 text-xs text-zinc-600 hover:text-indigo-600 dark:text-zinc-400 dark:hover:text-indigo-400"
+                    >
+                      <History className="h-3.5 w-3.5" />
+                      <span className="tabular-nums">
+                        Diperbarui {cert.lastRevisedAt ? cert.lastRevisedAt.slice(0, 10) : '-'} ·
+                        Revisi ke-{cert.revisionCount}
+                      </span>
+                      {showRevisionLog ? (
+                        <ChevronUp className="h-3.5 w-3.5" />
+                      ) : (
+                        <ChevronDown className="h-3.5 w-3.5" />
+                      )}
+                    </button>
+                    {showRevisionLog && cert.revisionHistory && cert.revisionHistory.length > 0 && (
+                      <div className="mt-2 divide-y divide-zinc-200 rounded-lg bg-zinc-50 px-3 py-1 text-[11px] dark:divide-zinc-800 dark:bg-zinc-950">
+                        {cert.revisionHistory.map((h, i) => (
+                          <div key={i} className="py-2">
+                            <div className="font-mono text-[10px] text-zinc-500 tabular-nums">
+                              {h.at.slice(0, 10)} · {h.byName}
+                            </div>
+                            <div className="mt-0.5 text-zinc-700 dark:text-zinc-300">{h.note}</div>
+                            {h.changes.length > 0 && (
+                              <div className="mt-0.5 text-[10px] text-zinc-500">
+                                Perubahan: {h.changes.join(', ')}
+                              </div>
+                            )}
+                          </div>
+                        ))}
+                      </div>
+                    )}
                   </div>
                 )}
               </dl>

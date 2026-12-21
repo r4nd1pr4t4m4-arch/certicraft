@@ -656,6 +656,38 @@
         "updatedAt": { "type": "string", "maxLength": 64 }
       },
       "required": ["id", "scope", "ownerUid", "providers", "updatedAt"]
+    },
+    "EmailIntegration": {
+      "title": "EmailIntegration",
+      "description": "Server-encrypted (AES-256-GCM) BYOK Email Gateway credentials (SMTP, Resend, Brevo) scoped to a Pro/Institution user or an Institution workspace.",
+      "type": "object",
+      "properties": {
+        "id": { "type": "string", "maxLength": 128 },
+        "scope": { "type": "string", "enum": ["user", "workspace"] },
+        "ownerUid": { "type": "string", "maxLength": 128 },
+        "workspaceId": { "type": "string", "maxLength": 128 },
+        "defaultProvider": { "type": "string", "enum": ["smtp", "resend", "brevo"] },
+        "providers": { "type": "object" },
+        "updatedAt": { "type": "string", "maxLength": 64 }
+      },
+      "required": ["id", "scope", "ownerUid", "providers", "updatedAt"]
+    },
+    "WorkspaceAuditLog": {
+      "title": "WorkspaceAuditLog",
+      "description": "Append-only institutional workspace activity log for governance and compliance.",
+      "type": "object",
+      "properties": {
+        "id": { "type": "string", "maxLength": 128 },
+        "workspaceId": { "type": "string", "maxLength": 128 },
+        "ownerUid": { "type": "string", "maxLength": 128 },
+        "actorUid": { "type": "string", "maxLength": 128 },
+        "actorName": { "type": "string", "maxLength": 120 },
+        "action": { "type": "string", "enum": ["gateway_updated", "gateway_deleted", "batch_approved", "batch_revision", "cert_revoked", "cert_restored", "cert_revised", "bulk_email_sent", "bulk_whatsapp_sent", "domain_verified"] },
+        "targetLabel": { "type": "string", "maxLength": 200 },
+        "detail": { "type": "string", "maxLength": 400 },
+        "createdAt": { "type": "string", "maxLength": 64 }
+      },
+      "required": ["id", "workspaceId", "ownerUid", "actorUid", "actorName", "action", "targetLabel", "createdAt"]
     }
   },
   "firestore": {
@@ -782,6 +814,14 @@
     "/whatsappIntegrations/{integrationId}": {
       "schema": { "$ref": "#/entities/WhatsappIntegration" },
       "description": "Server-encrypted BYOK WhatsApp gateway credentials per user or workspace."
+    },
+    "/emailIntegrations/{integrationId}": {
+      "schema": { "$ref": "#/entities/EmailIntegration" },
+      "description": "Server-encrypted BYOK Email gateway credentials per user or workspace."
+    },
+    "/workspaceAuditLogs/{logId}": {
+      "schema": { "$ref": "#/entities/WorkspaceAuditLog" },
+      "description": "Append-only activity logs for institutional team workspaces."
     }
   }
 }

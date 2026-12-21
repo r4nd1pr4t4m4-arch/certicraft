@@ -12,6 +12,8 @@ import {
   AlertTriangle,
 } from 'lucide-react';
 import { useUiStore } from '@/src/store/useThemeStore';
+import { useAccountStore } from '@/src/store/useAccountStore';
+import { logWorkspaceAuditEvent } from '@/src/lib/cloud/v4-service';
 import {
   deleteWhatsappProviderConfig,
   fetchWhatsappGatewayStatus,
@@ -97,6 +99,7 @@ export function WhatsappGatewaySettings({
   onChanged,
 }: WhatsappGatewaySettingsProps) {
   const { toast } = useUiStore();
+  const { user, profile } = useAccountStore();
   const [activeProvider, setActiveProvider] = useState<WhatsappGatewayProvider>('fonnte');
   const [loading, setLoading] = useState(true);
   const [status, setStatus] = useState<WhatsappGatewayStatus>({
@@ -204,6 +207,17 @@ export function WhatsappGatewaySettings({
       setShowToken(false);
       setTestFeedback(null);
       onChanged?.(next);
+      if (scope === 'workspace' && user) {
+        void logWorkspaceAuditEvent({
+          workspaceId: scopeId,
+          ownerUid,
+          actorUid: user.uid,
+          actorName: profile?.displayName || user.displayName || user.email || 'Pemilik',
+          action: 'gateway_updated',
+          targetLabel: `WhatsApp · ${providerMeta.label}`,
+          detail: savedConfig ? 'Token gateway diperbarui.' : 'Token gateway baru disimpan.',
+        });
+      }
       toast(`Kredensial ${providerMeta.label} terenkripsi dan tersimpan aman.`, 'success');
     } catch (err) {
       toast(err instanceof Error ? err.message : 'Gagal menyimpan kredensial.', 'error');
@@ -222,6 +236,17 @@ export function WhatsappGatewaySettings({
       });
       setIntegration(next);
       onChanged?.(next);
+      if (scope === 'workspace' && user) {
+        void logWorkspaceAuditEvent({
+          workspaceId: scopeId,
+          ownerUid,
+          actorUid: user.uid,
+          actorName: profile?.displayName || user.displayName || user.email || 'Pemilik',
+          action: 'gateway_updated',
+          targetLabel: `WhatsApp · ${providerMeta.label}`,
+          detail: 'Dijadikan penyedia default tim.',
+        });
+      }
       toast(`${providerMeta.label} dijadikan penyedia default.`, 'success');
     } catch (err) {
       toast(err instanceof Error ? err.message : 'Gagal mengubah penyedia default.', 'error');
@@ -242,6 +267,17 @@ export function WhatsappGatewaySettings({
       setConfirmDelete(false);
       setTestFeedback(null);
       onChanged?.(next);
+      if (scope === 'workspace' && user) {
+        void logWorkspaceAuditEvent({
+          workspaceId: scopeId,
+          ownerUid,
+          actorUid: user.uid,
+          actorName: profile?.displayName || user.displayName || user.email || 'Pemilik',
+          action: 'gateway_deleted',
+          targetLabel: `WhatsApp · ${providerMeta.label}`,
+          detail: 'Kredensial gateway dihapus dari ruang kerja.',
+        });
+      }
       toast(`Kredensial ${providerMeta.label} berhasil dihapus.`, 'info');
     } catch (err) {
       toast(err instanceof Error ? err.message : 'Gagal menghapus kredensial.', 'error');
