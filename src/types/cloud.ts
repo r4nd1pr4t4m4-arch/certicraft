@@ -41,6 +41,16 @@ export interface PricingConfig {
   paidTemplateMaxPriceIdr: number;
   // Fase 3: Pencairan Komisi Kreator
   minCreatorPayoutIdr?: number;
+  // Fitur Hapus Background Pas Foto (AI Lokal Browser) & Add-On Kuota Permanen
+  proDailyBgQuota?: number;
+  proMonthlyBgQuota?: number;
+  instDailyBgQuota?: number;
+  instMonthlyBgQuota?: number;
+  bgAddonPricePerQuotaIdr?: number;
+  bgAddonBlock10Idr?: number;
+  bgAddonBlock50Idr?: number;
+  bgAddonBlock100Idr?: number;
+  bgAddonMaxPurchaseQuota?: number;
   updatedAt: string;
 }
 
@@ -81,6 +91,15 @@ export const DEFAULT_PRICING_CONFIG: PricingConfig = {
   paidTemplateMinPriceIdr: 5000,
   paidTemplateMaxPriceIdr: 100000,
   minCreatorPayoutIdr: 50000,
+  proDailyBgQuota: 5,
+  proMonthlyBgQuota: 100,
+  instDailyBgQuota: 12,
+  instMonthlyBgQuota: 250,
+  bgAddonPricePerQuotaIdr: 1000,
+  bgAddonBlock10Idr: 7500,
+  bgAddonBlock50Idr: 40000,
+  bgAddonBlock100Idr: 85000,
+  bgAddonMaxPurchaseQuota: 150,
   updatedAt: new Date().toISOString(),
 };
 
@@ -129,6 +148,12 @@ export interface SubscriptionRecord {
   adminBonusMb: number;
   monthlyIssuedCount: number;
   monthlyIssuedPeriod: string; // YYYY-MM
+  // Kuota Hapus Background Pas Foto (Pro / Instansi + Add-On Permanen maks 150)
+  bgAddonQuotaRemaining?: number;
+  bgDailyUsedCount?: number;
+  bgDailyUsedDate?: string; // YYYY-MM-DD (WIB UTC+7)
+  bgMonthlyUsedCount?: number;
+  bgMonthlyUsedPeriod?: string; // YYYY-MM (WIB UTC+7)
   activatedVia: 'free' | 'voucher' | 'wallet' | 'manual_admin' | 'midtrans';
   lastVoucherCode?: string;
   updatedAt: string;
@@ -212,6 +237,7 @@ export interface CouponRecord {
 export type PaymentOrderKind =
   | 'subscription'
   | 'storage_addon'
+  | 'bg_quota_addon'
   | 'wallet_topup'
   | 'template_purchase';
 
@@ -224,6 +250,7 @@ export interface PaymentRequestRecord {
   targetTier?: 'none' | 'pro' | 'institution';
   billingCycle?: BillingCycle;
   addonMb?: number;
+  addonBgQuota?: number;
   publicTemplateId?: string;
   publicTemplateTitle?: string;
   creatorUid?: string;
@@ -233,6 +260,7 @@ export interface PaymentRequestRecord {
   couponDiscountIdr?: number;
   totalDiscountIdr?: number;
   walletUsedIdr: number;
+  uniqueCodeIdr?: number;
   finalPayableIdr: number;
   method: 'midtrans' | 'manual_transfer' | 'wallet';
   status: 'pending' | 'approved' | 'rejected';

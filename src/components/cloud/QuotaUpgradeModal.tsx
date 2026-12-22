@@ -10,7 +10,9 @@ export type UpgradeReason =
   | 'free_daily_limit'
   | 'bulk_locked'
   | 'cloud_full'
-  | 'publish_locked';
+  | 'publish_locked'
+  | 'photo_bg_locked'
+  | 'bg_quota_exhausted';
 
 interface QuotaUpgradeModalProps {
   reason: UpgradeReason | null;
@@ -80,6 +82,20 @@ export function QuotaUpgradeModal({
       body: 'Anda masih dapat mengedit template lokal di browser dan mengekspor cadangan .certpack. Untuk kembali menyimpan ke Cloud, hapus template/batch lama, perpanjang paket, atau beli Add-On Kuota Permanen.',
       showLogin: false,
       cta: 'Kelola Paket & Add-On Kuota',
+    },
+    photo_bg_locked: {
+      title: 'Hapus Background AI & Ganti Warna Latar Khusus Pro & Instansi',
+      subtitle: 'Tersedia otomatis langsung di modal Edit Foto dengan pemrosesan privat di browser.',
+      body: `Pelanggan Pro mendapatkan kuota ${pricing.proDailyBgQuota ?? 5} foto/hari (${pricing.proMonthlyBgQuota ?? 100}/bulan), sedangkan Instansi/Percetakan mendapatkan ${pricing.instDailyBgQuota ?? 12} foto/hari (${pricing.instMonthlyBgQuota ?? 250}/bulan), plus opsi ganti warna pasfoto (Merah, Biru, Putih, Abu, Transparan, atau Kustom) secara instan.`,
+      showLogin: false,
+      cta: 'Aktifkan Paket Pro / Instansi',
+    },
+    bg_quota_exhausted: {
+      title: 'Kuota Hapus Background Habis',
+      subtitle: 'Kuota harian/bulanan paket Anda telah terpakai penuh dan saldo Add-On 0.',
+      body: `Tunggu reset harian pukul 00:00 WIB atau beli Add-On Kuota Hapus Background permanen mulai ${formatIdr(pricing.bgAddonPricePerQuotaIdr ?? 1000)}/kuota (paket hemat +10 Rp ${(pricing.bgAddonBlock10Idr ?? 7500).toLocaleString('id-ID')}, +50 Rp ${(pricing.bgAddonBlock50Idr ?? 40000).toLocaleString('id-ID')}, +100 Rp ${(pricing.bgAddonBlock100Idr ?? 85000).toLocaleString('id-ID')}, maks. saldo ${pricing.bgAddonMaxPurchaseQuota ?? 150} kuota) yang bebas batas harian dan tidak hangus saat ganti bulan.`,
+      showLogin: false,
+      cta: 'Beli Add-On Hapus Background',
     },
   };
 
@@ -152,8 +168,8 @@ export function QuotaUpgradeModal({
               </span>
             </div>
             <div className="mt-1.5 text-[11px] text-zinc-500 dark:text-zinc-400">
-              Ekspor Massal · {pricing.proCloudStorageMb} MB Cloud · {pricing.proMonthlyCertQuota}{' '}
-              QR/bln
+              Ekspor Massal · {pricing.proCloudStorageMb} MB Cloud · Hapus BG{' '}
+              {pricing.proDailyBgQuota ?? 5}/hr ({pricing.proMonthlyBgQuota ?? 100}/bln)
             </div>
           </div>
           <div className="rounded-lg border border-zinc-200 p-3 dark:border-zinc-800">
@@ -172,8 +188,8 @@ export function QuotaUpgradeModal({
               </span>
             </div>
             <div className="mt-1.5 text-[11px] text-zinc-500 dark:text-zinc-400">
-              Branding Logo · 1 GB Cloud · {pricing.instMonthlyCertQuota.toLocaleString('id-ID')}{' '}
-              QR/bln
+              Branding Logo · 1 GB Cloud · Hapus BG {pricing.instDailyBgQuota ?? 12}/hr (
+              {pricing.instMonthlyBgQuota ?? 250}/bln)
             </div>
           </div>
         </div>

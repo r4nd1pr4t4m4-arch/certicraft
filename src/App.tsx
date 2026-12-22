@@ -4,6 +4,9 @@ import { useAccountStore } from '@/src/store/useAccountStore';
 import { ErrorBoundary } from '@/src/components/ui/ErrorBoundary';
 import { DashboardPage } from '@/src/components/dashboard/DashboardPage';
 import { EditorPage } from '@/src/components/editor/EditorPage';
+import { CalendarEditorPage } from '@/src/components/tools/CalendarEditorPage';
+import { PhotoLayoutEditorPage } from '@/src/components/tools/PhotoLayoutEditorPage';
+import { ToolAuthGate } from '@/src/components/tools/ToolAuthGate';
 import { PricingPage } from '@/src/components/billing/PricingPage';
 import { WalletReferralPage } from '@/src/components/billing/WalletReferralPage';
 import { IssuanceHistoryPage } from '@/src/components/issuance/IssuanceHistoryPage';
@@ -28,6 +31,8 @@ type AppRoute =
   | { page: 'team' }
   | { page: 'integrations' }
   | { page: 'editor'; templateId: string }
+  | { page: 'calendar_editor'; templateId: string }
+  | { page: 'photo_editor'; templateId: string }
   | { page: 'pricing' }
   | { page: 'wallet' }
   | { page: 'history' }
@@ -46,6 +51,16 @@ function parseRouteFromLocation(): AppRoute {
   const editorMatch = /^\/editor\/([^/]+)$/.exec(path);
   if (editorMatch?.[1]) {
     return { page: 'editor', templateId: decodeURIComponent(editorMatch[1]) };
+  }
+
+  const calendarMatch = /^\/kalender\/([^/]+)$/.exec(path);
+  if (calendarMatch?.[1]) {
+    return { page: 'calendar_editor', templateId: decodeURIComponent(calendarMatch[1]) };
+  }
+
+  const photoMatch = /^\/foto\/([^/]+)$/.exec(path);
+  if (photoMatch?.[1]) {
+    return { page: 'photo_editor', templateId: decodeURIComponent(photoMatch[1]) };
   }
 
   const verifyMatch = /^\/verify\/([^/]+)$/.exec(path);
@@ -134,6 +149,22 @@ export default function App() {
           onBackDashboard={navigateToDashboard}
           onNavigate={navigate}
         />
+      ) : route.page === 'calendar_editor' ? (
+        <ToolAuthGate kind="calendar" onBackDashboard={navigateToDashboard}>
+          <CalendarEditorPage
+            templateId={route.templateId}
+            onBackDashboard={navigateToDashboard}
+            onNavigate={navigate}
+          />
+        </ToolAuthGate>
+      ) : route.page === 'photo_editor' ? (
+        <ToolAuthGate kind="photo_layout" onBackDashboard={navigateToDashboard}>
+          <PhotoLayoutEditorPage
+            templateId={route.templateId}
+            onBackDashboard={navigateToDashboard}
+            onNavigate={navigate}
+          />
+        </ToolAuthGate>
       ) : route.page === 'gallery' ? (
         <PublicGalleryPage onOpenEditor={navigateToEditor} onNavigate={navigate} />
       ) : route.page === 'creator' ? (

@@ -15,6 +15,7 @@ import {
   handleMidtransVerifyStatus,
   handleMidtransWebhook,
   handleOgVerifyCard,
+  handlePhotoBgQuota,
   handleSheetsFetchCsv,
   handleWhatsappEncrypt,
   handleWhatsappSend,
@@ -94,6 +95,9 @@ async function startServer() {
   });
   app.get('/api/og/verify-card', (req, res) => {
     void handleOgVerifyCard(req, res);
+  });
+  app.post('/api/photo/bg-quota', (req, res) => {
+    void handlePhotoBgQuota(req, res);
   });
 
   const httpServer = http.createServer(app);

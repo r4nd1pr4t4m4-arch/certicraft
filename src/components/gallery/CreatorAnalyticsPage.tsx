@@ -23,8 +23,11 @@ import type {
   CreatorPayoutRecord,
   CreatorPayoutStatus,
   PublicTemplateRecord,
+  ReferralRecord,
 } from '@/src/types/cloud';
 import { formatIdr } from '@/src/lib/cloud/pricing-engine';
+import { fetchUserReferrals } from '@/src/lib/cloud/cloud-service';
+import { evaluateCreatorPayoutEligibility } from '@/src/lib/cloud/payout-eligibility';
 import { listCreatorPublicTemplates } from '@/src/lib/cloud/public-gallery-service';
 import { listMyCreatorPayouts, requestCreatorPayout } from '@/src/lib/cloud/v3-service';
 
@@ -88,6 +91,7 @@ export function CreatorAnalyticsPage({ onNavigate }: CreatorAnalyticsPageProps) 
   const { toast } = useUiStore();
 
   const [templates, setTemplates] = useState<PublicTemplateRecord[]>([]);
+  const [referrals, setReferrals] = useState<ReferralRecord[]>([]);
   const [payouts, setPayouts] = useState<CreatorPayoutRecord[]>([]);
   const [loading, setLoading] = useState(false);
 
@@ -117,12 +121,14 @@ export function CreatorAnalyticsPage({ onNavigate }: CreatorAnalyticsPageProps) 
     if (!user) return;
     setLoading(true);
     try {
-      const [tpls, payList] = await Promise.all([
+      const [tpls, payList, refList] = await Promise.all([
         listCreatorPublicTemplates(user.uid),
         listMyCreatorPayouts(user.uid),
+        fetchUserReferrals(user.uid),
       ]);
       setTemplates(tpls);
       setPayouts(payList);
+      setReferrals(refList);
     } catch (err) {
       toast(
         err instanceof Error ? err.message : 'Gagal memuat analitik kreator.',
@@ -218,9 +224,23 @@ export function CreatorAnalyticsPage({ onNavigate }: CreatorAnalyticsPageProps) 
     }
   };
 
+  const eligibility = useMemo(
+    () =>
+      evaluateCreatorPayoutEligibility({
+        templates,
+        referrals,
+        creatorUid: user?.uid,
+      }),
+    [templates, referrals, user?.uid]
+  );
+
   const handleSubmitPayout = async (e: React.FormEvent) => {
     e.preventDefault();
     if (!user || submittingPayout) return;
+    if (!eligibility.eligible) {
+      toast(eligibility.unmetSummary, 'error');
+      return;
+    }
     const balance = wallet?.balanceIdr ?? 0;
     if (amountIdr < minPayout) {
       toast(`Nominal pencairan minimal ${formatIdr(minPayout)}.`, 'error');
@@ -270,7 +290,8 @@ export function CreatorAnalyticsPage({ onNavigate }: CreatorAnalyticsPageProps) 
   };
 
   const availableBalance = wallet?.balanceIdr ?? 0;
-  const canRequestPayout = availableBalance >= minPayout;
+  const meetsMinBalance = availableBalance >= minPayout;
+  const canRequestPayout = meetsMinBalance && eligibility.eligible;
 
   return (
     <div className="min-h-screen bg-[#F6F6F4] text-zinc-900 dark:bg-[#0D1015] dark:text-zinc-100">
@@ -619,6 +640,87 @@ export function CreatorAnalyticsPage({ onNavigate }: CreatorAnalyticsPageProps) 
                     </p>
                   </div>
 
+                  {/* Checklist Syarat Wajib Pencairan Komisi */}
+                  <div className="space-y-2.5 rounded-lg border border-zinc-200 bg-zinc-50/70 p-3 dark:border-zinc-800 dark:bg-zinc-950/60">
+                    <div className="flex items-baseline justify-between gap-2">
+                      <span className="text-[11px] font-semibold text-zinc-800 dark:text-zinc-200">
+                        Syarat Pencairan Komisi
+                      </span>
+                      <span
+                        className={`text-[11px] font-semibold tabular-nums ${
+                          eligibility.eligible
+                            ? 'text-emerald-600 dark:text-emerald-400'
+                            : 'text-amber-600 dark:text-amber-400'
+                        }`}
+                      >
+                        {eligibility.metCount} / 3 terpenuhi
+                      </span>
+                    </div>
+
+                    <div className="space-y-2">
+                      {eligibility.requirements.map((req) => {
+                        const pct = Math.min(100, Math.round((req.current / req.target) * 100));
+                        return (
+                          <div key={req.id} className="space-y-1">
+                            <div className="flex items-center justify-between gap-2 text-[11px]">
+                              <span className="flex min-w-0 items-center gap-1.5 text-zinc-700 dark:text-zinc-300">
+                                {req.met ? (
+                                  <CheckCircle2 className="h-3.5 w-3.5 shrink-0 text-emerald-600 dark:text-emerald-400" />
+                                ) : (
+                                  <Clock className="h-3.5 w-3.5 shrink-0 text-zinc-400" />
+                                )}
+                                <span className="truncate">{req.label}</span>
+                              </span>
+                              <span
+                                className={`shrink-0 font-mono font-semibold tabular-nums ${
+                                  req.met
+                                    ? 'text-emerald-600 dark:text-emerald-400'
+                                    : 'text-zinc-700 dark:text-zinc-300'
+                                }`}
+                              >
+                                {Math.min(req.current, req.target)}/{req.target}
+                              </span>
+                            </div>
+                            <div className="h-1 w-full overflow-hidden rounded-full bg-zinc-200 dark:bg-zinc-800">
+                              <div
+                                className={`h-full rounded-full transition-all duration-200 ${
+                                  req.met ? 'bg-emerald-600' : 'bg-indigo-600'
+                                }`}
+                                style={{ width: `${pct}%` }}
+                              />
+                            </div>
+                          </div>
+                        );
+                      })}
+                    </div>
+
+                    {!eligibility.eligible && (
+                      <div className="flex flex-wrap items-center justify-between gap-2 border-t border-zinc-200 pt-2 text-[10px] text-zinc-500 dark:border-zinc-800 dark:text-zinc-400">
+                        <span>Lengkapi syarat di atas untuk membuka pencairan.</span>
+                        <div className="flex items-center gap-2.5">
+                          {!eligibility.meetsTemplates && (
+                            <button
+                              type="button"
+                              onClick={() => onNavigate('/')}
+                              className="font-semibold text-indigo-600 hover:underline dark:text-indigo-400"
+                            >
+                              Publish Template →
+                            </button>
+                          )}
+                          {(!eligibility.meetsInvited || !eligibility.meetsSubscribed) && (
+                            <button
+                              type="button"
+                              onClick={() => onNavigate('/dompet')}
+                              className="font-semibold text-indigo-600 hover:underline dark:text-indigo-400"
+                            >
+                              Link Referral →
+                            </button>
+                          )}
+                        </div>
+                      </div>
+                    )}
+                  </div>
+
                   <div className="grid grid-cols-2 gap-1.5 rounded-lg bg-zinc-100 p-1 font-semibold dark:bg-zinc-800">
                     <button
                       type="button"
@@ -708,9 +810,11 @@ export function CreatorAnalyticsPage({ onNavigate }: CreatorAnalyticsPageProps) 
                   >
                     {submittingPayout && <Loader2 className="h-3.5 w-3.5 animate-spin" />}
                     <span>
-                      {canRequestPayout
-                        ? `Ajukan Pencairan ${formatIdr(amountIdr)}`
-                        : `Saldo Belum Mencapai ${formatIdr(minPayout)}`}
+                      {!eligibility.eligible
+                        ? `Lengkapi Syarat Pencairan (${eligibility.metCount}/3)`
+                        : !meetsMinBalance
+                          ? `Saldo Belum Mencapai ${formatIdr(minPayout)}`
+                          : `Ajukan Pencairan ${formatIdr(amountIdr)}`}
                     </span>
                   </button>
                   <p className="text-[11px] text-zinc-500 dark:text-zinc-400">

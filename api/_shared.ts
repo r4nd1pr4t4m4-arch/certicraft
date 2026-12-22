@@ -2089,3 +2089,347 @@ export async function renderVerifyPageWithOg(
 
   return html.replace('</head>', `    ${extraTags}\n  </head>`);
 }
+
+// ============================================================================
+// PHOTO BACKGROUND REMOVAL QUOTA VERIFICATION & CONSUMPTION (/api/photo/bg-quota)
+// ============================================================================
+
+const BOOTSTRAP_ADMIN_EMAIL_SERVER = 'r4nd1pr4t4m4@gmail.com';
+
+function fsGetNumber(
+  fields: Record<string, Record<string, unknown>> | undefined,
+  key: string,
+  fallback: number
+): number {
+  const raw = fields?.[key];
+  if (!raw || typeof raw !== 'object') return fallback;
+  if (typeof raw.integerValue === 'string' || typeof raw.integerValue === 'number') {
+    const n = Number(raw.integerValue);
+    return Number.isFinite(n) ? n : fallback;
+  }
+  if (typeof raw.doubleValue === 'number' || typeof raw.doubleValue === 'string') {
+    const n = Number(raw.doubleValue);
+    return Number.isFinite(n) ? n : fallback;
+  }
+  return fallback;
+}
+
+function fsGetString(
+  fields: Record<string, Record<string, unknown>> | undefined,
+  key: string,
+  fallback = ''
+): string {
+  const raw = fields?.[key];
+  if (!raw || typeof raw !== 'object') return fallback;
+  return typeof raw.stringValue === 'string' ? raw.stringValue : fallback;
+}
+
+function getServerWibDateAndPeriod(now: Date = new Date()): { dateKey: string; periodKey: string } {
+  const wib = new Date(now.getTime() + 7 * 60 * 60 * 1000);
+  const y = wib.getUTCFullYear();
+  const m = String(wib.getUTCMonth() + 1).padStart(2, '0');
+  const d = String(wib.getUTCDate()).padStart(2, '0');
+  return { dateKey: `${y}-${m}-${d}`, periodKey: `${y}-${m}` };
+}
+
+async function fetchFirestoreDocWithToken(
+  docPath: string,
+  bearerToken: string
+): Promise<{ exists: boolean; fields?: Record<string, Record<string, unknown>> }> {
+  const base = `https://firestore.googleapis.com/v1/projects/${encodeURIComponent(
+    FIREBASE_PROJECT_ID
+  )}/databases/${encodeURIComponent(FIREBASE_DATABASE_ID)}/documents/${docPath}`;
+  const resp = await fetch(base, {
+    method: 'GET',
+    headers: { Authorization: `Bearer ${bearerToken}` },
+  });
+  if (resp.status === 404) {
+    return { exists: false };
+  }
+  if (!resp.ok) {
+    return { exists: false };
+  }
+  const json = (await resp.json()) as { fields?: Record<string, Record<string, unknown>> };
+  return { exists: true, fields: json.fields || {} };
+}
+
+async function patchFirestoreDocWithToken(
+  docPath: string,
+  bearerToken: string,
+  fields: Record<string, Record<string, unknown>>,
+  fieldPaths: string[]
+): Promise<{ ok: boolean; status: number }> {
+  const maskQuery = fieldPaths
+    .map((fp) => `updateMask.fieldPaths=${encodeURIComponent(fp)}`)
+    .join('&');
+  const url = `https://firestore.googleapis.com/v1/projects/${encodeURIComponent(
+    FIREBASE_PROJECT_ID
+  )}/databases/${encodeURIComponent(FIREBASE_DATABASE_ID)}/documents/${docPath}?${maskQuery}`;
+  const resp = await fetch(url, {
+    method: 'PATCH',
+    headers: {
+      Authorization: `Bearer ${bearerToken}`,
+      'Content-Type': 'application/json',
+    },
+    body: JSON.stringify({ fields }),
+  });
+  return { ok: resp.ok, status: resp.status };
+}
+
+export async function handlePhotoBgQuota(req: ApiRequest, res: ApiResponse): Promise<void> {
+  setSecurityHeaders(res);
+  if (req.method && req.method !== 'POST') {
+    sendJson(res, 405, { error: 'Metode tidak diizinkan.' });
+    return;
+  }
+  if (!checkRateLimit(req, 30, 60_000)) {
+    sendJson(res, 429, {
+      error: 'Terlalu banyak permintaan hapus background. Coba lagi sebentar lagi.',
+    });
+    return;
+  }
+
+  const user = await authenticateRequest(req, res);
+  if (!user) return;
+
+  const authHeader = getHeaderString(req, 'authorization');
+  const tokenMatch = /^Bearer\s+(.+)$/i.exec(authHeader.trim());
+  const bearerToken = tokenMatch?.[1]?.trim() || '';
+  if (!bearerToken) {
+    sendJson(res, 401, { error: 'Token autentikasi tidak ditemukan.' });
+    return;
+  }
+
+  const body = parseJsonBody(req);
+  const action = body.action === 'consume' ? 'consume' : body.action === 'check' ? 'check' : null;
+  if (!action) {
+    sendJson(res, 400, { error: 'Parameter action tidak valid (gunakan check atau consume).' });
+    return;
+  }
+
+  try {
+    const uidEncoded = encodeURIComponent(user.uid);
+    const [pricingDoc, subDoc, adminDoc] = await Promise.all([
+      fetchFirestoreDocWithToken('appConfig/pricing', bearerToken),
+      fetchFirestoreDocWithToken(`subscriptions/${uidEncoded}`, bearerToken),
+      fetchFirestoreDocWithToken(`admins/${uidEncoded}`, bearerToken),
+    ]);
+
+    const isAdmin =
+      adminDoc.exists ||
+      (user.emailVerified && user.email.toLowerCase() === BOOTSTRAP_ADMIN_EMAIL_SERVER);
+
+    const pFields = pricingDoc.fields;
+    const proDailyLimit = Math.max(0, Math.round(fsGetNumber(pFields, 'proDailyBgQuota', 5)));
+    const proMonthlyLimit = Math.max(0, Math.round(fsGetNumber(pFields, 'proMonthlyBgQuota', 100)));
+    const instDailyLimit = Math.max(0, Math.round(fsGetNumber(pFields, 'instDailyBgQuota', 12)));
+    const instMonthlyLimit = Math.max(0, Math.round(fsGetNumber(pFields, 'instMonthlyBgQuota', 250)));
+    const addonMaxCap = Math.max(
+      1,
+      Math.min(150, Math.floor(fsGetNumber(pFields, 'bgAddonMaxPurchaseQuota', 150)))
+    );
+
+    const sFields = subDoc.fields;
+    const rawTier = fsGetString(sFields, 'tier', 'free');
+    const rawStatus = fsGetString(sFields, 'status', 'active');
+    const expiresAt = fsGetString(sFields, 'expiresAt', '');
+    const expiresMs = expiresAt ? Date.parse(expiresAt) : NaN;
+    const isPaidActive =
+      (rawTier === 'pro' || rawTier === 'institution') &&
+      rawStatus === 'active' &&
+      (!Number.isFinite(expiresMs) || expiresMs >= Date.now());
+
+    const effectiveTier: 'free' | 'pro' | 'institution' = isPaidActive
+      ? (rawTier as 'pro' | 'institution')
+      : isAdmin
+      ? 'institution'
+      : 'free';
+
+    const dailyLimit =
+      effectiveTier === 'institution'
+        ? instDailyLimit
+        : effectiveTier === 'pro'
+        ? proDailyLimit
+        : 0;
+    const monthlyLimit =
+      effectiveTier === 'institution'
+        ? instMonthlyLimit
+        : effectiveTier === 'pro'
+        ? proMonthlyLimit
+        : 0;
+
+    const { dateKey, periodKey } = getServerWibDateAndPeriod();
+    const existingDailyDate = fsGetString(sFields, 'bgDailyUsedDate', '');
+    const existingMonthlyPeriod = fsGetString(sFields, 'bgMonthlyUsedPeriod', '');
+    const dailyUsed =
+      existingDailyDate === dateKey
+        ? Math.max(0, Math.floor(fsGetNumber(sFields, 'bgDailyUsedCount', 0)))
+        : 0;
+    const monthlyUsed =
+      existingMonthlyPeriod === periodKey
+        ? Math.max(0, Math.floor(fsGetNumber(sFields, 'bgMonthlyUsedCount', 0)))
+        : 0;
+    const addonBalance = Math.max(
+      0,
+      Math.min(addonMaxCap, Math.floor(fsGetNumber(sFields, 'bgAddonQuotaRemaining', 0)))
+    );
+
+    const buildQuotaPayload = (dUsed: number, mUsed: number, aBal: number) => {
+      const dRem = Math.max(0, dailyLimit - dUsed);
+      const mRem = Math.max(0, monthlyLimit - mUsed);
+      const canInc = (isPaidActive || isAdmin) && dRem > 0 && mRem > 0;
+      const canAdd = (isPaidActive || isAdmin) && aBal > 0;
+      return {
+        tier: effectiveTier,
+        isEligible: isPaidActive || isAdmin,
+        dateKey,
+        periodKey,
+        dailyLimit,
+        dailyUsed: dUsed,
+        dailyRemaining: dRem,
+        monthlyLimit,
+        monthlyUsed: mUsed,
+        monthlyRemaining: mRem,
+        addonBalance: aBal,
+        addonMaxCap,
+        maxPurchasableAddon: Math.max(0, addonMaxCap - aBal),
+        canUseIncluded: canInc,
+        canUseAddon: canAdd,
+        canUseNow: isAdmin || canInc || canAdd,
+        nextSource: canInc ? 'included' : canAdd ? 'addon' : isAdmin ? 'included' : 'none',
+      };
+    };
+
+    const currentQuota = buildQuotaPayload(dailyUsed, monthlyUsed, addonBalance);
+
+    if (!isPaidActive && !isAdmin) {
+      sendJson(res, 403, {
+        ok: false,
+        code: 'tier_locked',
+        error:
+          'Fitur Hapus Background AI & Ganti Warna Latar hanya tersedia untuk pelanggan aktif paket Pro dan Instansi/Percetakan.',
+        quota: currentQuota,
+      });
+      return;
+    }
+
+    const canUseIncluded = dailyUsed < dailyLimit && monthlyUsed < monthlyLimit;
+    const canUseAddon = addonBalance > 0;
+
+    if (!isAdmin && !canUseIncluded && !canUseAddon) {
+      sendJson(res, 403, {
+        ok: false,
+        code: 'quota_exhausted',
+        error:
+          'Kuota Hapus Background paket harian/bulanan Anda sudah habis dan saldo Add-On kosong. Beli Add-On kuota permanen di halaman Paket.',
+        quota: currentQuota,
+      });
+      return;
+    }
+
+    if (action === 'check') {
+      sendJson(res, 200, {
+        ok: true,
+        action: 'check',
+        source: canUseIncluded ? 'included' : canUseAddon ? 'addon' : 'admin',
+        quota: currentQuota,
+      });
+      return;
+    }
+
+    // action === 'consume'
+    if (isAdmin && !isPaidActive) {
+      sendJson(res, 200, {
+        ok: true,
+        action: 'consume',
+        source: 'admin',
+        quota: currentQuota,
+      });
+      return;
+    }
+
+    const nowIso = new Date().toISOString();
+    if (canUseIncluded) {
+      const nextDailyUsed = dailyUsed + 1;
+      const nextMonthlyUsed = monthlyUsed + 1;
+      const patch = await patchFirestoreDocWithToken(
+        `subscriptions/${uidEncoded}`,
+        bearerToken,
+        {
+          bgDailyUsedCount: { integerValue: String(nextDailyUsed) },
+          bgDailyUsedDate: { stringValue: dateKey },
+          bgMonthlyUsedCount: { integerValue: String(nextMonthlyUsed) },
+          bgMonthlyUsedPeriod: { stringValue: periodKey },
+          updatedAt: { stringValue: nowIso },
+        },
+        [
+          'bgDailyUsedCount',
+          'bgDailyUsedDate',
+          'bgMonthlyUsedCount',
+          'bgMonthlyUsedPeriod',
+          'updatedAt',
+        ]
+      );
+      if (!patch.ok) {
+        sendJson(res, 409, {
+          ok: false,
+          code: 'quota_sync_failed',
+          error: 'Gagal mencatat pemakaian kuota Hapus Background. Muat ulang lalu coba lagi.',
+          quota: currentQuota,
+        });
+        return;
+      }
+      sendJson(res, 200, {
+        ok: true,
+        action: 'consume',
+        source: 'included',
+        quota: buildQuotaPayload(nextDailyUsed, nextMonthlyUsed, addonBalance),
+      });
+      return;
+    }
+
+    if (canUseAddon) {
+      const nextAddon = Math.max(0, addonBalance - 1);
+      const patch = await patchFirestoreDocWithToken(
+        `subscriptions/${uidEncoded}`,
+        bearerToken,
+        {
+          bgAddonQuotaRemaining: { integerValue: String(nextAddon) },
+          updatedAt: { stringValue: nowIso },
+        },
+        ['bgAddonQuotaRemaining', 'updatedAt']
+      );
+      if (!patch.ok) {
+        sendJson(res, 409, {
+          ok: false,
+          code: 'quota_sync_failed',
+          error: 'Gagal memotong saldo Add-On Hapus Background. Muat ulang lalu coba lagi.',
+          quota: currentQuota,
+        });
+        return;
+      }
+      sendJson(res, 200, {
+        ok: true,
+        action: 'consume',
+        source: 'addon',
+        quota: buildQuotaPayload(dailyUsed, monthlyUsed, nextAddon),
+      });
+      return;
+    }
+
+    // Fallback for Admin with exhausted counters on active paid plan
+    sendJson(res, 200, {
+      ok: true,
+      action: 'consume',
+      source: 'admin',
+      quota: currentQuota,
+    });
+  } catch {
+    sendJson(res, 500, {
+      ok: false,
+      code: 'server_error',
+      error: 'Gagal memverifikasi kuota Hapus Background di server. Coba lagi sebentar lagi.',
+    });
+  }
+}
+

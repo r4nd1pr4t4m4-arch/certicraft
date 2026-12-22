@@ -12,6 +12,7 @@ import {
   Sparkles,
   Loader2,
   LogIn,
+  Eraser,
 } from 'lucide-react';
 import { AppHeader } from '@/src/components/layout/AppHeader';
 import { AppFooter } from '@/src/components/layout/AppFooter';
@@ -20,11 +21,14 @@ import { useAccountStore } from '@/src/store/useAccountStore';
 import { useUiStore } from '@/src/store/useThemeStore';
 import type { CouponRecord } from '@/src/types/cloud';
 import {
-  calculateStorageAddonPrice,
+  calculateAddonCheckout,
+  calculateBgAddonCheckout,
   calculateSubscriptionCheckout,
   formatIdr,
   formatMb,
+  generateUniquePaymentCode,
   getBasePlanPrice,
+  getBgQuotaStatus,
   getOriginalPlanPrice,
   getRenewalDiscountPct,
 } from '@/src/lib/cloud/pricing-engine';
@@ -32,6 +36,7 @@ import {
   fetchMidtransGatewayStatus,
   lookupCoupon,
   redeemActivationVoucher,
+  submitBgAddonOrder,
   submitStorageAddonOrder,
   submitSubscriptionOrder,
 } from '@/src/lib/cloud/cloud-service';
@@ -47,6 +52,7 @@ export function PricingPage({ onNavigate }: PricingPageProps) {
     subscription,
     wallet,
     pricing,
+    isAdmin,
     pendingReferralCode,
     signInWithGoogle,
     refreshAccount,
@@ -75,6 +81,7 @@ export function PricingPage({ onNavigate }: PricingPageProps) {
   const [useWalletSub, setUseWalletSub] = useState(true);
   const [payMethodSub, setPayMethodSub] = useState<'midtrans' | 'manual_transfer'>('midtrans');
   const [manualRefSub, setManualRefSub] = useState('');
+  const [subUniqueCode, setSubUniqueCode] = useState<number>(0);
   const [submittingSub, setSubmittingSub] = useState(false);
 
   // Cloud Storage Add-On state
@@ -83,7 +90,17 @@ export function PricingPage({ onNavigate }: PricingPageProps) {
   const [useWalletAddon, setUseWalletAddon] = useState(true);
   const [payMethodAddon, setPayMethodAddon] = useState<'midtrans' | 'manual_transfer'>('midtrans');
   const [manualRefAddon, setManualRefAddon] = useState('');
+  const [addonUniqueCode, setAddonUniqueCode] = useState<number>(0);
   const [submittingAddon, setSubmittingAddon] = useState(false);
+
+  // Permanent Photo Background Removal Quota Add-On state
+  const [bgAddonQty, setBgAddonQty] = useState<number>(10);
+  const [bgAddonModalOpen, setBgAddonModalOpen] = useState(false);
+  const [useWalletBgAddon, setUseWalletBgAddon] = useState(true);
+  const [payMethodBgAddon, setPayMethodBgAddon] = useState<'midtrans' | 'manual_transfer'>('midtrans');
+  const [manualRefBgAddon, setManualRefBgAddon] = useState('');
+  const [bgAddonUniqueCode, setBgAddonUniqueCode] = useState<number>(0);
+  const [submittingBgAddon, setSubmittingBgAddon] = useState(false);
 
   useEffect(() => {
     fetchMidtransGatewayStatus().then((s) => {
@@ -91,6 +108,7 @@ export function PricingPage({ onNavigate }: PricingPageProps) {
       if (!s.configured || !pricing.midtransEnabled) {
         setPayMethodSub('manual_transfer');
         setPayMethodAddon('manual_transfer');
+        setPayMethodBgAddon('manual_transfer');
       }
     });
   }, [pricing.midtransEnabled]);
@@ -123,6 +141,7 @@ export function PricingPage({ onNavigate }: PricingPageProps) {
       coupon: appliedCoupon,
       walletBalanceIdr: wallet?.balanceIdr ?? 0,
       useWallet: useWalletSub,
+      uniqueCodeIdr: subUniqueCode,
     });
   }, [
     checkoutTier,
@@ -133,17 +152,46 @@ export function PricingPage({ onNavigate }: PricingPageProps) {
     appliedCoupon,
     wallet?.balanceIdr,
     useWalletSub,
+    subUniqueCode,
   ]);
 
   const addonCalc = useMemo(
-    () => calculateStorageAddonPrice(addonMb, pricing),
-    [addonMb, pricing]
+    () =>
+      calculateAddonCheckout({
+        addonMb,
+        pricing,
+        walletBalanceIdr: wallet?.balanceIdr ?? 0,
+        useWallet: useWalletAddon,
+        uniqueCodeIdr: addonUniqueCode,
+      }),
+    [addonMb, pricing, wallet?.balanceIdr, useWalletAddon, addonUniqueCode]
   );
 
-  const addonWalletUsed = useWalletAddon
-    ? Math.min(addonCalc.baseAmountIdr, wallet?.balanceIdr ?? 0)
-    : 0;
-  const addonFinalPayable = Math.max(0, addonCalc.baseAmountIdr - addonWalletUsed);
+  const addonWalletUsed = addonCalc.walletUsedIdr;
+  const addonFinalPayable = addonCalc.finalPayableIdr;
+
+  const bgStatus = useMemo(
+    () => getBgQuotaStatus(subscription, pricing, isAdmin),
+    [subscription, pricing, isAdmin]
+  );
+
+  const bgMaxSelectable = Math.max(1, bgStatus.maxPurchasableAddon);
+  const effectiveBgAddonQty = Math.max(1, Math.min(bgMaxSelectable, Math.floor(bgAddonQty || 1)));
+
+  const bgAddonCalc = useMemo(
+    () =>
+      calculateBgAddonCheckout({
+        addonBgQuota: effectiveBgAddonQty,
+        pricing,
+        walletBalanceIdr: wallet?.balanceIdr ?? 0,
+        useWallet: useWalletBgAddon,
+        uniqueCodeIdr: bgAddonUniqueCode,
+      }),
+    [effectiveBgAddonQty, pricing, wallet?.balanceIdr, useWalletBgAddon, bgAddonUniqueCode]
+  );
+
+  const bgAddonWalletUsed = bgAddonCalc.walletUsedIdr;
+  const bgAddonFinalPayable = bgAddonCalc.finalPayableIdr;
 
   const ensureLoggedIn = async (): Promise<boolean> => {
     if (user) return true;
@@ -180,6 +228,7 @@ export function PricingPage({ onNavigate }: PricingPageProps) {
     setReferralInput(state.pendingReferralCode || '');
     setManualRefSub('');
     setUseWalletSub((state.wallet?.balanceIdr ?? 0) > 0);
+    setSubUniqueCode(generateUniquePaymentCode());
     setCheckoutTier(tier);
   };
 
@@ -257,6 +306,7 @@ export function PricingPage({ onNavigate }: PricingPageProps) {
         useWallet: useWalletSub,
         preferredGateway: payMethodSub,
         manualReference: manualRefSub,
+        uniqueCodeIdr: subUniqueCode,
       });
 
       setCheckoutTier(null);
@@ -267,8 +317,12 @@ export function PricingPage({ onNavigate }: PricingPageProps) {
       } else if (res.midtransNotice) {
         toast(res.midtransNotice, 'info');
       } else {
+        const codeNote =
+          (res.order.uniqueCodeIdr ?? 0) > 0
+            ? ` Total bayar tepat ${formatIdr(res.order.finalPayableIdr)} (termasuk kode unik ${formatIdr(res.order.uniqueCodeIdr ?? 0)}).`
+            : '';
         toast(
-          `Pesanan ${res.order.id} tercatat. Admin akan memverifikasi dan mengaktifkan paket Anda.`,
+          `Pesanan ${res.order.id} tercatat.${codeNote} Admin akan memverifikasi dan mengaktifkan paket Anda.`,
           'success'
         );
       }
@@ -317,6 +371,7 @@ export function PricingPage({ onNavigate }: PricingPageProps) {
         useWallet: useWalletAddon,
         preferredGateway: payMethodAddon,
         manualReference: manualRefAddon,
+        uniqueCodeIdr: addonUniqueCode,
       });
 
       setAddonModalOpen(false);
@@ -330,8 +385,12 @@ export function PricingPage({ onNavigate }: PricingPageProps) {
       } else if (res.midtransNotice) {
         toast(res.midtransNotice, 'info');
       } else {
+        const codeNote =
+          (res.order.uniqueCodeIdr ?? 0) > 0
+            ? ` Total bayar tepat ${formatIdr(res.order.finalPayableIdr)} (termasuk kode unik ${formatIdr(res.order.uniqueCodeIdr ?? 0)}).`
+            : '';
         toast(
-          `Pesanan Add-On ${res.order.id} tercatat. Kuota akan bertambah segera setelah konfirmasi.`,
+          `Pesanan Add-On ${res.order.id} tercatat.${codeNote} Kuota akan bertambah segera setelah konfirmasi.`,
           'success'
         );
       }
@@ -339,6 +398,61 @@ export function PricingPage({ onNavigate }: PricingPageProps) {
       toast(err instanceof Error ? err.message : 'Gagal memproses Add-On.', 'error');
     } finally {
       setSubmittingAddon(false);
+    }
+  };
+
+  const handleConfirmBgAddonOrder = async () => {
+    if (!user || !subscription || !wallet) return;
+    if (bgStatus.maxPurchasableAddon <= 0) {
+      toast(
+        `Saldo Add-On Hapus Background Anda sudah mencapai batas maksimal (${bgStatus.addonMaxCap} kuota).`,
+        'info'
+      );
+      return;
+    }
+    setSubmittingBgAddon(true);
+    try {
+      const res = await submitBgAddonOrder({
+        uid: user.uid,
+        userEmail: user.email || '',
+        userName: profile?.displayName || user.displayName || 'Pengguna',
+        addonBgQuota: bgAddonCalc.addonBgQuota,
+        pricing,
+        currentSub: subscription,
+        wallet,
+        useWallet: useWalletBgAddon,
+        preferredGateway: payMethodBgAddon,
+        manualReference: manualRefBgAddon,
+        uniqueCodeIdr: bgAddonUniqueCode,
+      });
+
+      setBgAddonModalOpen(false);
+      await refreshAccount();
+
+      if (res.instantActivated) {
+        toast(
+          `Add-On +${bgAddonCalc.addonBgQuota} Kuota Hapus Background berhasil ditambahkan permanen ke akun Anda!`,
+          'success'
+        );
+      } else if (res.midtransNotice) {
+        toast(res.midtransNotice, 'info');
+      } else {
+        const codeNote =
+          (res.order.uniqueCodeIdr ?? 0) > 0
+            ? ` Total bayar tepat ${formatIdr(res.order.finalPayableIdr)} (termasuk kode unik ${formatIdr(res.order.uniqueCodeIdr ?? 0)}).`
+            : '';
+        toast(
+          `Pesanan Add-On Hapus Background ${res.order.id} tercatat.${codeNote} Kuota akan bertambah segera setelah konfirmasi.`,
+          'success'
+        );
+      }
+    } catch (err) {
+      toast(
+        err instanceof Error ? err.message : 'Gagal memproses Add-On Hapus Background.',
+        'error'
+      );
+    } finally {
+      setSubmittingBgAddon(false);
     }
   };
 
@@ -397,6 +511,12 @@ export function PricingPage({ onNavigate }: PricingPageProps) {
       free: false,
       pro: `${pricing.proMonthlyCertQuota.toLocaleString('id-ID')} sertifikat / bulan`,
       inst: `${pricing.instMonthlyCertQuota.toLocaleString('id-ID')} sertifikat / bulan`,
+    },
+    {
+      label: 'Hapus Background AI & Ganti Warna Pas Foto',
+      free: false,
+      pro: `${pricing.proDailyBgQuota ?? 5}/hari · ${pricing.proMonthlyBgQuota ?? 100}/bln (+Add-On)`,
+      inst: `${pricing.instDailyBgQuota ?? 12}/hari · ${pricing.instMonthlyBgQuota ?? 250}/bln (+Add-On)`,
     },
     {
       label: 'Branding Instansi (Logo & Nama di Halaman Verifikasi)',
@@ -496,6 +616,15 @@ export function PricingPage({ onNavigate }: PricingPageProps) {
                   {formatMb(getEffectiveCloudQuotaMb())}
                 </strong>
               </span>
+              {paidActive && (
+                <span className="text-zinc-500 dark:text-zinc-400">
+                  Hapus BG AI:{' '}
+                  <strong className="font-mono text-zinc-800 dark:text-zinc-200">
+                    {bgStatus.dailyRemaining}/{bgStatus.dailyLimit} hari ini · Add-On{' '}
+                    {bgStatus.addonBalance}/{bgStatus.addonMaxCap}
+                  </strong>
+                </span>
+              )}
             </div>
 
             <div className="flex items-center gap-3">
@@ -555,6 +684,10 @@ export function PricingPage({ onNavigate }: PricingPageProps) {
                 <li className="flex items-start gap-2 text-zinc-400 dark:text-zinc-500">
                   <X className="mt-0.5 h-4 w-4 shrink-0" />
                   <span>QR Verifikasi &amp; Portal Peserta tidak tersedia</span>
+                </li>
+                <li className="flex items-start gap-2 text-zinc-400 dark:text-zinc-500">
+                  <X className="mt-0.5 h-4 w-4 shrink-0" />
+                  <span>Hapus Background AI &amp; Ganti Warna Latar Pas Foto terkunci</span>
                 </li>
               </ul>
             </div>
@@ -651,6 +784,13 @@ export function PricingPage({ onNavigate }: PricingPageProps) {
                 <li className="flex items-start gap-2">
                   <Check className="mt-0.5 h-4 w-4 shrink-0 text-emerald-600 dark:text-emerald-400" />
                   <span>
+                    <strong>Hapus Background AI Pas Foto</strong> ({pricing.proDailyBgQuota ?? 5}
+                    /hari · {pricing.proMonthlyBgQuota ?? 100}/bln) + ganti warna latar instan
+                  </span>
+                </li>
+                <li className="flex items-start gap-2">
+                  <Check className="mt-0.5 h-4 w-4 shrink-0 text-emerald-600 dark:text-emerald-400" />
+                  <span>
                     Impor <strong>Google Sheets</strong>, arsip <strong>Google Drive</strong> &amp;
                     publikasi karya Galeri Publik berbayar/komisi
                   </span>
@@ -743,6 +883,13 @@ export function PricingPage({ onNavigate }: PricingPageProps) {
                   <span>
                     <strong>Branding Instansi</strong>, Alat Percetakan (Bleed 3 mm, Crop Marks,
                     N-up) &amp; multi-halaman hingga 12 hal
+                  </span>
+                </li>
+                <li className="flex items-start gap-2">
+                  <Check className="mt-0.5 h-4 w-4 shrink-0 text-emerald-600 dark:text-emerald-400" />
+                  <span>
+                    <strong>Hapus Background AI Pas Foto</strong> ({pricing.instDailyBgQuota ?? 12}
+                    /hari · {pricing.instMonthlyBgQuota ?? 250}/bln) + ganti warna latar instan
                   </span>
                 </li>
                 <li className="flex items-start gap-2">
@@ -891,6 +1038,7 @@ export function PricingPage({ onNavigate }: PricingPageProps) {
                   onClick={() => {
                     setManualRefAddon('');
                     setUseWalletAddon((wallet?.balanceIdr ?? 0) > 0);
+                    setAddonUniqueCode(generateUniquePaymentCode());
                     setAddonModalOpen(true);
                   }}
                   className="h-9 rounded-lg bg-indigo-600 px-4 text-xs font-semibold text-white hover:bg-indigo-700 disabled:cursor-not-allowed disabled:opacity-45"
@@ -900,6 +1048,166 @@ export function PricingPage({ onNavigate }: PricingPageProps) {
                     : 'Aktifkan Pro/Instansi Dulu'}
                 </button>
               </div>
+            </div>
+          </div>
+        </section>
+
+        {/* Add-On Kuota Hapus Background Pas Foto (Permanen) */}
+        <section className="mt-6 rounded-xl border border-zinc-200 bg-white p-6 dark:border-zinc-800 dark:bg-zinc-900">
+          <div className="flex flex-wrap items-center justify-between gap-2">
+            <div className="flex items-center gap-2 text-sm font-bold">
+              <Eraser className="h-4 w-4 text-indigo-600 dark:text-indigo-400" />
+              <span>Add-On Kuota Hapus Background Pas Foto (Permanen)</span>
+            </div>
+            <div className="flex flex-wrap items-center gap-3 text-[11px]">
+              {paidActive && (
+                <span className="font-mono font-semibold text-zinc-700 tabular-nums dark:text-zinc-300">
+                  Saldo Add-On: {bgStatus.addonBalance} / {bgStatus.addonMaxCap} Kuota
+                  {bgStatus.maxPurchasableAddon > 0
+                    ? ` (bisa tambah maks. +${bgStatus.maxPurchasableAddon})`
+                    : ' (Penuh)'}
+                </span>
+              )}
+              <span className="font-semibold text-indigo-600 dark:text-indigo-400">
+                Khusus Pro &amp; Instansi
+              </span>
+            </div>
+          </div>
+          <p className="mt-1.5 text-xs leading-relaxed text-zinc-500 dark:text-zinc-400">
+            Otomatis terpakai saat kuota harian/bulanan paket Anda habis. Saldo Add-On berlaku{' '}
+            <strong>permanen (tidak hangus saat ganti bulan)</strong> dan{' '}
+            <strong>bebas batas harian</strong>. Tarif satuan{' '}
+            <strong className="font-mono">{formatIdr(pricing.bgAddonPricePerQuotaIdr ?? 1000)}/kuota</strong>{' '}
+            atau pilih blok hemat. Maksimal pembelian <strong>+{bgStatus.addonMaxCap} kuota</strong>{' '}
+            per transaksi serta batas total saldo akun <strong>{bgStatus.addonMaxCap} kuota</strong>.
+          </p>
+
+          {/* 3 Quick Discount Blocks */}
+          <div className="mt-4 grid grid-cols-1 gap-2.5 sm:grid-cols-3">
+            {(
+              [
+                {
+                  qty: 10,
+                  label: '+10 Kuota',
+                  price: pricing.bgAddonBlock10Idr ?? 7500,
+                  normal: (pricing.bgAddonPricePerQuotaIdr ?? 1000) * 10,
+                },
+                {
+                  qty: 50,
+                  label: '+50 Kuota',
+                  price: pricing.bgAddonBlock50Idr ?? 40000,
+                  normal: (pricing.bgAddonPricePerQuotaIdr ?? 1000) * 50,
+                },
+                {
+                  qty: 100,
+                  label: '+100 Kuota',
+                  price: pricing.bgAddonBlock100Idr ?? 85000,
+                  normal: (pricing.bgAddonPricePerQuotaIdr ?? 1000) * 100,
+                },
+              ] as const
+            ).map((blk) => {
+              const exceedsCap = paidActive && blk.qty > bgStatus.maxPurchasableAddon;
+              const isSelected = effectiveBgAddonQty === blk.qty && !exceedsCap;
+              const saveIdr = Math.max(0, blk.normal - blk.price);
+              return (
+                <button
+                  key={blk.qty}
+                  type="button"
+                  disabled={exceedsCap}
+                  onClick={() => setBgAddonQty(blk.qty)}
+                  className={`rounded-lg border p-3 text-left transition-colors disabled:cursor-not-allowed disabled:opacity-45 ${
+                    isSelected
+                      ? 'border-indigo-600 bg-indigo-50/60 dark:border-indigo-400 dark:bg-indigo-950/30'
+                      : 'border-zinc-200 hover:border-zinc-300 dark:border-zinc-800'
+                  }`}
+                >
+                  <div className="flex items-center justify-between gap-2">
+                    <span className="text-xs font-bold text-zinc-900 dark:text-zinc-100">
+                      {blk.label}
+                    </span>
+                    {saveIdr > 0 && (
+                      <span className="text-[10px] font-semibold text-emerald-600 dark:text-emerald-400">
+                        Hemat {formatIdr(saveIdr)}
+                      </span>
+                    )}
+                  </div>
+                  <div className="mt-0.5 font-mono text-xs font-semibold text-indigo-600 tabular-nums dark:text-indigo-400">
+                    {formatIdr(blk.price)}
+                  </div>
+                </button>
+              );
+            })}
+          </div>
+
+          {/* Custom Quantity Slider + Input */}
+          <div className="mt-4 rounded-lg border border-zinc-200 bg-zinc-50 p-3.5 dark:border-zinc-800 dark:bg-zinc-950">
+            <div className="flex flex-wrap items-center justify-between gap-2 text-xs">
+              <label
+                htmlFor="bg-addon-qty-slider"
+                className="font-medium text-zinc-700 dark:text-zinc-300"
+              >
+                Atau atur jumlah bebas (1 – {paidActive ? bgMaxSelectable : bgStatus.addonMaxCap}{' '}
+                kuota):
+              </label>
+              <div className="flex items-center gap-1.5">
+                <input
+                  type="number"
+                  min={1}
+                  max={paidActive ? bgMaxSelectable : bgStatus.addonMaxCap}
+                  step={1}
+                  disabled={paidActive && bgStatus.maxPurchasableAddon <= 0}
+                  value={effectiveBgAddonQty}
+                  onChange={(e) => {
+                    const maxVal = paidActive ? bgMaxSelectable : bgStatus.addonMaxCap;
+                    setBgAddonQty(Math.max(1, Math.min(maxVal, Number(e.target.value) || 1)));
+                  }}
+                  className="h-8 w-24 rounded-md border border-zinc-200 bg-white px-2 text-right font-mono text-xs font-semibold tabular-nums disabled:opacity-50 dark:border-zinc-700 dark:bg-zinc-900"
+                />
+                <span className="font-mono text-xs text-zinc-500">Kuota</span>
+              </div>
+            </div>
+            <input
+              id="bg-addon-qty-slider"
+              type="range"
+              min={1}
+              max={paidActive ? bgMaxSelectable : bgStatus.addonMaxCap}
+              step={1}
+              disabled={paidActive && bgStatus.maxPurchasableAddon <= 0}
+              value={effectiveBgAddonQty}
+              onChange={(e) => setBgAddonQty(Number(e.target.value))}
+              className="mt-2.5 w-full accent-indigo-600 disabled:opacity-45"
+            />
+            <div className="mt-3 flex flex-wrap items-center justify-between gap-3">
+              <div className="text-xs">
+                <span className="text-zinc-500 dark:text-zinc-400">
+                  Estimasi harga sekali bayar:{' '}
+                </span>
+                <strong className="font-mono text-sm text-zinc-900 tabular-nums dark:text-zinc-100">
+                  {formatIdr(bgAddonCalc.baseAmountIdr)}
+                </strong>
+                {bgAddonCalc.isBlockDiscount && (
+                  <span className="ml-1.5 text-[11px] font-semibold text-emerald-600 dark:text-emerald-400">
+                    (Harga Blok Hemat)
+                  </span>
+                )}
+              </div>
+              <button
+                type="button"
+                disabled={!paidActive || bgStatus.maxPurchasableAddon <= 0}
+                onClick={() => {
+                  setManualRefBgAddon('');
+                  setUseWalletBgAddon((wallet?.balanceIdr ?? 0) > 0);
+                  setBgAddonUniqueCode(generateUniquePaymentCode());
+                  setBgAddonModalOpen(true);
+                }}
+                className="h-9 rounded-lg bg-indigo-600 px-4 text-xs font-semibold text-white hover:bg-indigo-700 disabled:cursor-not-allowed disabled:opacity-45"
+              >
+                {!paidActive
+                  ? 'Aktifkan Pro/Instansi Dulu'
+                  : bgStatus.maxPurchasableAddon <= 0
+                    ? `Saldo Penuh (${bgStatus.addonMaxCap}/${bgStatus.addonMaxCap})`
+                    : `Beli +${bgAddonCalc.addonBgQuota} Kuota`}
+              </button>
             </div>
           </div>
         </section>
@@ -1104,12 +1412,25 @@ export function PricingPage({ onNavigate }: PricingPageProps) {
                   </span>
                 </div>
               )}
+              {subBreakdown.uniqueCodeIdr > 0 && (
+                <div className="flex justify-between text-amber-700 dark:text-amber-400">
+                  <span>Kode Unik Pembayaran</span>
+                  <span className="font-mono tabular-nums">
+                    +{formatIdr(subBreakdown.uniqueCodeIdr)}
+                  </span>
+                </div>
+              )}
               <div className="flex justify-between border-t border-zinc-200 pt-2 text-sm font-bold dark:border-zinc-800">
                 <span>Total Pembayaran</span>
                 <span className="font-mono tabular-nums">
                   {formatIdr(subBreakdown.finalPayableIdr)}
                 </span>
               </div>
+              {subBreakdown.uniqueCodeIdr > 0 && (
+                <p className="text-[11px] text-zinc-500 dark:text-zinc-400">
+                  Nominal mencakup kode unik 3–4 digit agar transaksi lebih mudah diverifikasi.
+                </p>
+              )}
             </div>
 
             {/* Payment Method */}
@@ -1248,10 +1569,23 @@ export function PricingPage({ onNavigate }: PricingPageProps) {
                 <span className="font-mono tabular-nums">-{formatIdr(addonWalletUsed)}</span>
               </div>
             )}
+            {addonCalc.uniqueCodeIdr > 0 && (
+              <div className="flex justify-between text-amber-700 dark:text-amber-400">
+                <span>Kode Unik Pembayaran</span>
+                <span className="font-mono tabular-nums">
+                  +{formatIdr(addonCalc.uniqueCodeIdr)}
+                </span>
+              </div>
+            )}
             <div className="flex justify-between border-t border-zinc-200 pt-2 text-sm font-bold dark:border-zinc-800">
               <span>Total Dibayar</span>
               <span className="font-mono tabular-nums">{formatIdr(addonFinalPayable)}</span>
             </div>
+            {addonCalc.uniqueCodeIdr > 0 && (
+              <p className="text-[11px] text-zinc-500 dark:text-zinc-400">
+                Nominal mencakup kode unik 3–4 digit agar transaksi lebih mudah diverifikasi.
+              </p>
+            )}
           </div>
 
           {addonFinalPayable > 0 && (
@@ -1291,6 +1625,152 @@ export function PricingPage({ onNavigate }: PricingPageProps) {
                     type="text"
                     value={manualRefAddon}
                     onChange={(e) => setManualRefAddon(e.target.value)}
+                    placeholder="Nama pengirim / referensi transfer (opsional)"
+                    className="h-8 w-full rounded-md border border-zinc-200 bg-white px-2.5 text-xs dark:border-zinc-700 dark:bg-zinc-900"
+                  />
+                </div>
+              )}
+            </div>
+          )}
+        </div>
+      </Modal>
+
+      {/* Modal Checkout Add-On Kuota Hapus Background */}
+      <Modal
+        open={bgAddonModalOpen}
+        onClose={() => setBgAddonModalOpen(false)}
+        title={`Beli Add-On Hapus Background +${bgAddonCalc.addonBgQuota} Kuota`}
+        subtitle="Permanen (tidak hangus ganti bulan), bebas batas harian, dan otomatis terpakai saat kuota paket habis."
+        maxWidthClass="max-w-lg"
+        footer={
+          <>
+            <button
+              type="button"
+              onClick={() => setBgAddonModalOpen(false)}
+              className="h-9 rounded-lg border border-zinc-200 px-3.5 text-xs font-medium text-zinc-700 dark:border-zinc-700 dark:text-zinc-300"
+            >
+              Batal
+            </button>
+            <button
+              type="button"
+              disabled={submittingBgAddon}
+              onClick={handleConfirmBgAddonOrder}
+              className="inline-flex h-9 items-center gap-1.5 rounded-lg bg-indigo-600 px-4 text-xs font-semibold text-white hover:bg-indigo-700 disabled:opacity-50"
+            >
+              {submittingBgAddon && <Loader2 className="h-3.5 w-3.5 animate-spin" />}
+              <span>
+                {bgAddonFinalPayable === 0
+                  ? 'Bayar Lunas dengan Saldo'
+                  : payMethodBgAddon === 'midtrans'
+                    ? 'Bayar via Midtrans'
+                    : 'Buat Pesanan Add-On'}
+              </span>
+            </button>
+          </>
+        }
+      >
+        <div className="space-y-4 text-xs">
+          {(wallet?.balanceIdr ?? 0) > 0 && (
+            <label className="flex cursor-pointer items-center justify-between rounded-lg border border-zinc-200 px-3.5 py-2.5 dark:border-zinc-800">
+              <div className="flex items-center gap-2">
+                <Wallet className="h-4 w-4 text-emerald-600 dark:text-emerald-400" />
+                <div>
+                  <div className="font-semibold">
+                    Potong dari Saldo Akun ({formatIdr(wallet?.balanceIdr ?? 0)})
+                  </div>
+                  <div className="text-[11px] text-zinc-500">
+                    Jika saldo mencukupi, kuota langsung masuk permanen secara instan.
+                  </div>
+                </div>
+              </div>
+              <input
+                type="checkbox"
+                checked={useWalletBgAddon}
+                onChange={(e) => setUseWalletBgAddon(e.target.checked)}
+                className="h-4 w-4 accent-indigo-600"
+              />
+            </label>
+          )}
+
+          <div className="space-y-2 rounded-lg border border-zinc-200 bg-zinc-50 p-3.5 dark:border-zinc-800 dark:bg-zinc-950">
+            <div className="flex justify-between">
+              <span className="text-zinc-500">Tambahan Kuota Hapus BG</span>
+              <span className="font-mono font-semibold">+{bgAddonCalc.addonBgQuota} Kuota</span>
+            </div>
+            <div className="flex justify-between">
+              <span className="text-zinc-500">Total Saldo Setelah Pembelian</span>
+              <span className="font-mono text-zinc-700 dark:text-zinc-300">
+                {bgStatus.addonBalance + bgAddonCalc.addonBgQuota} / {bgStatus.addonMaxCap} Kuota
+              </span>
+            </div>
+            <div className="flex justify-between">
+              <span className="text-zinc-500">
+                Harga Add-On{bgAddonCalc.isBlockDiscount ? ' (Blok Hemat)' : ''}
+              </span>
+              <span className="font-mono tabular-nums">{formatIdr(bgAddonCalc.baseAmountIdr)}</span>
+            </div>
+            {bgAddonWalletUsed > 0 && (
+              <div className="flex justify-between text-indigo-600 dark:text-indigo-400">
+                <span>Potongan Saldo Akun</span>
+                <span className="font-mono tabular-nums">-{formatIdr(bgAddonWalletUsed)}</span>
+              </div>
+            )}
+            {bgAddonCalc.uniqueCodeIdr > 0 && (
+              <div className="flex justify-between text-amber-700 dark:text-amber-400">
+                <span>Kode Unik Pembayaran</span>
+                <span className="font-mono tabular-nums">
+                  +{formatIdr(bgAddonCalc.uniqueCodeIdr)}
+                </span>
+              </div>
+            )}
+            <div className="flex justify-between border-t border-zinc-200 pt-2 text-sm font-bold dark:border-zinc-800">
+              <span>Total Dibayar</span>
+              <span className="font-mono tabular-nums">{formatIdr(bgAddonFinalPayable)}</span>
+            </div>
+            {bgAddonCalc.uniqueCodeIdr > 0 && (
+              <p className="text-[11px] text-zinc-500 dark:text-zinc-400">
+                Nominal mencakup kode unik 3–4 digit agar transaksi lebih mudah diverifikasi.
+              </p>
+            )}
+          </div>
+
+          {bgAddonFinalPayable > 0 && (
+            <div className="space-y-3">
+              <div className="grid grid-cols-2 gap-2">
+                <button
+                  type="button"
+                  onClick={() => setPayMethodBgAddon('midtrans')}
+                  className={`rounded-lg border p-2.5 text-left font-semibold ${
+                    payMethodBgAddon === 'midtrans'
+                      ? 'border-indigo-600 bg-indigo-50/60 dark:border-indigo-400 dark:bg-indigo-950/30'
+                      : 'border-zinc-200 dark:border-zinc-800'
+                  }`}
+                >
+                  Midtrans (QRIS / VA)
+                </button>
+                <button
+                  type="button"
+                  onClick={() => setPayMethodBgAddon('manual_transfer')}
+                  className={`rounded-lg border p-2.5 text-left font-semibold ${
+                    payMethodBgAddon === 'manual_transfer'
+                      ? 'border-indigo-600 bg-indigo-50/60 dark:border-indigo-400 dark:bg-indigo-950/30'
+                      : 'border-zinc-200 dark:border-zinc-800'
+                  }`}
+                >
+                  Transfer Manual
+                </button>
+              </div>
+              {payMethodBgAddon === 'manual_transfer' && (
+                <div className="space-y-2 rounded-lg border border-zinc-200 bg-zinc-50 p-3 text-[11px] dark:border-zinc-800 dark:bg-zinc-950">
+                  <div>
+                    <strong>{pricing.manualBankName}</strong> ·{' '}
+                    <span className="font-mono">{pricing.manualBankAccount}</span> (a.n.{' '}
+                    {pricing.manualBankHolder})
+                  </div>
+                  <input
+                    type="text"
+                    value={manualRefBgAddon}
+                    onChange={(e) => setManualRefBgAddon(e.target.value)}
                     placeholder="Nama pengirim / referensi transfer (opsional)"
                     className="h-8 w-full rounded-md border border-zinc-200 bg-white px-2.5 text-xs dark:border-zinc-700 dark:bg-zinc-900"
                   />

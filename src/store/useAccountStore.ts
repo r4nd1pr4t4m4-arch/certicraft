@@ -39,10 +39,12 @@ import {
 } from '@/src/types/cloud';
 import {
   FREE_DAILY_DOWNLOAD_LIMIT,
+  getBgQuotaStatus,
   getCurrentPeriodKey,
   getEffectiveCloudQuotaMb,
   getEffectiveTier,
   isPaidSubscriptionActive,
+  type BgQuotaStatus,
 } from '@/src/lib/cloud/pricing-engine';
 import {
   getLocalGuestDownloadCount,
@@ -194,6 +196,7 @@ interface AccountState {
   getEffectiveCloudQuotaMb: () => number;
   getCloudUsageBytes: () => number;
   isGracefulCloudReadOnly: () => boolean;
+  getBgQuotaStatus: () => BgQuotaStatus;
 }
 
 async function fetchPublicAppConfigs(): Promise<{ pricing: PricingConfig; legal: LegalConfig }> {
@@ -713,4 +716,6 @@ export const useAccountStore = create<AccountState>((set, get) => ({
     const quotaBytes = getEffectiveCloudQuotaMb(subscription, pricing) * 1024 * 1024;
     return (cloudUsage?.totalBytes ?? 0) >= quotaBytes;
   },
+
+  getBgQuotaStatus: () => getBgQuotaStatus(get().subscription, get().pricing, get().isAdmin),
 }));

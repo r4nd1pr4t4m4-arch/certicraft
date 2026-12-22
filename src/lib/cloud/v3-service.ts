@@ -21,6 +21,7 @@ import type {
   EncryptedWhatsappProviderConfig,
   IssuedCertificateRecord,
   PublicTemplateRecord,
+  ReferralRecord,
   TemplateVersionRecord,
   WalletRecord,
   WhatsappGatewayProvider,
@@ -31,6 +32,7 @@ import type {
   WorkspaceRole,
 } from '@/src/types/cloud';
 import type { TemplateRecord } from '@/src/types/template';
+import { evaluateCreatorPayoutEligibility } from './payout-eligibility';
 
 function stripUndefined<T extends Record<string, unknown>>(obj: T): T {
   const out: Record<string, unknown> = {};
@@ -1051,6 +1053,23 @@ export async function requestCreatorPayout(params: {
   if (amount < params.minPayoutIdr) {
     throw new Error(`Nominal pencairan minimal Rp ${params.minPayoutIdr.toLocaleString('id-ID')}.`);
   }
+
+  // Validasi 3 syarat wajib pencairan komisi langsung dari Firestore
+  const [tplSnap, refSnap] = await Promise.all([
+    getDocs(query(collection(db, 'publicTemplates'), where('creatorUid', '==', params.creatorUid))),
+    getDocs(query(collection(db, 'referrals'), where('referrerUid', '==', params.creatorUid))),
+  ]);
+  const creatorTemplates = tplSnap.docs.map((d) => d.data() as PublicTemplateRecord);
+  const creatorReferrals = refSnap.docs.map((d) => d.data() as ReferralRecord);
+  const eligibility = evaluateCreatorPayoutEligibility({
+    templates: creatorTemplates,
+    referrals: creatorReferrals,
+    creatorUid: params.creatorUid,
+  });
+  if (!eligibility.eligible) {
+    throw new Error(eligibility.unmetSummary);
+  }
+
   const now = new Date().toISOString();
   const payoutId = safeId('pay');
   const txId = safeId('tx');

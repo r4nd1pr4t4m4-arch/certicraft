@@ -64,6 +64,7 @@ import {
   adminListAllPublicTemplates,
   adminModeratePublicTemplate,
 } from '@/src/lib/cloud/public-gallery-service';
+import { evaluateCreatorPayoutEligibility } from '@/src/lib/cloud/payout-eligibility';
 import {
   adminListCreatorPayouts,
   adminProcessCreatorPayout,
@@ -135,6 +136,7 @@ export function AdminPage({ onNavigate }: AdminPageProps) {
   const [custExpDate, setCustExpDate] = useState('');
   const [custAddonMb, setCustAddonMb] = useState(0);
   const [custBonusMb, setCustBonusMb] = useState(0);
+  const [custBgAddon, setCustBgAddon] = useState(0);
   const [walletDelta, setWalletDelta] = useState(0);
   const [walletNote, setWalletNote] = useState('');
   const [custSearch, setCustSearch] = useState('');
@@ -437,6 +439,7 @@ export function AdminPage({ onNavigate }: AdminPageProps) {
     setCustExpDate(cust.subscription?.expiresAt ? cust.subscription.expiresAt.slice(0, 10) : '');
     setCustAddonMb(cust.subscription?.permanentAddonMb ?? 0);
     setCustBonusMb(cust.subscription?.adminBonusMb ?? 0);
+    setCustBgAddon(cust.subscription?.bgAddonQuotaRemaining ?? 0);
     setWalletDelta(0);
     setWalletNote('');
   };
@@ -454,6 +457,7 @@ export function AdminPage({ onNavigate }: AdminPageProps) {
         expiresAt: custExpDate ? new Date(`${custExpDate}T23:59:59Z`).toISOString() : undefined,
         permanentAddonMb: custAddonMb,
         adminBonusMb: custBonusMb,
+        bgAddonQuotaRemaining: custBgAddon,
       });
       if (walletDelta !== 0) {
         await adminAdjustCustomerWallet({
@@ -608,9 +612,11 @@ export function AdminPage({ onNavigate }: AdminPageProps) {
                               ? 'Top-Up Saldo'
                               : p.kind === 'storage_addon'
                                 ? `Add-On +${p.addonMb} MB`
-                                : p.kind === 'template_purchase'
-                                  ? `Beli Template: ${p.publicTemplateTitle || p.publicTemplateId || 'Galeri'}`
-                                  : `${p.targetTier === 'institution' ? 'Instansi' : 'Pro'} (${p.billingCycle === 'yearly' ? 'Thn' : 'Bln'})`}
+                                : p.kind === 'bg_quota_addon'
+                                  ? `Add-On Hapus BG (+${p.addonBgQuota ?? 0} Kuota)`
+                                  : p.kind === 'template_purchase'
+                                    ? `Beli Template: ${p.publicTemplateTitle || p.publicTemplateId || 'Galeri'}`
+                                    : `${p.targetTier === 'institution' ? 'Instansi' : 'Pro'} (${p.billingCycle === 'yearly' ? 'Thn' : 'Bln'})`}
                             {p.couponCode && (
                               <div className="font-mono text-[10px] text-emerald-600">
                                 Kupon: {p.couponCode}
@@ -619,8 +625,13 @@ export function AdminPage({ onNavigate }: AdminPageProps) {
                           </td>
                           <td className="py-3 pr-3 font-mono tabular-nums">
                             <div className="font-semibold">{formatIdr(p.finalPayableIdr)}</div>
+                            {(p.uniqueCodeIdr ?? 0) > 0 && (
+                              <div className="text-[10px] text-amber-700 dark:text-amber-400">
+                                Kode unik: {formatIdr(p.uniqueCodeIdr ?? 0)}
+                              </div>
+                            )}
                             {p.walletUsedIdr > 0 && (
-                              <div className="text-[10px] text-indigo-600">
+                              <div className="text-[10px] text-indigo-600 dark:text-indigo-400">
                                 Saldo: {formatIdr(p.walletUsedIdr)}
                               </div>
                             )}
@@ -717,7 +728,13 @@ export function AdminPage({ onNavigate }: AdminPageProps) {
               <p className="mt-4 text-xs text-zinc-500">Belum ada pengajuan pencairan komisi.</p>
             ) : (
               <div className="mt-4 divide-y divide-zinc-200 text-xs dark:divide-zinc-800">
-                {payouts.map((py) => (
+                {payouts.map((py) => {
+                  const elig = evaluateCreatorPayoutEligibility({
+                    templates: publicTemplates,
+                    referrals,
+                    creatorUid: py.creatorUid,
+                  });
+                  return (
                   <div
                     key={py.id}
                     className="flex flex-col gap-3 py-4 lg:flex-row lg:items-center lg:justify-between"
@@ -736,6 +753,22 @@ export function AdminPage({ onNavigate }: AdminPageProps) {
                         {py.channel === 'bank' ? 'Bank' : 'E-Wallet'}: <strong>{py.providerName}</strong>{' '}
                         · <span className="font-mono">{py.accountNumber}</span> · a.n.{' '}
                         <strong>{py.accountHolder}</strong>
+                      </div>
+                      <div className="text-[11px] tabular-nums">
+                        <span
+                          className={`font-semibold ${
+                            elig.eligible
+                              ? 'text-emerald-600 dark:text-emerald-400'
+                              : 'text-amber-600 dark:text-amber-400'
+                          }`}
+                        >
+                          Syarat: {elig.eligible ? 'Terpenuhi' : `Belum Lengkap (${elig.metCount}/3)`}
+                        </span>
+                        <span className="text-zinc-500 dark:text-zinc-400">
+                          {' '}
+                          · Template {elig.publishedTemplatesCount}/5 · Undangan{' '}
+                          {elig.invitedUsersCount}/5 · Pro/Instansi {elig.subscribedReferralsCount}/3
+                        </span>
                       </div>
                       <div className="text-[11px] text-zinc-500 tabular-nums">
                         {new Date(py.createdAt).toLocaleString('id-ID')} · Status:{' '}
@@ -800,7 +833,8 @@ export function AdminPage({ onNavigate }: AdminPageProps) {
                       </div>
                     )}
                   </div>
-                ))}
+                  );
+                })}
               </div>
             )}
           </section>
@@ -1374,6 +1408,72 @@ export function AdminPage({ onNavigate }: AdminPageProps) {
               </div>
             </div>
 
+            {/* Kuota & Add-On Hapus Background Pas Foto */}
+            <div className="space-y-3 border-t border-zinc-200 pt-6 text-xs dark:border-zinc-800">
+              <div>
+                <h2 className="text-sm font-bold">
+                  Kuota &amp; Harga Add-On Hapus Background Pas Foto
+                </h2>
+                <p className="mt-0.5 text-[11px] text-zinc-500 dark:text-zinc-400">
+                  Kuota harian/bulanan direset otomatis mengikuti tanggal WIB (UTC+7). Add-On berlaku
+                  permanen (tidak hangus ganti bulan), bebas batas harian, dan maksimal 150 kuota
+                  per transaksi maupun total saldo akun.
+                </p>
+              </div>
+              <div className="grid grid-cols-1 gap-3 sm:grid-cols-2 lg:grid-cols-4">
+                <NumInput
+                  label="Kuota Hapus BG Pro / Hari"
+                  value={pricingDraft.proDailyBgQuota ?? 5}
+                  onChange={(v) => setPricingDraft({ ...pricingDraft, proDailyBgQuota: v })}
+                />
+                <NumInput
+                  label="Kuota Hapus BG Pro / Bulan"
+                  value={pricingDraft.proMonthlyBgQuota ?? 100}
+                  onChange={(v) => setPricingDraft({ ...pricingDraft, proMonthlyBgQuota: v })}
+                />
+                <NumInput
+                  label="Kuota Hapus BG Instansi / Hari"
+                  value={pricingDraft.instDailyBgQuota ?? 12}
+                  onChange={(v) => setPricingDraft({ ...pricingDraft, instDailyBgQuota: v })}
+                />
+                <NumInput
+                  label="Kuota Hapus BG Instansi / Bulan"
+                  value={pricingDraft.instMonthlyBgQuota ?? 250}
+                  onChange={(v) => setPricingDraft({ ...pricingDraft, instMonthlyBgQuota: v })}
+                />
+                <NumInput
+                  label="Harga Add-On Satuan / Kuota (Rp)"
+                  value={pricingDraft.bgAddonPricePerQuotaIdr ?? 1000}
+                  onChange={(v) => setPricingDraft({ ...pricingDraft, bgAddonPricePerQuotaIdr: v })}
+                />
+                <NumInput
+                  label="Blok Hemat +10 Kuota (Rp)"
+                  value={pricingDraft.bgAddonBlock10Idr ?? 7500}
+                  onChange={(v) => setPricingDraft({ ...pricingDraft, bgAddonBlock10Idr: v })}
+                />
+                <NumInput
+                  label="Blok Hemat +50 Kuota (Rp)"
+                  value={pricingDraft.bgAddonBlock50Idr ?? 40000}
+                  onChange={(v) => setPricingDraft({ ...pricingDraft, bgAddonBlock50Idr: v })}
+                />
+                <NumInput
+                  label="Blok Hemat +100 Kuota (Rp)"
+                  value={pricingDraft.bgAddonBlock100Idr ?? 85000}
+                  onChange={(v) => setPricingDraft({ ...pricingDraft, bgAddonBlock100Idr: v })}
+                />
+                <NumInput
+                  label="Maks. Pembelian & Saldo Add-On (Maks. 150)"
+                  value={pricingDraft.bgAddonMaxPurchaseQuota ?? 150}
+                  onChange={(v) =>
+                    setPricingDraft({
+                      ...pricingDraft,
+                      bgAddonMaxPurchaseQuota: Math.max(1, Math.min(150, v)),
+                    })
+                  }
+                />
+              </div>
+            </div>
+
             <div className="grid grid-cols-1 gap-6 border-t border-zinc-200 pt-6 lg:grid-cols-2 dark:border-zinc-800">
               {/* Diskon Perpanjangan & Referral */}
               <div className="space-y-3 text-xs">
@@ -1775,6 +1875,9 @@ export function AdminPage({ onNavigate }: AdminPageProps) {
                             Add-On +{c.subscription?.permanentAddonMb ?? 0} MB · Bonus +
                             {c.subscription?.adminBonusMb ?? 0} MB
                           </div>
+                          <div className="text-[10px] text-indigo-600 dark:text-indigo-400">
+                            Hapus BG Add-On: {c.subscription?.bgAddonQuotaRemaining ?? 0}/150
+                          </div>
                         </td>
                         <td className="py-3 pr-3 font-mono font-semibold tabular-nums">
                           {formatIdr(c.wallet?.balanceIdr ?? 0)}
@@ -1886,6 +1989,13 @@ export function AdminPage({ onNavigate }: AdminPageProps) {
               value={custBonusMb}
               onChange={setCustBonusMb}
             />
+            <div className="col-span-2">
+              <NumInput
+                label="Saldo Add-On Hapus Background Permanen (0 – 150 Kuota)"
+                value={custBgAddon}
+                onChange={(v) => setCustBgAddon(Math.max(0, Math.min(150, v)))}
+              />
+            </div>
           </div>
 
           <div className="space-y-2 border-t border-zinc-200 pt-3 dark:border-zinc-800">

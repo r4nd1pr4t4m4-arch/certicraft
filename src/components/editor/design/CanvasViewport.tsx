@@ -1,4 +1,4 @@
-import React, { useEffect, useRef, useState } from 'react';
+import React, { useCallback, useEffect, useRef, useState } from 'react';
 import { Canvas, ActiveSelection, Line, FabricObject } from 'fabric';
 import {
   ZoomIn,
@@ -18,6 +18,8 @@ import {
   Group,
   Ungroup,
   Crown,
+  ChevronLeft,
+  ChevronRight,
 } from 'lucide-react';
 import type { TemplateRecord } from '@/src/types/template';
 import { useEditorStore } from '@/src/store/useEditorStore';
@@ -116,6 +118,124 @@ export function CanvasViewport() {
 
   const [fitZoom, setFitZoom] = useState(0.75);
   const [showMobileDPad, setShowMobileDPad] = useState(false);
+
+  // Horizontal scroll controls for the bottom canvas bar (arrows + mouse wheel + click-and-drag)
+  const bottomBarRef = useRef<HTMLDivElement>(null);
+  const activePageBtnRef = useRef<HTMLButtonElement>(null);
+  const suppressNextBarClickRef = useRef(false);
+  const [canScrollBarLeft, setCanScrollBarLeft] = useState(false);
+  const [canScrollBarRight, setCanScrollBarRight] = useState(false);
+  const [isDraggingBottomBar, setIsDraggingBottomBar] = useState(false);
+
+  const updateBottomBarScrollState = useCallback(() => {
+    const el = bottomBarRef.current;
+    if (!el) return;
+    const maxScroll = Math.max(0, el.scrollWidth - el.clientWidth);
+    setCanScrollBarLeft(el.scrollLeft > 2);
+    setCanScrollBarRight(maxScroll - el.scrollLeft > 2);
+  }, []);
+
+  useEffect(() => {
+    const el = bottomBarRef.current;
+    if (!el) return;
+
+    updateBottomBarScrollState();
+
+    const onScroll = () => updateBottomBarScrollState();
+    const onWheel = (e: WheelEvent) => {
+      if (el.scrollWidth <= el.clientWidth + 1) return;
+      if (Math.abs(e.deltaY) > Math.abs(e.deltaX) && e.deltaY !== 0) {
+        e.preventDefault();
+        el.scrollLeft += e.deltaY;
+        updateBottomBarScrollState();
+      }
+    };
+
+    el.addEventListener('scroll', onScroll, { passive: true });
+    el.addEventListener('wheel', onWheel, { passive: false });
+
+    const ro = new ResizeObserver(() => updateBottomBarScrollState());
+    ro.observe(el);
+
+    return () => {
+      el.removeEventListener('scroll', onScroll);
+      el.removeEventListener('wheel', onWheel);
+      ro.disconnect();
+    };
+  }, [template?.id, updateBottomBarScrollState]);
+
+  useEffect(() => {
+    const raf = requestAnimationFrame(() => updateBottomBarScrollState());
+    return () => cancelAnimationFrame(raf);
+  }, [
+    template?.pages.length,
+    selectedIds.length,
+    activePageIndex,
+    designPreviewSample,
+    updateBottomBarScrollState,
+  ]);
+
+  useEffect(() => {
+    activePageBtnRef.current?.scrollIntoView({
+      behavior: 'smooth',
+      inline: 'nearest',
+      block: 'nearest',
+    });
+  }, [activePageIndex, template?.pages.length]);
+
+  const scrollBottomBarBy = (direction: -1 | 1) => {
+    const el = bottomBarRef.current;
+    if (!el) return;
+    const step = Math.max(180, Math.round(el.clientWidth * 0.45));
+    el.scrollBy({ left: direction * step, behavior: 'smooth' });
+  };
+
+  const handleBottomBarPointerDown = (e: React.PointerEvent<HTMLDivElement>) => {
+    if (e.pointerType !== 'mouse' || e.button !== 0) return;
+    const el = bottomBarRef.current;
+    if (!el || el.scrollWidth <= el.clientWidth + 1) return;
+
+    const startX = e.clientX;
+    const startScrollLeft = el.scrollLeft;
+    let dragged = false;
+
+    const onPointerMove = (ev: PointerEvent) => {
+      const dx = ev.clientX - startX;
+      if (!dragged && Math.abs(dx) > 5) {
+        dragged = true;
+        setIsDraggingBottomBar(true);
+      }
+      if (dragged) {
+        el.scrollLeft = startScrollLeft - dx;
+        updateBottomBarScrollState();
+      }
+    };
+
+    const cleanup = () => {
+      window.removeEventListener('pointermove', onPointerMove);
+      window.removeEventListener('pointerup', cleanup);
+      window.removeEventListener('pointercancel', cleanup);
+      if (dragged) {
+        suppressNextBarClickRef.current = true;
+        window.setTimeout(() => {
+          suppressNextBarClickRef.current = false;
+        }, 0);
+      }
+      setIsDraggingBottomBar(false);
+    };
+
+    window.addEventListener('pointermove', onPointerMove);
+    window.addEventListener('pointerup', cleanup);
+    window.addEventListener('pointercancel', cleanup);
+  };
+
+  const handleBottomBarClickCapture = (e: React.MouseEvent<HTMLDivElement>) => {
+    if (suppressNextBarClickRef.current) {
+      e.preventDefault();
+      e.stopPropagation();
+      suppressNextBarClickRef.current = false;
+    }
+  };
 
   const computeFitZoom = () => {
     if (!containerRef.current || !template) return 0.7;
@@ -945,12 +1065,39 @@ export function CanvasViewport() {
       )}
 
       {/* Bottom Canvas Bar: Multi-Page Switcher + Precision Toggles + Group/Ungroup + Zoom */}
-      <div className="no-scrollbar flex h-11 shrink-0 items-center justify-between gap-2 overflow-x-auto border-t border-zinc-200 bg-white px-2.5 text-xs sm:px-3 dark:border-zinc-800 dark:bg-zinc-950">
+      <div className="relative h-11 shrink-0 border-t border-zinc-200 bg-white text-xs dark:border-zinc-800 dark:bg-zinc-950">
+        {canScrollBarLeft && (
+          <div className="pointer-events-none absolute inset-y-0 left-0 z-20 flex items-center bg-gradient-to-r from-white via-white/95 to-transparent pr-3 pl-1 dark:from-zinc-950 dark:via-zinc-950/95">
+            <button
+              type="button"
+              onClick={() => scrollBottomBarBy(-1)}
+              aria-label="Geser bilah ke kiri"
+              title="Geser bilah ke kiri"
+              className="pointer-events-auto flex h-7 w-7 items-center justify-center rounded-md border border-zinc-200 bg-white text-zinc-600 shadow-xs transition-colors hover:bg-zinc-100 hover:text-zinc-900 dark:border-zinc-700 dark:bg-zinc-900 dark:text-zinc-300 dark:hover:bg-zinc-800 dark:hover:text-white"
+            >
+              <ChevronLeft className="h-4 w-4" />
+            </button>
+          </div>
+        )}
+
+        <div
+          ref={bottomBarRef}
+          onPointerDown={handleBottomBarPointerDown}
+          onClickCapture={handleBottomBarClickCapture}
+          className={`no-scrollbar flex h-full items-center justify-between gap-2 overflow-x-auto px-2.5 touch-pan-x select-none sm:px-3 ${
+            canScrollBarLeft || canScrollBarRight
+              ? isDraggingBottomBar
+                ? 'cursor-grabbing'
+                : 'cursor-grab'
+              : ''
+          }`}
+        >
         {/* Multi-Page Tabs */}
         <div className="flex shrink-0 items-center gap-1">
           {template.pages.map((p, idx) => (
             <div key={p.id} className="flex items-center gap-0.5">
               <button
+                ref={activePageIndex === idx ? activePageBtnRef : undefined}
                 type="button"
                 onClick={() => setActivePageIndex(idx)}
                 className={`inline-flex h-7 items-center gap-1 rounded-md px-2.5 font-medium transition-colors whitespace-nowrap ${
@@ -1123,6 +1270,21 @@ export function CanvasViewport() {
             <Maximize2 className="h-3.5 w-3.5" />
           </button>
         </div>
+        </div>
+
+        {canScrollBarRight && (
+          <div className="pointer-events-none absolute inset-y-0 right-0 z-20 flex items-center bg-gradient-to-l from-white via-white/95 to-transparent pr-1 pl-3 dark:from-zinc-950 dark:via-zinc-950/95">
+            <button
+              type="button"
+              onClick={() => scrollBottomBarBy(1)}
+              aria-label="Geser bilah ke kanan"
+              title="Geser bilah ke kanan"
+              className="pointer-events-auto flex h-7 w-7 items-center justify-center rounded-md border border-zinc-200 bg-white text-zinc-600 shadow-xs transition-colors hover:bg-zinc-100 hover:text-zinc-900 dark:border-zinc-700 dark:bg-zinc-900 dark:text-zinc-300 dark:hover:bg-zinc-800 dark:hover:text-white"
+            >
+              <ChevronRight className="h-4 w-4" />
+            </button>
+          </div>
+        )}
       </div>
     </div>
   );

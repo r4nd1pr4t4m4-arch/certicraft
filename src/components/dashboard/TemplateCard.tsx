@@ -1,4 +1,4 @@
-import { useEffect, useState } from 'react';
+import { useEffect, useMemo, useState } from 'react';
 import {
   Copy,
   Download,
@@ -10,11 +10,35 @@ import {
   Loader2,
   Globe,
   Lock,
+  ImagePlus,
 } from 'lucide-react';
-import type { TemplateRecord } from '@/src/types/template';
+import { getTemplateKind, type TemplateRecord } from '@/src/types/template';
 import { renderTemplateThumbnailBlob } from '@/src/lib/export/render-pipeline';
 import { frameSvgToDataUrl } from '@/src/lib/frames/built-in-frames';
 import { getActiveVariableKeys } from '@/src/lib/variables/parser';
+import {
+  buildHolidayPresetNotes,
+  buildSchoolAcademicEvents,
+  formatCalendarLayoutBadge,
+  getCalendarPaperDimensionsMm,
+  getEffectiveCalendarSpan,
+  mergeDateNotes,
+} from '@/src/lib/calendar/presets';
+import {
+  computeCalendarPages,
+  preloadCalendarMediaImages,
+  renderCalendarPageToCanvas,
+} from '@/src/lib/calendar/sheet-renderer';
+import { normalizeCalendarConfig } from '@/src/lib/calendar/starters';
+import {
+  DEFAULT_PHOTO_LAYOUT_CONFIG,
+  getPhotoPaperDimensionsMm,
+  getTotalPlacementRotationDeg,
+  resolveItemVariant,
+} from '@/src/lib/photo-layout/presets';
+import { packPhotosIntoSheets } from '@/src/lib/photo-layout/packing';
+import { drawFramedPhotoOnCtx } from '@/src/lib/photo-layout/crop-renderer';
+import type { PhotoItem } from '@/src/lib/photo-layout/types';
 
 interface TemplateCardProps {
   template: TemplateRecord;
@@ -28,6 +52,157 @@ interface TemplateCardProps {
   syncing?: boolean;
 }
 
+
+function loadPreviewImage(src: string): Promise<HTMLImageElement | null> {
+  return new Promise((resolve) => {
+    const img = new Image();
+    img.crossOrigin = 'anonymous';
+    img.onload = () => resolve(img);
+    img.onerror = () => resolve(null);
+    img.src = src;
+  });
+}
+
+async function renderPhotoLayoutThumbnailDataUrl(template: TemplateRecord): Promise<string | null> {
+  const proj = template.photoLayoutProject;
+  const config = { ...DEFAULT_PHOTO_LAYOUT_CONFIG, ...(proj?.config ?? {}) };
+  const items: PhotoItem[] = proj?.items ?? [];
+  const { widthMm, heightMm } = getPhotoPaperDimensionsMm(config);
+
+  const maxDim = Math.max(widthMm, heightMm);
+  const pxPerMm = 520 / maxDim;
+  const canvas = document.createElement('canvas');
+  canvas.width = Math.max(120, Math.round(widthMm * pxPerMm));
+  canvas.height = Math.max(120, Math.round(heightMm * pxPerMm));
+  const ctx = canvas.getContext('2d');
+  if (!ctx) return null;
+
+  ctx.fillStyle = config.sheetBgColor || '#FFFFFF';
+  ctx.fillRect(0, 0, canvas.width, canvas.height);
+
+  if (items.length === 0) {
+    return null;
+  }
+
+  const packed = packPhotosIntoSheets(items, config);
+  const sheet = packed.sheets[0];
+  if (!sheet) return null;
+
+  const itemMap = new Map(items.map((item) => [item.id, item]));
+  const uniqueUrls = new Set<string>();
+  for (const p of sheet.placements) {
+    const item = itemMap.get(p.itemId);
+    if (!item) continue;
+    const variant = resolveItemVariant(item, p.variantId);
+    if (variant.srcDataUrl) uniqueUrls.add(variant.srcDataUrl);
+  }
+  const imgMap = new Map<string, HTMLImageElement>();
+
+  await Promise.all(
+    Array.from(uniqueUrls).map(async (url) => {
+      const img = await loadPreviewImage(url);
+      if (img) imgMap.set(url, img);
+    })
+  );
+
+  for (const p of sheet.placements) {
+    const item = itemMap.get(p.itemId);
+    if (!item) continue;
+    const variant = resolveItemVariant(item, p.variantId);
+    const img = imgMap.get(variant.srcDataUrl);
+
+    const x = p.xMm * pxPerMm;
+    const y = p.yMm * pxPerMm;
+    const w = p.wMm * pxPerMm;
+    const h = p.hMm * pxPerMm;
+
+    if (img) {
+      const totalRotationDeg = getTotalPlacementRotationDeg(item, p.rotated);
+      drawFramedPhotoOnCtx(
+        ctx,
+        img,
+        p.xMm,
+        p.yMm,
+        p.wMm,
+        p.hMm,
+        variant.crop,
+        item.frame,
+        totalRotationDeg,
+        pxPerMm
+      );
+    } else {
+      ctx.fillStyle = '#E2E8F0';
+      ctx.fillRect(x, y, w, h);
+    }
+
+    if (config.drawPhotoBorder) {
+      ctx.strokeStyle = config.borderColor || '#CBD5E1';
+      ctx.lineWidth = Math.max(0.7, 0.2 * pxPerMm);
+      ctx.strokeRect(x, y, w, h);
+    }
+
+    if (config.cuttingGuides === 'dashed' || config.cuttingGuides === 'both') {
+      ctx.save();
+      ctx.strokeStyle = 'rgba(71, 85, 105, 0.55)';
+      ctx.lineWidth = Math.max(0.6, 0.14 * pxPerMm);
+      ctx.setLineDash([1.8 * pxPerMm, 1.5 * pxPerMm]);
+      ctx.strokeRect(x, y, w, h);
+      ctx.restore();
+    }
+  }
+
+  if (config.cuttingGuides === 'crop_marks' || config.cuttingGuides === 'both') {
+    ctx.save();
+    ctx.strokeStyle = '#334155';
+    ctx.lineWidth = Math.max(0.7, 0.18 * pxPerMm);
+    ctx.beginPath();
+    for (const s of sheet.cutGuides) {
+      ctx.moveTo(s.x1Mm * pxPerMm, s.y1Mm * pxPerMm);
+      ctx.lineTo(s.x2Mm * pxPerMm, s.y2Mm * pxPerMm);
+    }
+    ctx.stroke();
+    ctx.restore();
+  }
+
+  return canvas.toDataURL('image/png');
+}
+
+async function renderCalendarThumbnailDataUrl(template: TemplateRecord): Promise<string | null> {
+  const proj = template.calendarProject;
+  const config = normalizeCalendarConfig(proj?.config);
+  const startYear = config.year;
+  const endYear = getEffectiveCalendarSpan(config) === 'academic' ? config.year + 1 : config.year;
+  const baseNotes = buildHolidayPresetNotes(
+    config.holidayPreset,
+    startYear,
+    endYear,
+    config.hijriOffset
+  );
+  const presetNotes = proj?.includeSchoolPreset
+    ? { ...baseNotes, ...buildSchoolAcademicEvents(config.year) }
+    : baseNotes;
+  const allNotesMap = mergeDateNotes(
+    presetNotes,
+    proj?.customNotes ?? {},
+    proj?.disabledPresetDates ?? []
+  );
+
+  const pages = computeCalendarPages(config, allNotesMap);
+  const firstPage = pages[0];
+  if (!firstPage) return null;
+
+  const imageCache = await preloadCalendarMediaImages(config);
+  const { widthMm, heightMm } = getCalendarPaperDimensionsMm(config);
+  const pxPerMm = 540 / Math.max(widthMm, heightMm);
+  const canvas = document.createElement('canvas');
+  renderCalendarPageToCanvas(canvas, config, firstPage, pxPerMm, {
+    drawCutGuides: true,
+    imageCache,
+    showEmptyImagePlaceholder: false,
+  });
+  return canvas.toDataURL('image/png');
+}
+
 export function TemplateCard({
   template,
   onOpen,
@@ -39,9 +214,11 @@ export function TemplateCard({
   isSyncedToCloud,
   syncing,
 }: TemplateCardProps) {
+  const kind = getTemplateKind(template);
+  const isCertificate = kind === 'certificate';
   const [previewPageIdx, setPreviewPageIdx] = useState<number>(0);
   const [thumbUrl, setThumbUrl] = useState<string | null>(null);
-  const hasTwoPages = template.pages.length >= 2;
+  const hasTwoPages = isCertificate && template.pages.length >= 2;
 
   const safePageIdx = hasTwoPages ? Math.min(previewPageIdx, template.pages.length - 1) : 0;
 
@@ -55,21 +232,71 @@ export function TemplateCard({
     let active = true;
     let createdUrl: string | null = null;
 
-    renderTemplateThumbnailBlob(template, safePageIdx).then((blob) => {
-      if (!active || !blob) return;
-      createdUrl = URL.createObjectURL(blob);
-      setThumbUrl(createdUrl);
-    });
+    if (kind === 'certificate') {
+      renderTemplateThumbnailBlob(template, safePageIdx).then((blob) => {
+        if (!active || !blob) return;
+        createdUrl = URL.createObjectURL(blob);
+        setThumbUrl(createdUrl);
+      });
+    } else if (kind === 'calendar') {
+      renderCalendarThumbnailDataUrl(template)
+        .then((dataUrl) => {
+          if (active) setThumbUrl(dataUrl);
+        })
+        .catch(() => {
+          if (active) setThumbUrl(null);
+        });
+    } else {
+      renderPhotoLayoutThumbnailDataUrl(template)
+        .then((dataUrl) => {
+          if (active) setThumbUrl(dataUrl);
+        })
+        .catch(() => {
+          if (active) setThumbUrl(null);
+        });
+    }
 
     return () => {
       active = false;
       if (createdUrl) URL.revokeObjectURL(createdUrl);
     };
-  }, [template, safePageIdx]);
+  }, [template, kind, safePageIdx]);
 
-  const activePage = template.pages[safePageIdx] ?? template.pages[0];
+  const paperDims = useMemo(() => {
+    if (kind === 'calendar') {
+      const cfg = normalizeCalendarConfig(template.calendarProject?.config);
+      const dims = getCalendarPaperDimensionsMm(cfg);
+      return {
+        label: cfg.paperPreset.toUpperCase(),
+        widthMm: dims.widthMm,
+        heightMm: dims.heightMm,
+        orientation: dims.widthMm >= dims.heightMm ? 'landscape' : 'portrait',
+      };
+    }
+    if (kind === 'photo_layout') {
+      const cfg = {
+        ...DEFAULT_PHOTO_LAYOUT_CONFIG,
+        ...(template.photoLayoutProject?.config ?? {}),
+      };
+      const dims = getPhotoPaperDimensionsMm(cfg);
+      return {
+        label: cfg.paperPreset.toUpperCase(),
+        widthMm: dims.widthMm,
+        heightMm: dims.heightMm,
+        orientation: dims.widthMm >= dims.heightMm ? 'landscape' : 'portrait',
+      };
+    }
+    return {
+      label: template.paper.preset.toUpperCase(),
+      widthMm: template.paper.widthMm,
+      heightMm: template.paper.heightMm,
+      orientation: template.paper.orientation,
+    };
+  }, [kind, template]);
+
+  const activePage = isCertificate ? template.pages[safePageIdx] ?? template.pages[0] : undefined;
   const fallbackFrameUrl =
-    activePage?.background.type === 'frame'
+    isCertificate && activePage?.background.type === 'frame'
       ? frameSvgToDataUrl(
           activePage.background.frameId,
           template.paper.logicalWidth,
@@ -79,7 +306,21 @@ export function TemplateCard({
         )
       : null;
 
-  const varCount = getActiveVariableKeys(template).size;
+  const varCount = isCertificate ? getActiveVariableKeys(template).size : 0;
+  const totalPhotoCopies =
+    kind === 'photo_layout'
+      ? (template.photoLayoutProject?.items ?? []).reduce((sum, item) => {
+          if (item.groupMode === 'different') {
+            return sum + (item.variants ?? []).filter((v) => Boolean(v.srcDataUrl)).length;
+          }
+          return sum + Math.max(0, Math.floor(item.copies || 0));
+        }, 0)
+      : 0;
+  const calendarModeLabel =
+    kind === 'calendar'
+      ? formatCalendarLayoutBadge(template.calendarProject?.config ?? {})
+      : '';
+
   const parsedUpdated = new Date(template.updatedAt);
   const updatedLabel = Number.isNaN(parsedUpdated.getTime())
     ? 'Baru saja'
@@ -100,15 +341,19 @@ export function TemplateCard({
           <div
             className="relative flex max-h-full max-w-full items-center justify-center overflow-hidden rounded border border-black/10 bg-white shadow-sm transition-transform duration-200 group-hover:scale-[1.02]"
             style={{
-              aspectRatio: `${template.paper.widthMm} / ${template.paper.heightMm}`,
-              height: template.paper.orientation === 'portrait' ? '100%' : 'auto',
-              width: template.paper.orientation === 'landscape' ? '92%' : 'auto',
+              aspectRatio: `${paperDims.widthMm} / ${paperDims.heightMm}`,
+              height: paperDims.orientation === 'portrait' ? '100%' : 'auto',
+              width: paperDims.orientation === 'landscape' ? '92%' : 'auto',
             }}
           >
             {thumbUrl ? (
               <img
                 src={thumbUrl}
-                alt={`Pratinjau ${template.name} Halaman ${previewPageIdx + 1}`}
+                alt={
+                  isCertificate
+                    ? `Pratinjau ${template.name} Halaman ${previewPageIdx + 1}`
+                    : `Pratinjau ${template.name}`
+                }
                 referrerPolicy="no-referrer"
                 className="h-full w-full object-contain"
               />
@@ -119,6 +364,11 @@ export function TemplateCard({
                 referrerPolicy="no-referrer"
                 className="h-full w-full object-cover opacity-80"
               />
+            ) : kind === 'photo_layout' && totalPhotoCopies === 0 ? (
+              <div className="flex h-full w-full flex-col items-center justify-center gap-1.5 bg-zinc-50 px-2 text-center text-[11px] text-zinc-400">
+                <ImagePlus className="h-5 w-5 text-zinc-300" />
+                <span>Belum ada foto</span>
+              </div>
             ) : (
               <div className="flex h-full w-full items-center justify-center bg-zinc-50 text-xs text-zinc-400">
                 Memuat pratinjau...
@@ -127,7 +377,7 @@ export function TemplateCard({
           </div>
         </button>
 
-        {/* Quick Flip Page 1 / Page 2 for Duplex Templates */}
+        {/* Quick Flip Page 1 / Page 2 for Duplex Certificates */}
         {hasTwoPages && (
           <button
             type="button"
@@ -158,13 +408,40 @@ export function TemplateCard({
           </button>
 
           <p className="mt-1.5 flex flex-wrap items-center gap-x-2 gap-y-0.5 text-xs text-zinc-500 tabular-nums dark:text-zinc-400">
-            <span>{template.pages.length} Halaman</span>
-            <span aria-hidden="true">·</span>
-            <span>
-              {template.paper.preset.toUpperCase()} ({template.paper.widthMm}×{template.paper.heightMm} mm)
-            </span>
-            <span aria-hidden="true">·</span>
-            <span>{varCount} Variabel</span>
+            {kind === 'certificate' ? (
+              <>
+                <span>{template.pages.length} Halaman</span>
+                <span aria-hidden="true">·</span>
+                <span>
+                  {paperDims.label} ({Math.round(paperDims.widthMm)}×{Math.round(paperDims.heightMm)}{' '}
+                  mm)
+                </span>
+                <span aria-hidden="true">·</span>
+                <span>{varCount} Variabel</span>
+              </>
+            ) : kind === 'calendar' ? (
+              <>
+                <span>Kalender</span>
+                <span aria-hidden="true">·</span>
+                <span>
+                  {paperDims.label} ({Math.round(paperDims.widthMm)}×{Math.round(paperDims.heightMm)}{' '}
+                  mm)
+                </span>
+                <span aria-hidden="true">·</span>
+                <span>{calendarModeLabel}</span>
+              </>
+            ) : (
+              <>
+                <span>Tata Letak Foto</span>
+                <span aria-hidden="true">·</span>
+                <span>
+                  {paperDims.label} ({Math.round(paperDims.widthMm)}×{Math.round(paperDims.heightMm)}{' '}
+                  mm)
+                </span>
+                <span aria-hidden="true">·</span>
+                <span>{totalPhotoCopies} Foto</span>
+              </>
+            )}
           </p>
         </div>
 
@@ -174,7 +451,7 @@ export function TemplateCard({
           </span>
 
           <div className="flex items-center gap-1">
-            {onPublishPublic && (
+            {isCertificate && onPublishPublic && (
               <button
                 type="button"
                 onClick={() => onPublishPublic(template)}
@@ -229,14 +506,16 @@ export function TemplateCard({
             >
               <Copy className="h-3.5 w-3.5" />
             </button>
-            <button
-              type="button"
-              onClick={() => onExportPack(template.id)}
-              title="Ekspor .certpack"
-              className="flex h-8 w-8 items-center justify-center rounded-md text-zinc-500 transition-colors hover:bg-zinc-100 hover:text-zinc-900 dark:text-zinc-400 dark:hover:bg-zinc-800 dark:hover:text-zinc-100"
-            >
-              <Download className="h-3.5 w-3.5" />
-            </button>
+            {isCertificate && (
+              <button
+                type="button"
+                onClick={() => onExportPack(template.id)}
+                title="Ekspor .certpack"
+                className="flex h-8 w-8 items-center justify-center rounded-md text-zinc-500 transition-colors hover:bg-zinc-100 hover:text-zinc-900 dark:text-zinc-400 dark:hover:bg-zinc-800 dark:hover:text-zinc-100"
+              >
+                <Download className="h-3.5 w-3.5" />
+              </button>
+            )}
             <button
               type="button"
               onClick={() => onDelete(template)}

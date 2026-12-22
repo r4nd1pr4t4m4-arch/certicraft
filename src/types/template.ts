@@ -1,3 +1,20 @@
+import type { CalendarConfig, DateNoteRecord } from '@/src/lib/calendar/types';
+import type { PhotoItem, PhotoLayoutConfig } from '@/src/lib/photo-layout/types';
+
+export type TemplateKind = 'certificate' | 'calendar' | 'photo_layout';
+
+export interface CalendarProjectData {
+  config: CalendarConfig;
+  customNotes: Record<string, DateNoteRecord>;
+  disabledPresetDates: string[];
+  includeSchoolPreset: boolean;
+}
+
+export interface PhotoLayoutProjectData {
+  config: PhotoLayoutConfig;
+  items: PhotoItem[];
+}
+
 export type PaperPreset = 'a4' | 'f4' | 'custom';
 export type PaperOrientation = 'landscape' | 'portrait';
 
@@ -152,6 +169,7 @@ export interface TemplateRecord {
   id: string;
   schemaVersion: number;
   userId: string | null;
+  kind?: TemplateKind;
   name: string;
   thumbnailAssetId: string | null;
   createdAt: string;
@@ -163,11 +181,19 @@ export interface TemplateRecord {
   sourcePublicTemplateId?: string;
   sourcePublicTemplateTitle?: string;
   googleSheetUrl?: string;
+  calendarProject?: CalendarProjectData;
+  photoLayoutProject?: PhotoLayoutProjectData;
   exportSettings: {
     filenamePattern: string;
     defaultDpi: 150 | 300;
     printOptions?: PrintProductionOptions;
   };
+}
+
+export function getTemplateKind(template: Pick<TemplateRecord, 'kind'> | null | undefined): TemplateKind {
+  if (template?.kind === 'calendar') return 'calendar';
+  if (template?.kind === 'photo_layout') return 'photo_layout';
+  return 'certificate';
 }
 
 export interface AssetRecord {

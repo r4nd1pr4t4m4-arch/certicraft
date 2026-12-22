@@ -40,6 +40,9 @@ function getOrderKindLabel(order: PaymentRequestRecord): string {
   if (order.kind === 'storage_addon') {
     return `Add-On Kuota Cloud Permanen (+${order.addonMb ?? 0} MB)`;
   }
+  if (order.kind === 'bg_quota_addon') {
+    return `Add-On Kuota Hapus Background (+${order.addonBgQuota ?? 0} Kuota)`;
+  }
   if (order.kind === 'wallet_topup') {
     return 'Top-Up Saldo Akun myCertiCraft';
   }
@@ -209,7 +212,7 @@ export function PaymentResultPage({ status, onNavigate }: PaymentResultPageProps
 
               <p className="mt-2 max-w-lg text-xs leading-relaxed text-zinc-600 sm:text-sm dark:text-zinc-400">
                 {effectiveState === 'success'
-                  ? 'Terima kasih! Pembayaran Midtrans Anda telah tercatat. Status paket, Add-On Cloud, Saldo Akun, atau akses template Anda akan aktif segera setelah konfirmasi sistem selesai.'
+                  ? 'Terima kasih! Pembayaran Midtrans Anda telah tercatat. Status paket, Add-On Cloud, Kuota Hapus Background, Saldo Akun, atau akses template Anda akan aktif segera setelah konfirmasi sistem selesai.'
                   : effectiveState === 'pending'
                   ? 'Instruksi pembayaran Anda telah diterbitkan oleh Midtrans (misalnya Virtual Account, QRIS, atau gerai retail). Selesaikan pembayaran sebelum batas waktu berakhir agar pesanan langsung diproses.'
                   : 'Transaksi Midtrans dibatalkan, kedaluwarsa, atau ditolak oleh penyedia pembayaran. Tidak ada saldo akun myCertiCraft yang terpotong secara permanen untuk transaksi gagal ini.'}

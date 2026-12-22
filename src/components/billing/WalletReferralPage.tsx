@@ -409,9 +409,11 @@ export function WalletReferralPage({ onNavigate }: WalletReferralPageProps) {
                               ? 'Top-Up Saldo Akun'
                               : ord.kind === 'storage_addon'
                                 ? `Add-On Cloud +${ord.addonMb} MB`
-                                : ord.kind === 'template_purchase'
-                                  ? `Beli Template: ${ord.publicTemplateTitle || 'Galeri Publik'}`
-                                  : `Langganan ${ord.targetTier === 'institution' ? 'Instansi' : 'Pro'} (${ord.billingCycle === 'yearly' ? 'Tahunan' : 'Bulanan'})`}
+                                : ord.kind === 'bg_quota_addon'
+                                  ? `Add-On Hapus Background (+${ord.addonBgQuota ?? 0} Kuota)`
+                                  : ord.kind === 'template_purchase'
+                                    ? `Beli Template: ${ord.publicTemplateTitle || 'Galeri Publik'}`
+                                    : `Langganan ${ord.targetTier === 'institution' ? 'Instansi' : 'Pro'} (${ord.billingCycle === 'yearly' ? 'Tahunan' : 'Bulanan'})`}
                           </div>
                           <div className="mt-0.5 font-mono text-[11px] text-zinc-500">
                             {ord.id} · {new Date(ord.createdAt).toLocaleDateString('id-ID')}
@@ -421,6 +423,11 @@ export function WalletReferralPage({ onNavigate }: WalletReferralPageProps) {
                           <div className="font-mono font-semibold tabular-nums">
                             {formatIdr(ord.finalPayableIdr > 0 ? ord.finalPayableIdr : ord.walletUsedIdr)}
                           </div>
+                          {(ord.uniqueCodeIdr ?? 0) > 0 && (
+                            <div className="font-mono text-[10px] text-zinc-500 tabular-nums dark:text-zinc-400">
+                              Termasuk kode unik {formatIdr(ord.uniqueCodeIdr ?? 0)}
+                            </div>
+                          )}
                           <div
                             className={`text-[11px] font-semibold ${
                               ord.status === 'approved'
@@ -455,6 +462,10 @@ export function WalletReferralPage({ onNavigate }: WalletReferralPageProps) {
                   <p className="mt-1 text-xs text-zinc-500 dark:text-zinc-400">
                     Template yang telah disetujui tetap tayang dan terus menghasilkan komisi ke
                     Saldo Akun Anda bahkan bila masa langganan sempat kedaluwarsa.
+                  </p>
+                  <p className="mt-1 text-[11px] text-zinc-500 tabular-nums dark:text-zinc-400">
+                    Syarat pencairan komisi: min. 5 template publik · 5 undangan baru · 3
+                    undangan berlangganan Pro/Instansi.
                   </p>
                 </div>
                 <div className="flex flex-wrap items-center gap-2">

@@ -60,6 +60,9 @@ service cloud.firestore {
         'freeTemplateCommissionIdr', 'freeTemplateMonthlyCapIdr',
         'paidTemplateCreatorSharePct', 'paidTemplateMinPriceIdr', 'paidTemplateMaxPriceIdr',
         'minCreatorPayoutIdr',
+        'proDailyBgQuota', 'proMonthlyBgQuota', 'instDailyBgQuota', 'instMonthlyBgQuota',
+        'bgAddonPricePerQuotaIdr', 'bgAddonBlock10Idr', 'bgAddonBlock50Idr', 'bgAddonBlock100Idr',
+        'bgAddonMaxPurchaseQuota',
         'updatedAt'
       ]) &&
       data.proMonthlyIdr is number && data.proMonthlyIdr >= 0 &&
@@ -84,6 +87,15 @@ service cloud.firestore {
       (!('paidTemplateMinPriceIdr' in data) || (data.paidTemplateMinPriceIdr is number && data.paidTemplateMinPriceIdr >= 1000)) &&
       (!('paidTemplateMaxPriceIdr' in data) || (data.paidTemplateMaxPriceIdr is number && data.paidTemplateMaxPriceIdr >= 1000)) &&
       (!('minCreatorPayoutIdr' in data) || (data.minCreatorPayoutIdr is number && data.minCreatorPayoutIdr >= 10000 && data.minCreatorPayoutIdr <= 5000000)) &&
+      (!('proDailyBgQuota' in data) || (data.proDailyBgQuota is number && data.proDailyBgQuota >= 0 && data.proDailyBgQuota <= 1000)) &&
+      (!('proMonthlyBgQuota' in data) || (data.proMonthlyBgQuota is number && data.proMonthlyBgQuota >= 0 && data.proMonthlyBgQuota <= 10000)) &&
+      (!('instDailyBgQuota' in data) || (data.instDailyBgQuota is number && data.instDailyBgQuota >= 0 && data.instDailyBgQuota <= 1000)) &&
+      (!('instMonthlyBgQuota' in data) || (data.instMonthlyBgQuota is number && data.instMonthlyBgQuota >= 0 && data.instMonthlyBgQuota <= 20000)) &&
+      (!('bgAddonPricePerQuotaIdr' in data) || (data.bgAddonPricePerQuotaIdr is number && data.bgAddonPricePerQuotaIdr >= 100 && data.bgAddonPricePerQuotaIdr <= 100000)) &&
+      (!('bgAddonBlock10Idr' in data) || (data.bgAddonBlock10Idr is number && data.bgAddonBlock10Idr >= 1000 && data.bgAddonBlock10Idr <= 1000000)) &&
+      (!('bgAddonBlock50Idr' in data) || (data.bgAddonBlock50Idr is number && data.bgAddonBlock50Idr >= 5000 && data.bgAddonBlock50Idr <= 5000000)) &&
+      (!('bgAddonBlock100Idr' in data) || (data.bgAddonBlock100Idr is number && data.bgAddonBlock100Idr >= 10000 && data.bgAddonBlock100Idr <= 10000000)) &&
+      (!('bgAddonMaxPurchaseQuota' in data) || (data.bgAddonMaxPurchaseQuota is number && data.bgAddonMaxPurchaseQuota >= 1 && data.bgAddonMaxPurchaseQuota <= 150)) &&
       isValidIso(data.updatedAt);
     }
 
@@ -147,8 +159,10 @@ service cloud.firestore {
       data.keys().hasOnly([
         'uid', 'tier', 'billingCycle', 'status', 'expiresAt',
         'hasSubscribedBefore', 'permanentAddonMb', 'adminBonusMb',
-        'monthlyIssuedCount', 'monthlyIssuedPeriod', 'activatedVia',
-        'lastVoucherCode', 'updatedAt'
+        'monthlyIssuedCount', 'monthlyIssuedPeriod',
+        'bgAddonQuotaRemaining', 'bgDailyUsedCount', 'bgDailyUsedDate',
+        'bgMonthlyUsedCount', 'bgMonthlyUsedPeriod',
+        'activatedVia', 'lastVoucherCode', 'updatedAt'
       ]) &&
       isValidId(data.uid) &&
       data.tier in ['free', 'pro', 'institution'] &&
@@ -160,6 +174,11 @@ service cloud.firestore {
       data.adminBonusMb is number && data.adminBonusMb >= 0 && data.adminBonusMb <= 102400 &&
       data.monthlyIssuedCount is number && data.monthlyIssuedCount >= 0 && data.monthlyIssuedCount <= 1000000 &&
       data.monthlyIssuedPeriod is string && data.monthlyIssuedPeriod.size() <= 16 &&
+      (!('bgAddonQuotaRemaining' in data) || (data.bgAddonQuotaRemaining is number && data.bgAddonQuotaRemaining >= 0 && data.bgAddonQuotaRemaining <= 150)) &&
+      (!('bgDailyUsedCount' in data) || (data.bgDailyUsedCount is number && data.bgDailyUsedCount >= 0 && data.bgDailyUsedCount <= 10000)) &&
+      (!('bgDailyUsedDate' in data) || (data.bgDailyUsedDate is string && data.bgDailyUsedDate.size() == 10 && data.bgDailyUsedDate.matches('^[0-9]{4}-[0-9]{2}-[0-9]{2}$'))) &&
+      (!('bgMonthlyUsedCount' in data) || (data.bgMonthlyUsedCount is number && data.bgMonthlyUsedCount >= 0 && data.bgMonthlyUsedCount <= 100000)) &&
+      (!('bgMonthlyUsedPeriod' in data) || (data.bgMonthlyUsedPeriod is string && data.bgMonthlyUsedPeriod.size() == 7 && data.bgMonthlyUsedPeriod.matches('^[0-9]{4}-[0-9]{2}$'))) &&
       data.activatedVia in ['free', 'voucher', 'wallet', 'manual_admin', 'midtrans'] &&
       (!('lastVoucherCode' in data) || (data.lastVoucherCode is string && data.lastVoucherCode.size() <= 64)) &&
       isValidIso(data.updatedAt);
@@ -252,9 +271,9 @@ service cloud.firestore {
       ]) &&
       data.keys().hasOnly([
         'id', 'uid', 'userEmail', 'userName', 'kind', 'targetTier', 'billingCycle',
-        'addonMb', 'publicTemplateId', 'publicTemplateTitle', 'creatorUid',
+        'addonMb', 'addonBgQuota', 'publicTemplateId', 'publicTemplateTitle', 'creatorUid',
         'baseAmountIdr', 'autoDiscountPct', 'couponCode',
-        'couponDiscountIdr', 'totalDiscountIdr', 'walletUsedIdr', 'finalPayableIdr',
+        'couponDiscountIdr', 'totalDiscountIdr', 'walletUsedIdr', 'uniqueCodeIdr', 'finalPayableIdr',
         'method', 'status', 'paymentReference', 'adminNote',
         'midtransTransactionStatus', 'midtransPaymentType', 'midtransVerifiedAt',
         'createdAt', 'updatedAt'
@@ -263,10 +282,12 @@ service cloud.firestore {
       isValidId(data.uid) &&
       data.userEmail is string && data.userEmail.size() <= 160 &&
       (!('userName' in data) || (data.userName is string && data.userName.size() <= 120)) &&
-      data.kind in ['subscription', 'storage_addon', 'wallet_topup', 'template_purchase'] &&
+      data.kind in ['subscription', 'storage_addon', 'bg_quota_addon', 'wallet_topup', 'template_purchase'] &&
       (!('targetTier' in data) || data.targetTier in ['none', 'pro', 'institution']) &&
       (!('billingCycle' in data) || data.billingCycle in ['none', 'monthly', 'yearly']) &&
       (!('addonMb' in data) || (data.addonMb is number && data.addonMb >= 0 && data.addonMb <= 102400)) &&
+      (!('addonBgQuota' in data) || (data.addonBgQuota is number && data.addonBgQuota >= 1 && data.addonBgQuota <= 150)) &&
+      (data.kind != 'bg_quota_addon' || ('addonBgQuota' in data && data.addonBgQuota is number && data.addonBgQuota >= 1 && data.addonBgQuota <= 150)) &&
       (!('publicTemplateId' in data) || isValidId(data.publicTemplateId)) &&
       (!('publicTemplateTitle' in data) || (data.publicTemplateTitle is string && data.publicTemplateTitle.size() <= 160)) &&
       (!('creatorUid' in data) || isValidId(data.creatorUid)) &&
@@ -276,6 +297,7 @@ service cloud.firestore {
       (!('couponDiscountIdr' in data) || (data.couponDiscountIdr is number && data.couponDiscountIdr >= 0)) &&
       (!('totalDiscountIdr' in data) || (data.totalDiscountIdr is number && data.totalDiscountIdr >= 0)) &&
       data.walletUsedIdr is number && data.walletUsedIdr >= 0 &&
+      (!('uniqueCodeIdr' in data) || (data.uniqueCodeIdr is number && data.uniqueCodeIdr >= 0 && data.uniqueCodeIdr <= 9999)) &&
       data.finalPayableIdr is number && data.finalPayableIdr >= 0 &&
       data.method in ['midtrans', 'manual_transfer', 'wallet'] &&
       data.status in ['pending', 'approved', 'rejected'] &&
@@ -853,6 +875,28 @@ service cloud.firestore {
         : (deltaMb == 100 ? 45000 : (deltaMb == 500 ? 200000 : (deltaMb == 1024 ? 380000 : deltaMb * 500)));
     }
 
+    function bgAddonMaxCap() {
+      return hasPricingDoc() && 'bgAddonMaxPurchaseQuota' in pricingDoc()
+        ? pricingDoc().bgAddonMaxPurchaseQuota
+        : 150;
+    }
+
+    function expectedBgAddonPriceIdr(deltaBg) {
+      return hasPricingDoc()
+        ? (deltaBg == 10 && 'bgAddonBlock10Idr' in pricingDoc()
+            ? pricingDoc().bgAddonBlock10Idr
+            : (deltaBg == 50 && 'bgAddonBlock50Idr' in pricingDoc()
+                ? pricingDoc().bgAddonBlock50Idr
+                : (deltaBg == 100 && 'bgAddonBlock100Idr' in pricingDoc()
+                    ? pricingDoc().bgAddonBlock100Idr
+                    : deltaBg * ('bgAddonPricePerQuotaIdr' in pricingDoc() ? pricingDoc().bgAddonPricePerQuotaIdr : 1000))))
+        : (deltaBg == 10 ? 7500 : (deltaBg == 50 ? 40000 : (deltaBg == 100 ? 85000 : deltaBg * 1000)));
+    }
+
+    function existingBgAddon(data) {
+      return 'bgAddonQuotaRemaining' in data ? data.bgAddonQuotaRemaining : 0;
+    }
+
     function freeTemplateCommissionLimit() {
       return hasPricingDoc() && 'freeTemplateCommissionIdr' in pricingDoc()
         ? pricingDoc().freeTemplateCommissionIdr
@@ -959,6 +1003,7 @@ service cloud.firestore {
           incoming().permanentAddonMb == 0 &&
           incoming().adminBonusMb == 0 &&
           incoming().monthlyIssuedCount == 0 &&
+          (!('bgAddonQuotaRemaining' in incoming()) || incoming().bgAddonQuotaRemaining == 0) &&
           incoming().activatedVia == 'free'
         )
       );
@@ -1007,6 +1052,24 @@ service cloud.firestore {
           walletDebitAmount(uid) >= expectedAddonPriceIdr(incoming().permanentAddonMb - existing().permanentAddonMb) &&
           incoming().diff(existing()).affectedKeys().hasOnly(['permanentAddonMb', 'updatedAt'])
         ) ||
+        // Action 2c: Atomic permanent BG Removal Add-On purchase via Wallet debit (Pro/Institution only, max 150 balance)
+        (
+          isVerifiedOwner(uid) &&
+          existing().tier in ['pro', 'institution'] &&
+          existing().status == 'active' &&
+          incoming().tier == existing().tier &&
+          incoming().billingCycle == existing().billingCycle &&
+          incoming().status == existing().status &&
+          incoming().permanentAddonMb == existing().permanentAddonMb &&
+          incoming().adminBonusMb == existing().adminBonusMb &&
+          'bgAddonQuotaRemaining' in incoming() &&
+          incoming().bgAddonQuotaRemaining > existingBgAddon(existing()) &&
+          incoming().bgAddonQuotaRemaining <= bgAddonMaxCap() &&
+          incoming().bgAddonQuotaRemaining <= 150 &&
+          (incoming().bgAddonQuotaRemaining - existingBgAddon(existing())) <= bgAddonMaxCap() &&
+          walletDebitAmount(uid) >= expectedBgAddonPriceIdr(incoming().bgAddonQuotaRemaining - existingBgAddon(existing())) &&
+          incoming().diff(existing()).affectedKeys().hasOnly(['bgAddonQuotaRemaining', 'updatedAt'])
+        ) ||
         // Action 3: Update monthly issued certificate counter during publish
         (
           isVerifiedOwner(uid) &&
@@ -1020,6 +1083,48 @@ service cloud.firestore {
             incoming().monthlyIssuedPeriod != existing().monthlyIssuedPeriod
           ) &&
           incoming().diff(existing()).affectedKeys().hasOnly(['monthlyIssuedCount', 'monthlyIssuedPeriod', 'updatedAt'])
+        ) ||
+        // Action 4a: Monotonic included BG removal quota usage update (+1 same day/month or reset on newer date/period)
+        (
+          isVerifiedOwner(uid) &&
+          existing().tier in ['pro', 'institution'] &&
+          existing().status == 'active' &&
+          incoming().tier == existing().tier &&
+          incoming().billingCycle == existing().billingCycle &&
+          incoming().status == existing().status &&
+          incoming().permanentAddonMb == existing().permanentAddonMb &&
+          incoming().adminBonusMb == existing().adminBonusMb &&
+          'bgDailyUsedCount' in incoming() &&
+          'bgDailyUsedDate' in incoming() &&
+          'bgMonthlyUsedCount' in incoming() &&
+          'bgMonthlyUsedPeriod' in incoming() &&
+          (
+            (!('bgDailyUsedDate' in existing()) && incoming().bgDailyUsedCount == 1) ||
+            ('bgDailyUsedDate' in existing() && incoming().bgDailyUsedDate == existing().bgDailyUsedDate && incoming().bgDailyUsedCount == existing().bgDailyUsedCount + 1) ||
+            ('bgDailyUsedDate' in existing() && incoming().bgDailyUsedDate > existing().bgDailyUsedDate && incoming().bgDailyUsedCount == 1)
+          ) &&
+          (
+            (!('bgMonthlyUsedPeriod' in existing()) && incoming().bgMonthlyUsedCount == 1) ||
+            ('bgMonthlyUsedPeriod' in existing() && incoming().bgMonthlyUsedPeriod == existing().bgMonthlyUsedPeriod && incoming().bgMonthlyUsedCount == existing().bgMonthlyUsedCount + 1) ||
+            ('bgMonthlyUsedPeriod' in existing() && incoming().bgMonthlyUsedPeriod > existing().bgMonthlyUsedPeriod && incoming().bgMonthlyUsedCount == 1)
+          ) &&
+          incoming().diff(existing()).affectedKeys().hasOnly(['bgDailyUsedCount', 'bgDailyUsedDate', 'bgMonthlyUsedCount', 'bgMonthlyUsedPeriod', 'updatedAt'])
+        ) ||
+        // Action 4b: Consume 1 permanent BG Add-On quota (strict decrement by 1)
+        (
+          isVerifiedOwner(uid) &&
+          existing().tier in ['pro', 'institution'] &&
+          existing().status == 'active' &&
+          incoming().tier == existing().tier &&
+          incoming().billingCycle == existing().billingCycle &&
+          incoming().status == existing().status &&
+          incoming().permanentAddonMb == existing().permanentAddonMb &&
+          incoming().adminBonusMb == existing().adminBonusMb &&
+          'bgAddonQuotaRemaining' in existing() &&
+          existing().bgAddonQuotaRemaining >= 1 &&
+          'bgAddonQuotaRemaining' in incoming() &&
+          incoming().bgAddonQuotaRemaining == existing().bgAddonQuotaRemaining - 1 &&
+          incoming().diff(existing()).affectedKeys().hasOnly(['bgAddonQuotaRemaining', 'updatedAt'])
         )
       );
       allow delete: if isAdmin() && isValidId(uid);

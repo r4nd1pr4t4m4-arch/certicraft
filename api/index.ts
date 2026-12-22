@@ -11,6 +11,7 @@ import {
   handleMidtransVerifyStatus,
   handleMidtransWebhook,
   handleOgVerifyCard,
+  handlePhotoBgQuota,
   handleSheetsFetchCsv,
   handleWhatsappEncrypt,
   handleWhatsappSend,
@@ -81,6 +82,9 @@ export default async function handler(req: ApiRequest, res: ApiResponse) {
       return;
     case 'og/verify-card':
       await handleOgVerifyCard(req, res);
+      return;
+    case 'photo/bg-quota':
+      await handlePhotoBgQuota(req, res);
       return;
     default: {
       const payload = { error: `Endpoint API tidak ditemukan: /api/${route}` };

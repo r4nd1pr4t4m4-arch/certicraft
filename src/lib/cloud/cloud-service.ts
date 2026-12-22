@@ -34,13 +34,17 @@ import type {
 } from '@/src/types/cloud';
 import type { AssetRecord, TemplateRecord } from '@/src/types/template';
 import {
-  calculateStorageAddonPrice,
+  BG_ADDON_ABSOLUTE_MAX_QUOTA,
+  calculateAddonCheckout,
+  calculateBgAddonCheckout,
   calculateSubscriptionCheckout,
+  getBgAddonMaxCap,
   getCurrentPeriodKey,
   getEffectiveCloudQuotaMb,
   getEffectiveTier,
   getMonthlyCertQuotaLimit,
   isPaidSubscriptionActive,
+  sanitizeUniquePaymentCode,
 } from '@/src/lib/cloud/pricing-engine';
 import {
   buildVerifyUrl,
@@ -83,7 +87,12 @@ function computeExtendedExpiry(
   return new Date(baseMs + durationDays * 86400 * 1000).toISOString();
 }
 
-async function blobToCompressedDataUrl(blob: Blob, maxEdge = 1200, quality = 0.72): Promise<string> {
+async function blobToCompressedDataUrl(
+  blob: Blob,
+  maxEdge = 1200,
+  quality = 0.72,
+  preserveAlpha = false
+): Promise<string> {
   if (typeof window === 'undefined') return '';
   return new Promise((resolve) => {
     const img = new Image();
@@ -102,7 +111,7 @@ async function blobToCompressedDataUrl(blob: Blob, maxEdge = 1200, quality = 0.7
           return;
         }
         ctx.drawImage(img, 0, 0, w, h);
-        const isPng = blob.type === 'image/png' && blob.size < 120000;
+        const isPng = preserveAlpha || (blob.type === 'image/png' && blob.size < 120000);
         const dataUrl = isPng
           ? canvas.toDataURL('image/png')
           : canvas.toDataURL('image/jpeg', quality);
@@ -126,13 +135,239 @@ export async function dataUrlToBlob(dataUrl: string): Promise<Blob> {
   return await res.blob();
 }
 
+async function compressDataUrlIfRaster(
+  dataUrl: string,
+  maxEdge: number,
+  quality: number,
+  preserveAlpha = false
+): Promise<string> {
+  if (!dataUrl || dataUrl.startsWith('data:image/svg+xml')) return dataUrl;
+  try {
+    const blob = await dataUrlToBlob(dataUrl);
+    const compressed = await blobToCompressedDataUrl(blob, maxEdge, quality, preserveAlpha);
+    return compressed || dataUrl;
+  } catch {
+    return dataUrl;
+  }
+}
+
 /**
  * Membangun payload ringan template + inlineAssets terkompresi (<= 800 KB) agar cocok disimpan di Firestore.
+ * Mendukung template Sertifikat, Kalender, dan Tata Letak Foto.
  */
 export async function buildCloudTemplatePayload(template: TemplateRecord): Promise<{
   payload: Record<string, unknown>;
   sizeBytes: number;
 }> {
+  if (template.kind === 'calendar') {
+    const baseCloned = JSON.parse(JSON.stringify(template)) as TemplateRecord;
+    let bestPayload: Record<string, unknown> = {
+      template: baseCloned,
+      inlineAssets: {},
+    };
+    let bestSize = estimateJsonBytes(bestPayload);
+
+    const origMedia = template.calendarProject?.config?.media;
+    const hasPageSets = Boolean(
+      origMedia?.pageImageSets &&
+        Object.values(origMedia.pageImageSets).some(
+          (list) => Array.isArray(list) && list.some((img) => Boolean(img?.srcDataUrl))
+        )
+    );
+    const hasMediaImages = Boolean(
+      origMedia &&
+        ((origMedia.sharedImages && origMedia.sharedImages.some((i) => Boolean(i?.srcDataUrl))) ||
+          origMedia.sharedImage?.srcDataUrl ||
+          origMedia.logo?.srcDataUrl ||
+          origMedia.secondaryLogo?.srcDataUrl ||
+          hasPageSets ||
+          (origMedia.pageImages && Object.keys(origMedia.pageImages).length > 0))
+    );
+
+    if (bestSize > 820000 && hasMediaImages) {
+      const compressionPasses = [
+        { maxEdge: 1100, quality: 0.72 },
+        { maxEdge: 820, quality: 0.62 },
+        { maxEdge: 600, quality: 0.52 },
+        { maxEdge: 440, quality: 0.44 },
+        { maxEdge: 320, quality: 0.38 },
+        { maxEdge: 240, quality: 0.32 },
+      ];
+
+      for (const pass of compressionPasses) {
+        const nextTemplate = JSON.parse(JSON.stringify(template)) as TemplateRecord;
+        const nextMedia = nextTemplate.calendarProject?.config?.media;
+        if (nextMedia) {
+          if (Array.isArray(nextMedia.sharedImages) && Array.isArray(origMedia?.sharedImages)) {
+            for (let i = 0; i < nextMedia.sharedImages.length; i++) {
+              const origImg = origMedia.sharedImages[i];
+              if (origImg?.srcDataUrl && nextMedia.sharedImages[i]) {
+                nextMedia.sharedImages[i].srcDataUrl = await compressDataUrlIfRaster(
+                  origImg.srcDataUrl,
+                  pass.maxEdge,
+                  pass.quality,
+                  false
+                );
+              }
+            }
+            nextMedia.sharedImage = null;
+          } else if (nextMedia.sharedImage?.srcDataUrl && origMedia?.sharedImage?.srcDataUrl) {
+            nextMedia.sharedImage.srcDataUrl = await compressDataUrlIfRaster(
+              origMedia.sharedImage.srcDataUrl,
+              pass.maxEdge,
+              pass.quality,
+              false
+            );
+          }
+
+          if (nextMedia.pageImageSets && origMedia?.pageImageSets) {
+            for (const key of Object.keys(nextMedia.pageImageSets)) {
+              const idx = Number(key);
+              const nextList = nextMedia.pageImageSets[idx];
+              const origList = origMedia.pageImageSets[idx];
+              if (Array.isArray(nextList) && Array.isArray(origList)) {
+                for (let i = 0; i < nextList.length; i++) {
+                  const origImg = origList[i];
+                  if (origImg?.srcDataUrl && nextList[i]) {
+                    nextList[i].srcDataUrl = await compressDataUrlIfRaster(
+                      origImg.srcDataUrl,
+                      pass.maxEdge,
+                      pass.quality,
+                      false
+                    );
+                  }
+                }
+              }
+            }
+            nextMedia.pageImages = {};
+          } else if (nextMedia.pageImages && origMedia?.pageImages) {
+            for (const key of Object.keys(nextMedia.pageImages)) {
+              const idx = Number(key);
+              const origImg = origMedia.pageImages[idx];
+              if (origImg?.srcDataUrl && nextMedia.pageImages[idx]) {
+                nextMedia.pageImages[idx].srcDataUrl = await compressDataUrlIfRaster(
+                  origImg.srcDataUrl,
+                  pass.maxEdge,
+                  pass.quality,
+                  false
+                );
+              }
+            }
+          }
+
+          if (nextMedia.logo?.srcDataUrl && origMedia?.logo?.srcDataUrl) {
+            nextMedia.logo.srcDataUrl = await compressDataUrlIfRaster(
+              origMedia.logo.srcDataUrl,
+              Math.min(pass.maxEdge, 512),
+              pass.quality,
+              true
+            );
+          }
+          if (nextMedia.secondaryLogo?.srcDataUrl && origMedia?.secondaryLogo?.srcDataUrl) {
+            nextMedia.secondaryLogo.srcDataUrl = await compressDataUrlIfRaster(
+              origMedia.secondaryLogo.srcDataUrl,
+              Math.min(pass.maxEdge, 512),
+              pass.quality,
+              true
+            );
+          }
+        }
+        const candidatePayload: Record<string, unknown> = {
+          template: nextTemplate,
+          inlineAssets: {},
+        };
+        const candidateSize = estimateJsonBytes(candidatePayload);
+        bestPayload = candidatePayload;
+        bestSize = candidateSize;
+        if (candidateSize <= 840000) break;
+      }
+    }
+
+    return { payload: bestPayload, sizeBytes: bestSize };
+  }
+
+  if (template.kind === 'photo_layout' && template.photoLayoutProject) {
+    const baseCloned = JSON.parse(JSON.stringify(template)) as TemplateRecord;
+    const items = baseCloned.photoLayoutProject?.items ?? [];
+
+    // Coba beberapa tingkat kompresi agar seluruh proyek muat dalam 1 dokumen Firestore (< 900 KB)
+    const compressionPasses = [
+      { maxEdge: 960, quality: 0.72 },
+      { maxEdge: 720, quality: 0.6 },
+      { maxEdge: 520, quality: 0.5 },
+      { maxEdge: 380, quality: 0.42 },
+    ];
+
+    let bestPayload: Record<string, unknown> = { template: baseCloned, inlineAssets: {} };
+    let bestSize = estimateJsonBytes(bestPayload);
+
+    if (bestSize > 820000 && items.length > 0) {
+      for (const pass of compressionPasses) {
+        const nextTemplate = JSON.parse(JSON.stringify(template)) as TemplateRecord;
+        const nextItems = nextTemplate.photoLayoutProject?.items ?? [];
+        for (let i = 0; i < nextItems.length; i++) {
+          const origItem = items[i];
+          const orig = origItem?.srcDataUrl || '';
+          const keepAlpha = Boolean(origItem?.bgRemoved);
+          nextItems[i].srcDataUrl = await compressDataUrlIfRaster(
+            orig,
+            keepAlpha ? Math.min(pass.maxEdge, 640) : pass.maxEdge,
+            pass.quality,
+            keepAlpha
+          );
+          if (nextItems[i].originalSrcDataUrl) {
+            if (pass.maxEdge <= 520) {
+              delete nextItems[i].originalSrcDataUrl;
+            } else {
+              nextItems[i].originalSrcDataUrl = await compressDataUrlIfRaster(
+                origItem?.originalSrcDataUrl || '',
+                Math.min(pass.maxEdge, 640),
+                0.55,
+                false
+              );
+            }
+          }
+          const origVariants = origItem?.variants ?? [];
+          const nextVariants = nextItems[i].variants ?? [];
+          for (let v = 0; v < nextVariants.length; v++) {
+            const vOrig = origVariants[v]?.srcDataUrl || '';
+            const vKeepAlpha = Boolean(origVariants[v]?.bgRemoved);
+            if (vOrig) {
+              nextVariants[v].srcDataUrl = await compressDataUrlIfRaster(
+                vOrig,
+                vKeepAlpha ? Math.min(pass.maxEdge, 640) : pass.maxEdge,
+                pass.quality,
+                vKeepAlpha
+              );
+            }
+            if (nextVariants[v].originalSrcDataUrl) {
+              if (pass.maxEdge <= 520) {
+                delete nextVariants[v].originalSrcDataUrl;
+              } else {
+                nextVariants[v].originalSrcDataUrl = await compressDataUrlIfRaster(
+                  origVariants[v]?.originalSrcDataUrl || '',
+                  Math.min(pass.maxEdge, 640),
+                  0.55,
+                  false
+                );
+              }
+            }
+          }
+        }
+        const candidatePayload: Record<string, unknown> = {
+          template: nextTemplate,
+          inlineAssets: {},
+        };
+        const candidateSize = estimateJsonBytes(candidatePayload);
+        bestPayload = candidatePayload;
+        bestSize = candidateSize;
+        if (candidateSize <= 840000) break;
+      }
+    }
+
+    return { payload: bestPayload, sizeBytes: bestSize };
+  }
+
   const assets = await storageRepo.getAssetsByTemplate(template.id);
   const usedAssetIds = new Set<string>();
   for (const page of template.pages) {
@@ -229,6 +464,34 @@ export async function savePricingConfig(config: PricingConfig): Promise<void> {
     paidTemplateMaxPriceIdr: Math.max(
       Math.max(1000, Math.round(config.paidTemplateMinPriceIdr ?? 5000)),
       Math.round(config.paidTemplateMaxPriceIdr ?? 100000)
+    ),
+    minCreatorPayoutIdr: Math.max(10000, Math.round(config.minCreatorPayoutIdr ?? 50000)),
+    proDailyBgQuota: Math.max(0, Math.min(1000, Math.round(config.proDailyBgQuota ?? 5))),
+    proMonthlyBgQuota: Math.max(0, Math.min(10000, Math.round(config.proMonthlyBgQuota ?? 100))),
+    instDailyBgQuota: Math.max(0, Math.min(1000, Math.round(config.instDailyBgQuota ?? 12))),
+    instMonthlyBgQuota: Math.max(0, Math.min(20000, Math.round(config.instMonthlyBgQuota ?? 250))),
+    bgAddonPricePerQuotaIdr: Math.max(
+      100,
+      Math.min(100000, Math.round(config.bgAddonPricePerQuotaIdr ?? 1000))
+    ),
+    bgAddonBlock10Idr: Math.max(
+      1000,
+      Math.min(1000000, Math.round(config.bgAddonBlock10Idr ?? 7500))
+    ),
+    bgAddonBlock50Idr: Math.max(
+      5000,
+      Math.min(5000000, Math.round(config.bgAddonBlock50Idr ?? 40000))
+    ),
+    bgAddonBlock100Idr: Math.max(
+      10000,
+      Math.min(10000000, Math.round(config.bgAddonBlock100Idr ?? 85000))
+    ),
+    bgAddonMaxPurchaseQuota: Math.max(
+      1,
+      Math.min(
+        BG_ADDON_ABSOLUTE_MAX_QUOTA,
+        Math.round(config.bgAddonMaxPurchaseQuota ?? BG_ADDON_ABSOLUTE_MAX_QUOTA)
+      )
     ),
     updatedAt: new Date().toISOString(),
   };
@@ -538,6 +801,7 @@ export async function submitSubscriptionOrder(params: {
   useWallet: boolean;
   preferredGateway: 'midtrans' | 'manual_transfer';
   manualReference?: string;
+  uniqueCodeIdr?: number;
 }): Promise<{ order: PaymentRequestRecord; instantActivated: boolean; midtransNotice?: string }> {
   const {
     uid,
@@ -553,6 +817,7 @@ export async function submitSubscriptionOrder(params: {
     useWallet,
     preferredGateway,
     manualReference,
+    uniqueCodeIdr: requestedUniqueCode,
   } = params;
 
   // Baca ulang profil & catatan referral langsung dari Firestore agar state React yang lama
@@ -584,6 +849,7 @@ export async function submitSubscriptionOrder(params: {
     }
   }
 
+  const effectiveUniqueCode = sanitizeUniquePaymentCode(requestedUniqueCode);
   const breakdown = calculateSubscriptionCheckout({
     tier,
     cycle,
@@ -593,6 +859,7 @@ export async function submitSubscriptionOrder(params: {
     coupon,
     walletBalanceIdr: wallet.balanceIdr,
     useWallet,
+    uniqueCodeIdr: effectiveUniqueCode,
   });
 
   const now = new Date().toISOString();
@@ -620,6 +887,7 @@ export async function submitSubscriptionOrder(params: {
       couponDiscountIdr: breakdown.couponDiscountIdr,
       totalDiscountIdr: breakdown.totalDiscountIdr,
       walletUsedIdr: breakdown.walletUsedIdr,
+      uniqueCodeIdr: 0,
       finalPayableIdr: 0,
       method: 'wallet',
       status: 'approved',
@@ -684,6 +952,7 @@ export async function submitSubscriptionOrder(params: {
     couponDiscountIdr: breakdown.couponDiscountIdr,
     totalDiscountIdr: breakdown.totalDiscountIdr,
     walletUsedIdr: breakdown.walletUsedIdr,
+    uniqueCodeIdr: breakdown.uniqueCodeIdr,
     finalPayableIdr: breakdown.finalPayableIdr,
     method: preferredGateway,
     status: 'pending',
@@ -735,6 +1004,7 @@ export async function submitStorageAddonOrder(params: {
   useWallet: boolean;
   preferredGateway: 'midtrans' | 'manual_transfer';
   manualReference?: string;
+  uniqueCodeIdr?: number;
 }): Promise<{ order: PaymentRequestRecord; instantActivated: boolean; midtransNotice?: string }> {
   const {
     uid,
@@ -747,15 +1017,22 @@ export async function submitStorageAddonOrder(params: {
     useWallet,
     preferredGateway,
     manualReference,
+    uniqueCodeIdr: requestedUniqueCode,
   } = params;
 
   if (!isPaidSubscriptionActive(currentSub)) {
     throw new Error('Add-On Kuota Penyimpanan Cloud hanya tersedia untuk pelanggan Pro dan Instansi/Percetakan yang aktif.');
   }
 
-  const calc = calculateStorageAddonPrice(addonMb, pricing);
-  const walletUsedIdr = useWallet ? Math.min(calc.baseAmountIdr, Math.max(0, Math.floor(wallet.balanceIdr))) : 0;
-  const finalPayableIdr = Math.max(0, calc.baseAmountIdr - walletUsedIdr);
+  const calc = calculateAddonCheckout({
+    addonMb,
+    pricing,
+    walletBalanceIdr: wallet.balanceIdr,
+    useWallet,
+    uniqueCodeIdr: sanitizeUniquePaymentCode(requestedUniqueCode),
+  });
+  const walletUsedIdr = calc.walletUsedIdr;
+  const finalPayableIdr = calc.finalPayableIdr;
   const now = new Date().toISOString();
   const orderId = safeId('add');
 
@@ -777,6 +1054,7 @@ export async function submitStorageAddonOrder(params: {
       addonMb: calc.addonMb,
       baseAmountIdr: calc.baseAmountIdr,
       walletUsedIdr,
+      uniqueCodeIdr: 0,
       finalPayableIdr: 0,
       method: 'wallet',
       status: 'approved',
@@ -825,6 +1103,7 @@ export async function submitStorageAddonOrder(params: {
     addonMb: calc.addonMb,
     baseAmountIdr: calc.baseAmountIdr,
     walletUsedIdr,
+    uniqueCodeIdr: calc.uniqueCodeIdr,
     finalPayableIdr,
     method: preferredGateway,
     status: 'pending',
@@ -847,6 +1126,169 @@ export async function submitStorageAddonOrder(params: {
       customerName: userName,
       customerEmail: userEmail,
       itemName: `Add-On Cloud myCertiCraft +${calc.addonMb} MB`,
+    });
+    if (!snap.opened && snap.fallbackReason) {
+      midtransNotice = snap.fallbackReason;
+    }
+  }
+
+  return { order, instantActivated: false, midtransNotice };
+}
+
+export async function submitBgAddonOrder(params: {
+  uid: string;
+  userEmail: string;
+  userName: string;
+  addonBgQuota: number;
+  pricing: PricingConfig;
+  currentSub: SubscriptionRecord;
+  wallet: WalletRecord;
+  useWallet: boolean;
+  preferredGateway: 'midtrans' | 'manual_transfer';
+  manualReference?: string;
+  uniqueCodeIdr?: number;
+}): Promise<{ order: PaymentRequestRecord; instantActivated: boolean; midtransNotice?: string }> {
+  const {
+    uid,
+    userEmail,
+    userName,
+    addonBgQuota,
+    pricing,
+    currentSub,
+    wallet,
+    useWallet,
+    preferredGateway,
+    manualReference,
+    uniqueCodeIdr: requestedUniqueCode,
+  } = params;
+
+  if (!isPaidSubscriptionActive(currentSub)) {
+    throw new Error(
+      'Add-On Kuota Hapus Background hanya tersedia untuk pelanggan Pro dan Instansi/Percetakan yang aktif.'
+    );
+  }
+
+  const maxCap = getBgAddonMaxCap(pricing);
+  const currentBgAddon = Math.max(0, Math.floor(Number(currentSub.bgAddonQuotaRemaining ?? 0)));
+  const remainingCap = Math.max(0, maxCap - currentBgAddon);
+  const requestedQty = Math.floor(Number(addonBgQuota) || 0);
+
+  if (requestedQty < 1 || requestedQty > maxCap) {
+    throw new Error(`Jumlah Add-On per pembelian harus antara 1 hingga ${maxCap} kuota.`);
+  }
+  if (remainingCap <= 0) {
+    throw new Error(
+      `Saldo Add-On Hapus Background Anda sudah mencapai batas maksimal (${maxCap} kuota). Gunakan sebagian saldo terlebih dahulu sebelum membeli lagi.`
+    );
+  }
+  if (requestedQty > remainingCap) {
+    throw new Error(
+      `Maksimal total saldo Add-On di akun adalah ${maxCap} kuota. Saat ini Anda dapat membeli hingga +${remainingCap} kuota lagi.`
+    );
+  }
+
+  const calc = calculateBgAddonCheckout({
+    addonBgQuota: requestedQty,
+    pricing,
+    walletBalanceIdr: wallet.balanceIdr,
+    useWallet,
+    uniqueCodeIdr: sanitizeUniquePaymentCode(requestedUniqueCode),
+  });
+  const walletUsedIdr = calc.walletUsedIdr;
+  const finalPayableIdr = calc.finalPayableIdr;
+  const now = new Date().toISOString();
+  const orderId = safeId('bga');
+
+  // Instant atomic wallet purchase (rule verifies walletDebitAmount >= expectedBgAddonPriceIdr(delta) & balance <= 150)
+  if (
+    finalPayableIdr === 0 &&
+    walletUsedIdr >= calc.baseAmountIdr &&
+    wallet.balanceIdr >= walletUsedIdr
+  ) {
+    const txId = safeId('wtx');
+    const order: PaymentRequestRecord = stripUndefined({
+      id: orderId,
+      uid,
+      userEmail: userEmail.slice(0, 160),
+      userName: userName.slice(0, 120),
+      kind: 'bg_quota_addon',
+      targetTier: currentSub.tier === 'institution' ? 'institution' : 'pro',
+      billingCycle: 'none',
+      addonBgQuota: calc.addonBgQuota,
+      baseAmountIdr: calc.baseAmountIdr,
+      walletUsedIdr,
+      uniqueCodeIdr: 0,
+      finalPayableIdr: 0,
+      method: 'wallet',
+      status: 'approved',
+      paymentReference: 'LUNAS_SALDO_AKUN',
+      createdAt: now,
+      updatedAt: now,
+    });
+
+    const batch = writeBatch(db);
+    batch.update(doc(db, 'wallets', uid), {
+      balanceIdr: wallet.balanceIdr - walletUsedIdr,
+      totalSpentIdr: wallet.totalSpentIdr + walletUsedIdr,
+      updatedAt: now,
+    });
+    batch.set(doc(db, 'wallets', uid, 'transactions', txId), {
+      id: txId,
+      uid,
+      type: 'addon_payment',
+      amountIdr: -walletUsedIdr,
+      description: `Add-On Kuota Hapus Background +${calc.addonBgQuota} Kuota (Permanen)`,
+      referenceId: orderId,
+      createdAt: now,
+    });
+    batch.update(doc(db, 'subscriptions', uid), {
+      bgAddonQuotaRemaining: Math.min(maxCap, currentBgAddon + calc.addonBgQuota),
+      updatedAt: now,
+    });
+    batch.set(doc(db, 'paymentRequests', orderId), order);
+
+    try {
+      await batch.commit();
+      return { order, instantActivated: true };
+    } catch (err) {
+      handleFirestoreError(err, OperationType.WRITE, `paymentRequests/${orderId}`);
+    }
+  }
+
+  const order: PaymentRequestRecord = stripUndefined({
+    id: orderId,
+    uid,
+    userEmail: userEmail.slice(0, 160),
+    userName: userName.slice(0, 120),
+    kind: 'bg_quota_addon',
+    targetTier: currentSub.tier === 'institution' ? 'institution' : 'pro',
+    billingCycle: 'none',
+    addonBgQuota: calc.addonBgQuota,
+    baseAmountIdr: calc.baseAmountIdr,
+    walletUsedIdr,
+    uniqueCodeIdr: calc.uniqueCodeIdr,
+    finalPayableIdr,
+    method: preferredGateway,
+    status: 'pending',
+    paymentReference: manualReference?.trim().slice(0, 200) || undefined,
+    createdAt: now,
+    updatedAt: now,
+  });
+
+  try {
+    await setDoc(doc(db, 'paymentRequests', orderId), order);
+  } catch (err) {
+    handleFirestoreError(err, OperationType.WRITE, `paymentRequests/${orderId}`);
+  }
+
+  let midtransNotice: string | undefined;
+  if (preferredGateway === 'midtrans' && finalPayableIdr > 0) {
+    const snap = await startMidtransSnapPayment({
+      orderId,
+      grossAmount: finalPayableIdr,
+      customerName: userName,
+      customerEmail: userEmail,
+      itemName: `Add-On Hapus Background myCertiCraft +${calc.addonBgQuota} Kuota`,
     });
     if (!snap.opened && snap.fallbackReason) {
       midtransNotice = snap.fallbackReason;
@@ -1074,7 +1516,8 @@ export async function syncTemplateToCloud(params: {
 
   const effectiveTier = getEffectiveTier(subscription);
   const existingTemplates = await listCloudTemplates(uid);
-  const existingItem = existingTemplates.find((t) => t.id === template.id);
+  const cleanId = template.id.replace(/[^a-zA-Z0-9_-]/g, '');
+  const existingItem = existingTemplates.find((t) => t.id === cleanId);
 
   if (
     effectiveTier === 'pro' &&
@@ -1089,7 +1532,9 @@ export async function syncTemplateToCloud(params: {
   const { payload, sizeBytes } = await buildCloudTemplatePayload(template);
   if (sizeBytes > 940000) {
     throw new Error(
-      'Ukuran template + gambar terlalu besar untuk 1 dokumen Cloud (>940 KB). Kompres gambar latar belakang atau gunakan bingkai vektor.'
+      template.kind === 'photo_layout'
+        ? 'Ukuran proyek + foto terlalu besar untuk 1 dokumen Cloud (>940 KB). Kurangi jumlah foto berbeda atau simpan secara lokal di browser.'
+        : 'Ukuran template + gambar terlalu besar untuk 1 dokumen Cloud (>940 KB). Kompres gambar latar belakang atau gunakan bingkai vektor.'
     );
   }
 
@@ -1101,7 +1546,6 @@ export async function syncTemplateToCloud(params: {
     );
   }
 
-  const cleanId = template.id.replace(/[^a-zA-Z0-9_-]/g, '');
   const record: CloudTemplateRecord = {
     id: cleanId,
     ownerId: uid,
@@ -1744,6 +2188,42 @@ export async function adminApprovePaymentRequest(
           });
         }
       }
+    } else if (req.kind === 'bg_quota_addon') {
+      const maxCap = getBgAddonMaxCap(pricing);
+      const addBg = Math.max(1, Math.min(maxCap, Math.floor(Number(req.addonBgQuota || 0))));
+      const nextBgAddon = Math.min(
+        maxCap,
+        Math.max(0, Math.floor(Number(currentSub.bgAddonQuotaRemaining ?? 0))) + addBg
+      );
+      wb.set(
+        doc(db, 'subscriptions', req.uid),
+        stripUndefined({
+          ...currentSub,
+          bgAddonQuotaRemaining: nextBgAddon,
+          updatedAt: now,
+        })
+      );
+      if (req.walletUsedIdr > 0 && req.method !== 'wallet') {
+        const deduct = Math.min(currentWallet.balanceIdr, req.walletUsedIdr);
+        if (deduct > 0) {
+          wb.set(doc(db, 'wallets', req.uid), {
+            ...currentWallet,
+            balanceIdr: currentWallet.balanceIdr - deduct,
+            totalSpentIdr: currentWallet.totalSpentIdr + deduct,
+            updatedAt: now,
+          });
+          const txId = safeId('wtx');
+          wb.set(doc(db, 'wallets', req.uid, 'transactions', txId), {
+            id: txId,
+            uid: req.uid,
+            type: 'addon_payment',
+            amountIdr: -deduct,
+            description: `Potongan saldo untuk Add-On Hapus Background +${addBg} Kuota`,
+            referenceId: req.id,
+            createdAt: now,
+          });
+        }
+      }
     } else if (req.kind === 'subscription') {
       const targetTier = req.targetTier === 'institution' ? 'institution' : 'pro';
       const targetCycle = req.billingCycle === 'yearly' ? 'yearly' : 'monthly';
@@ -1793,7 +2273,10 @@ export async function adminApprovePaymentRequest(
       if (profileSnap.exists()) {
         const profile = profileSnap.data() as UserProfileRecord;
         if (profile.referredBy && !profile.referralBonusClaimed && profile.referredBy !== req.uid) {
-          const paidNet = Math.max(0, req.finalPayableIdr + req.walletUsedIdr);
+          const paidNet = Math.max(
+            0,
+            req.finalPayableIdr - (req.uniqueCodeIdr ?? 0) + req.walletUsedIdr
+          );
           const commissionIdr = Math.round((paidNet * pricing.referralCommissionPct) / 100);
           if (commissionIdr > 0) {
             const refWalletSnap = await getDoc(doc(db, 'wallets', profile.referredBy));
@@ -2105,8 +2588,13 @@ export async function adminUpdateCustomerSubscription(params: {
   expiresAt?: string;
   permanentAddonMb: number;
   adminBonusMb: number;
+  bgAddonQuotaRemaining?: number;
 }): Promise<void> {
   const now = new Date().toISOString();
+  const resolvedBgAddon =
+    params.bgAddonQuotaRemaining !== undefined
+      ? Math.max(0, Math.min(BG_ADDON_ABSOLUTE_MAX_QUOTA, Math.round(params.bgAddonQuotaRemaining)))
+      : params.current?.bgAddonQuotaRemaining;
   const next: SubscriptionRecord = stripUndefined({
     uid: params.uid,
     tier: params.tier,
@@ -2119,6 +2607,11 @@ export async function adminUpdateCustomerSubscription(params: {
     adminBonusMb: Math.max(0, Math.min(102400, Math.round(params.adminBonusMb))),
     monthlyIssuedCount: params.current?.monthlyIssuedCount ?? 0,
     monthlyIssuedPeriod: params.current?.monthlyIssuedPeriod ?? getCurrentPeriodKey(),
+    bgAddonQuotaRemaining: resolvedBgAddon,
+    bgDailyUsedCount: params.current?.bgDailyUsedCount,
+    bgDailyUsedDate: params.current?.bgDailyUsedDate,
+    bgMonthlyUsedCount: params.current?.bgMonthlyUsedCount,
+    bgMonthlyUsedPeriod: params.current?.bgMonthlyUsedPeriod,
     activatedVia: params.tier === 'free' ? 'free' : 'manual_admin',
     updatedAt: now,
   });

@@ -127,8 +127,9 @@ export function LegalPages({ kind, onNavigate }: LegalPagesProps) {
               </h1>
               <p className="mt-1.5 text-xs text-zinc-500 dark:text-zinc-400">
                 Berlaku efektif sejak <strong>{legal.effectiveDate}</strong> · Dikelola oleh{' '}
-                <strong>{legal.operatorName}</strong> · Selaras dengan versi penuh{' '}
-                {legal.brandName} v2 (Cloud, Galeri Publik, Studio Pro, PWA &amp; Google Workspace)
+                <strong>{legal.operatorName}</strong> · Selaras dengan fitur terkini{' '}
+                {legal.brandName} (Sertifikat, Kalender, Photo Layout &amp; AI Hapus Background
+                Lokal, Cloud, Galeri Publik, PWA &amp; Google Workspace)
               </p>
             </div>
 
@@ -140,24 +141,35 @@ export function LegalPages({ kind, onNavigate }: LegalPagesProps) {
                       Dengan mengakses atau menggunakan aplikasi <strong>{legal.brandName}</strong>{' '}
                       — mencakup studio desain sertifikat &amp; piagam (termasuk Studio Pro,
                       tanda tangan/stempel digital, normalisasi nama &amp; gelar Indonesia, serta
-                      alat percetakan Bleed 3 mm, Crop Marks, dan N-up), cetak massal 300 DPI,
-                      Galeri Template Publik, Verifikasi QR, Portal Peserta, mode PWA Offline, serta
-                      integrasi Google Workspace (Sheets, Drive, dan Gmail) — Anda menyatakan setuju
-                      untuk terikat oleh Syarat &amp; Ketentuan ini sesuai peraturan perundang-undangan
-                      di Republik Indonesia, termasuk UU ITE, UU No. 27 Tahun 2022 tentang
-                      Pelindungan Data Pribadi (UU PDP), UU No. 28 Tahun 2014 tentang Hak Cipta, dan
-                      UU No. 8 Tahun 1999 tentang Perlindungan Konsumen.
+                      alat percetakan Bleed 3 mm, Crop Marks, dan N-up),{' '}
+                      <strong>Calendar Generator</strong> (kalender dinding/meja siap cetak dengan
+                      hari libur nasional), <strong>Photo Layout Generator</strong> (susun cetak
+                      pasfoto &amp; bingkai milimeter presisi, editor crop, serta fitur{' '}
+                      <strong>AI Hapus Background &amp; Ganti Warna Latar</strong>), cetak massal
+                      300 DPI, Galeri Template Publik, Verifikasi QR, Portal Peserta, mode PWA
+                      Offline, serta integrasi Google Workspace (Sheets, Drive, dan Gmail) — Anda
+                      menyatakan setuju untuk terikat oleh Syarat &amp; Ketentuan ini sesuai
+                      peraturan perundang-undangan di Republik Indonesia, termasuk UU ITE, UU No. 27
+                      Tahun 2022 tentang Pelindungan Data Pribadi (UU PDP), UU No. 28 Tahun 2014
+                      tentang Hak Cipta, dan UU No. 8 Tahun 1999 tentang Perlindungan Konsumen.
                     </p>
                   </Section>
 
                   <Section id="terms-2" title="2. Mode Penggunaan, Akun & Batas Harian Tanpa Langganan">
                     <ul className="list-disc space-y-1.5 pl-5">
                       <li>
-                        <strong>Pengguna Tamu (Tanpa Login)</strong> dapat mendesain, menguji
-                        pratinjau, memasang aplikasi sebagai PWA, dan mengunduh hingga{' '}
+                        <strong>Pengguna Tamu (Tanpa Login)</strong> dapat mendesain sertifikat,
+                        menguji pratinjau, memasang aplikasi sebagai PWA, dan mengunduh hingga{' '}
                         <strong>2 kali unduhan satuan per hari</strong> pada resolusi penuh{' '}
                         <strong>300 DPI</strong> tanpa watermark. Ekspor massal, Verifikasi QR,
-                        Galeri Publik, dan integrasi Google Workspace tidak tersedia untuk Tamu.
+                        Galeri Publik, serta integrasi Google Workspace tidak tersedia untuk Tamu.
+                      </li>
+                      <li>
+                        <strong>Kewajiban Login Google untuk Kalender &amp; Photo Layout:</strong>{' '}
+                        Akses editor <strong>Calendar Generator</strong> dan{' '}
+                        <strong>Photo Layout Generator</strong> (termasuk saat mengklik kartu contoh
+                        di Studio, tombol Buat Baru, maupun akses tautan langsung) mensyaratkan
+                        pengguna masuk terlebih dahulu menggunakan akun <strong>Google</strong>.
                       </li>
                       <li>
                         Untuk unduhan ke-3 dan seterusnya pada hari yang sama, Tamu wajib masuk
@@ -167,7 +179,8 @@ export function LegalPages({ kind, onNavigate }: LegalPagesProps) {
                       </li>
                       <li>
                         <strong>Akun Login Gratis</strong> memperoleh 2 unduhan satuan 300 DPI per
-                        hari, Penyimpanan Cloud uji coba sebesar{' '}
+                        hari, akses editor Kalender &amp; Photo Layout (tanpa fitur AI Hapus
+                        Background), Penyimpanan Cloud uji coba sebesar{' '}
                         <strong>{formatMb(pricing.freeCloudStorageMb)}</strong>, akses memakai
                         template publik di <code>/galeri</code>, serta hak ikut serta dalam Program
                         Referral.
@@ -177,7 +190,7 @@ export function LegalPages({ kind, onNavigate }: LegalPagesProps) {
 
                   <Section
                     id="terms-3"
-                    title="3. Paket Langganan, Kuota Cloud, Diskon, Voucher & Add-On Permanen"
+                    title="3. Paket Langganan, Kuota Cloud, Kuota Hapus Background AI & Add-On Permanen"
                   >
                     <ul className="list-disc space-y-1.5 pl-5">
                       <li>
@@ -189,8 +202,11 @@ export function LegalPages({ kind, onNavigate }: LegalPagesProps) {
                         <strong>
                           {pricing.proMonthlyCertQuota.toLocaleString('id-ID')} sertifikat/bulan
                         </strong>
-                        , Studio Desain Pro, hak publikasi karya di Galeri Template Publik, serta
-                        integrasi <strong>Google Sheets</strong> dan <strong>Google Drive</strong>.
+                        , fitur <strong>AI Hapus Background &amp; Ganti Warna Pas Foto</strong>{' '}
+                        dengan kuota <strong>{pricing.proDailyBgQuota ?? 5} kali/hari</strong> dan{' '}
+                        <strong>{pricing.proMonthlyBgQuota ?? 100} kali/bulan</strong>, Studio
+                        Desain Pro, hak publikasi karya di Galeri Template Publik, serta integrasi{' '}
+                        <strong>Google Sheets</strong> dan <strong>Google Drive</strong>.
                       </li>
                       <li>
                         <strong>Paket Instansi / Percetakan:</strong> Seluruh fitur Pro ditambah
@@ -200,10 +216,33 @@ export function LegalPages({ kind, onNavigate }: LegalPagesProps) {
                         <strong>
                           {pricing.instMonthlyCertQuota.toLocaleString('id-ID')} sertifikat QR/bulan
                         </strong>
-                        , Branding Logo Instansi pada halaman Verifikasi &amp; Portal, multi-halaman
-                        bebas hingga <strong>12 halaman</strong> per template, Alat Percetakan
-                        (Bleed 3 mm, Crop Marks, imposisi N-up 1/2/4-up), serta{' '}
+                        , fitur <strong>AI Hapus Background &amp; Ganti Warna Pas Foto</strong>{' '}
+                        dengan kuota <strong>{pricing.instDailyBgQuota ?? 12} kali/hari</strong> dan{' '}
+                        <strong>{pricing.instMonthlyBgQuota ?? 250} kali/bulan</strong>, Branding
+                        Logo Instansi pada halaman Verifikasi &amp; Portal, multi-halaman bebas
+                        hingga <strong>12 halaman</strong> per template, Alat Percetakan (Bleed 3
+                        mm, Crop Marks, imposisi N-up 1/2/4-up), serta{' '}
                         <strong>Kirim Massal PDF via Gmail</strong>.
+                      </li>
+                      <li>
+                        <strong>Aturan Kuota &amp; Add-On Hapus Background Pas Foto:</strong> Kuota
+                        bawaan paket Pro dan Instansi direset mengikuti pergantian hari dan bulan
+                        kalender waktu <strong>WIB (UTC+7)</strong>. Penggantian warna latar
+                        (Merah, Biru, Putih, Abu, Transparan, atau warna kustom) pada foto yang
+                        sudah dihapus latarnya bersifat instan tanpa memotong kuota ulang. Khusus
+                        pelanggan Pro/Instansi aktif, tersedia pembelian{' '}
+                        <strong>Add-On Kuota Hapus Background Permanen</strong> seharga{' '}
+                        <strong>{formatIdr(pricing.bgAddonPricePerQuotaIdr ?? 1000)}/kuota</strong>{' '}
+                        serta blok hemat (+10 kuota{' '}
+                        {formatIdr(pricing.bgAddonBlock10Idr ?? 7500)}, +50 kuota{' '}
+                        {formatIdr(pricing.bgAddonBlock50Idr ?? 40000)}, +100 kuota{' '}
+                        {formatIdr(pricing.bgAddonBlock100Idr ?? 85000)}). Saldo Add-On otomatis
+                        digunakan ketika kuota harian atau bulanan paket habis,{' '}
+                        <strong>berlaku permanen (tidak hangus saat ganti bulan)</strong>, dan{' '}
+                        <strong>tidak terkena batas harian</strong>. Pembelian dibatasi maksimal{' '}
+                        <strong>+{pricing.bgAddonMaxPurchaseQuota ?? 150} kuota</strong> per
+                        transaksi serta total saldo aktif akun maksimal{' '}
+                        <strong>{pricing.bgAddonMaxPurchaseQuota ?? 150} kuota</strong>.
                       </li>
                       <li>
                         <strong>Pembayaran &amp; Diskon Gabungan:</strong> Pembayaran tersedia
@@ -225,8 +264,9 @@ export function LegalPages({ kind, onNavigate }: LegalPagesProps) {
                         kuota Cloud penuh, data Cloud pengguna <strong>tidak dihapus</strong> dan
                         beralih aman ke mode baca-saja (dapat diekspor sebagai{' '}
                         <code>.certpack</code> atau dihapus manual), sementara desain lokal di
-                        browser tetap dapat disimpan. Kuota Add-On permanen otomatis aktif kembali
-                        saat paket diperpanjang.
+                        browser tetap dapat disimpan. Kuota Add-On Cloud dan sisa saldo Add-On Hapus
+                        Background permanen tetap tersimpan dan otomatis dapat digunakan kembali
+                        saat paket Pro/Instansi diperpanjang.
                       </li>
                     </ul>
                   </Section>
@@ -299,8 +339,9 @@ export function LegalPages({ kind, onNavigate }: LegalPagesProps) {
                         diuangkan atau ditarik ke rekening bank) yang menghimpun Top-Up resmi,
                         komisi Program Referral (<strong>{pricing.referralCommissionPct}%</strong>),
                         dan <strong>Komisi Kreator Galeri Publik</strong>. Saldo dapat digunakan
-                        untuk membayar atau memotong biaya langganan, Add-On Kuota Cloud, maupun
-                        pembelian template premium di Galeri Publik.
+                        untuk membayar atau memotong biaya langganan, Add-On Kuota Cloud, Add-On
+                        Kuota Hapus Background Pas Foto, maupun pembelian template premium di Galeri
+                        Publik.
                       </li>
                       <li>
                         Segala bentuk penyalahgunaan seperti <em>self-referral</em>, pembuatan akun
@@ -366,17 +407,20 @@ export function LegalPages({ kind, onNavigate }: LegalPagesProps) {
                         Cloud.
                       </li>
                       <li>
-                        <strong>Data Transaksi, Langganan, Referral &amp; Kreator:</strong> Status
-                        paket, kuota penyimpanan Cloud &amp; Add-On, riwayat pesanan, kode referral,
-                        mutasi Saldo Akun, serta statistik penggunaan dan komisi karya di Galeri
-                        Template Publik. Kami <strong>tidak</strong> menyimpan nomor kartu
-                        kredit/debit Anda karena pembayaran daring diproses oleh Midtrans.
+                        <strong>Data Transaksi, Langganan, Kuota, Referral &amp; Kreator:</strong>{' '}
+                        Status paket, kuota penyimpanan Cloud &amp; Add-On, pencatatan jumlah
+                        pemakaian harian/bulanan &amp; saldo Add-On fitur Hapus Background Pas Foto,
+                        riwayat pesanan, kode referral, mutasi Saldo Akun, serta statistik
+                        penggunaan dan komisi karya di Galeri Template Publik. Kami{' '}
+                        <strong>tidak</strong> menyimpan nomor kartu kredit/debit Anda karena
+                        pembayaran daring diproses oleh Midtrans.
                       </li>
                       <li>
                         <strong>Data Desain Cloud, Galeri &amp; Verifikasi QR:</strong> Skema
-                        template yang Anda sinkronkan ke Cloud atau ajukan ke Galeri Publik,
-                        metadata batch penerbitan, kode verifikasi sertifikat, dan indeks hash satu
-                        arah <strong>SHA-256</strong> untuk pencarian privat Portal Peserta.
+                        template sertifikat, kalender, maupun proyek Photo Layout yang secara sadar
+                        Anda sinkronkan ke Cloud atau ajukan ke Galeri Publik, metadata batch
+                        penerbitan, kode verifikasi sertifikat, dan indeks hash satu arah{' '}
+                        <strong>SHA-256</strong> untuk pencarian privat Portal Peserta.
                       </li>
                       <li>
                         <strong>Sidik Jari Jaringan Anti-Farming (IP Lock Ter-Hash):</strong> Ketika
@@ -393,16 +437,27 @@ export function LegalPages({ kind, onNavigate }: LegalPagesProps) {
 
                   <Section
                     id="privacy-3"
-                    title="3. Pemrosesan Lokal (Local-First), Mode Offline PWA & Data Peserta"
+                    title="3. Pemrosesan Lokal (Local-First), AI Hapus Background di Browser & Mode Offline PWA"
                   >
                     <p>
                       Pada alur desain dan ekspor standar di browser (termasuk saat bekerja secara
                       offline melalui aplikasi PWA terpasang), file Excel peserta, arsip ZIP foto
-                      peserta, pemrosesan tanda tangan/stempel digital, dan proses render PDF/PNG
-                      300 DPI dijalankan sepenuhnya secara lokal di perangkat Anda (IndexedDB &amp;
-                      memori browser). Data penerima hanya dikirim ke Cloud apabila Anda secara
-                      sadar menggunakan fitur <strong>Terbitkan ke Cloud &amp; Verifikasi QR</strong>,{' '}
+                      peserta, proyek Kalender &amp; Photo Layout lokal, pemrosesan tanda
+                      tangan/stempel digital, serta proses render PDF/PNG 300 DPI dijalankan
+                      sepenuhnya secara lokal di perangkat Anda (IndexedDB &amp; memori browser).
+                      Data penerima hanya dikirim ke Cloud apabila Anda secara sadar menggunakan
+                      fitur <strong>Simpan ke Cloud</strong>,{' '}
+                      <strong>Terbitkan ke Cloud &amp; Verifikasi QR</strong>,{' '}
                       <strong>Arsip Google Drive</strong>, atau <strong>Kirim Massal Gmail</strong>.
+                    </p>
+                    <p>
+                      Khusus fitur <strong>AI Hapus Background &amp; Ganti Warna Pas Foto</strong>,
+                      model segmentasi AI dijalankan <strong>100% secara lokal di browser</strong>{' '}
+                      perangkat Anda (memanfaatkan komputasi WebAssembly/ONNX pada memori browser
+                      dengan cache model lokal). Foto wajah atau pasfoto pribadi Anda{' '}
+                      <strong>tidak pernah diunggah ke server AI pihak ketiga</strong> dan tidak
+                      digunakan untuk melatih model AI mana pun. Server hanya memverifikasi hak
+                      akses paket Pro/Instansi serta mencatat pengurangan angka kuota penggunaan.
                     </p>
                   </Section>
 
@@ -509,10 +564,18 @@ export function LegalPages({ kind, onNavigate }: LegalPagesProps) {
                         saldo, dan riwayat miliknya sendiri.
                       </li>
                       <li>
-                        Status paket langganan, Saldo Akun, kuota Add-On, pembelian template
-                        berbayar, serta kelayakan kreator Galeri Publik divalidasi secara ketat di
-                        tingkat aturan database &amp; transaksi atomik untuk mencegah manipulasi di
-                        sisi browser.
+                        Status paket langganan, Saldo Akun, kuota Add-On Cloud, kuota harian/bulanan
+                        maupun batas saldo maksimal <strong>150 kuota</strong> Add-On Hapus
+                        Background Pas Foto, pembelian template berbayar, serta kelayakan kreator
+                        Galeri Publik divalidasi secara ketat melalui verifikasi token server dan
+                        aturan keamanan database atomik untuk mencegah manipulasi di sisi browser.
+                      </li>
+                      <li>
+                        Akses ke editor <strong>Calendar Generator</strong> dan{' '}
+                        <strong>Photo Layout Generator</strong> dilindungi gerbang autentikasi
+                        Google Sign-In, sedangkan fitur <strong>AI Hapus Background</strong>{' '}
+                        memverifikasi status aktif paket Pro/Instansi serta ketersediaan kuota
+                        secara server-side sebelum pemrosesan dimulai.
                       </li>
                       <li>
                         Pengajuan publikasi Galeri Publik memvalidasi penanda{' '}
@@ -524,9 +587,15 @@ export function LegalPages({ kind, onNavigate }: LegalPagesProps) {
 
                   <Section
                     id="security-3"
-                    title="3. Perlindungan Anti-Scraping Portal & IP Lock Privasi-Aman"
+                    title="3. Isolasi Pemrosesan AI Lokal, Anti-Scraping Portal & IP Lock Privasi-Aman"
                   >
                     <ul className="list-disc space-y-1.5 pl-5">
+                      <li>
+                        <strong>Isolasi Foto pada AI Hapus Background Lokal:</strong> Pemisahan
+                        latar belakang pasfoto diproses terisolasi di dalam <em>sandbox</em> browser
+                        pengguna tanpa mentransmisikan piksel foto mentah ke API AI eksternal,
+                        meminimalkan risiko kebocoran data biometrik atau dokumen foto pribadi.
+                      </li>
                       <li>
                         <strong>Portal Peserta Anti-Scraping (SHA-256):</strong> Halaman{' '}
                         <code>/portal/:slug</code> tidak pernah menampilkan daftar mentah seluruh
