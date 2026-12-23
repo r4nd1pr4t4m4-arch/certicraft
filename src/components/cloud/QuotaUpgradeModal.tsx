@@ -169,7 +169,7 @@ export function QuotaUpgradeModal({
             </div>
             <div className="mt-1.5 text-[11px] text-zinc-500 dark:text-zinc-400">
               Ekspor Massal · {pricing.proCloudStorageMb} MB Cloud · Hapus BG{' '}
-              {pricing.proDailyBgQuota ?? 5}/hr ({pricing.proMonthlyBgQuota ?? 100}/bln)
+              {pricing.proDailyBgQuota ?? 5}/hr · Kalkulator Cetak Mode Lengkap &amp; CRM
             </div>
           </div>
           <div className="rounded-lg border border-zinc-200 p-3 dark:border-zinc-800">
@@ -188,8 +188,8 @@ export function QuotaUpgradeModal({
               </span>
             </div>
             <div className="mt-1.5 text-[11px] text-zinc-500 dark:text-zinc-400">
-              Branding Logo · 1 GB Cloud · Hapus BG {pricing.instDailyBgQuota ?? 12}/hr (
-              {pricing.instMonthlyBgQuota ?? 250}/bln)
+              1 GB Cloud · Tim RBAC &amp; Domain · Hapus BG {pricing.instDailyBgQuota ?? 12}/hr ·
+              POS HPP, PIN &amp; Mode Kustom
             </div>
           </div>
         </div>

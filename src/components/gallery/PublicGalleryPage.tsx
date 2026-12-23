@@ -20,9 +20,23 @@ import { AppFooter } from '@/src/components/layout/AppFooter';
 import { Modal } from '@/src/components/ui/Modal';
 import { useAccountStore } from '@/src/store/useAccountStore';
 import { useUiStore } from '@/src/store/useThemeStore';
-import type { PublicTemplateCategory, PublicTemplateRecord } from '@/src/types/cloud';
-import { formatIdr } from '@/src/lib/cloud/pricing-engine';
+import type {
+  ManualPaymentChannelSelection,
+  PublicTemplateCategory,
+  PublicTemplateRecord,
+} from '@/src/types/cloud';
+import {
+  calculateDirectExternalCheckout,
+  formatFeeRuleBadge,
+  formatIdr,
+  generateUniquePaymentCode,
+  getActiveManualBanks,
+} from '@/src/lib/cloud/pricing-engine';
 import { fetchMidtransGatewayStatus } from '@/src/lib/cloud/cloud-service';
+import {
+  ManualPaymentPanel,
+  ManualTransferExactConfirmModal,
+} from '@/src/components/billing/ManualPaymentPanel';
 import { recordPublicTemplateView } from '@/src/lib/cloud/v3-service';
 import {
   clonePublicTemplateToLocalStudio,
@@ -54,8 +68,36 @@ export function PublicGalleryPage({ onOpenEditor, onNavigate }: PublicGalleryPag
   const [buyTarget, setBuyTarget] = useState<PublicTemplateRecord | null>(null);
   const [midtransReady, setMidtransReady] = useState(false);
   const [payMethod, setPayMethod] = useState<'wallet' | 'midtrans' | 'manual_transfer'>('wallet');
+  const [manualChannel, setManualChannel] = useState<ManualPaymentChannelSelection | null>(null);
+  const [tplUniqueCode, setTplUniqueCode] = useState<number>(0);
   const [manualRef, setManualRef] = useState('');
+  const [exactConfirmOpen, setExactConfirmOpen] = useState(false);
   const [buying, setBuying] = useState(false);
+
+  const selectedManualChannelLabel = useMemo(() => {
+    if (!manualChannel) return 'Transfer Manual';
+    if (manualChannel.type === 'qris')
+      return pricing.manualQrisLabel?.trim() || 'QRIS Transfer Manual';
+    const bank = getActiveManualBanks(pricing).find((b) => b.id === manualChannel.bankId);
+    return bank ? bank.bankName : 'Transfer Bank Manual';
+  }, [manualChannel, pricing]);
+
+  const midtransFeeBadge = formatFeeRuleBadge(
+    pricing.midtransFeeType ?? 'fixed',
+    pricing.midtransFeeFixedIdr ?? 0,
+    pricing.midtransFeePercent ?? 0
+  );
+
+  const tplBreakdown = useMemo(() => {
+    if (!buyTarget || payMethod === 'wallet') return null;
+    return calculateDirectExternalCheckout({
+      baseAmountIdr: buyTarget.priceIdr,
+      pricing,
+      paymentMethod: payMethod,
+      manualChannel,
+      uniqueCodeIdr: tplUniqueCode,
+    });
+  }, [buyTarget, payMethod, pricing, manualChannel, tplUniqueCode]);
 
   const loadGallery = useCallback(async () => {
     setLoading(true);
@@ -118,6 +160,9 @@ export function PublicGalleryPage({ onOpenEditor, onNavigate }: PublicGalleryPag
     if (!isUnlocked) {
       const canUseWallet = (wallet?.balanceIdr ?? 0) >= pubTpl.priceIdr;
       setPayMethod(canUseWallet ? 'wallet' : midtransReady ? 'midtrans' : 'manual_transfer');
+      setManualChannel(null);
+      setExactConfirmOpen(false);
+      setTplUniqueCode(generateUniquePaymentCode());
       setManualRef('');
       setBuyTarget(pubTpl);
       return;
@@ -160,21 +205,46 @@ export function PublicGalleryPage({ onOpenEditor, onNavigate }: PublicGalleryPag
           buyerEmail: user.email || '',
           buyerName: profile?.displayName || user.displayName || 'Pengguna',
           pubTpl: buyTarget,
+          pricing,
           preferredGateway: payMethod,
+          manualChannel,
           manualReference: manualRef,
+          uniqueCodeIdr: tplUniqueCode,
         });
+        setExactConfirmOpen(false);
         setBuyTarget(null);
-        toast(
-          res.midtransNotice ||
-            `Pesanan ${res.order.id} tercatat. Akses template terbuka otomatis setelah verifikasi Admin.`,
-          'success'
-        );
+        if (res.midtransNotice) {
+          toast(res.midtransNotice, 'info');
+        } else if (res.order.method === 'manual_transfer') {
+          toast(
+            `Pesanan ${res.order.id} dibuat! Silakan lakukan transfer tepat ${formatIdr(res.order.finalPayableIdr)} dan unggah bukti di Riwayat.`,
+            'success'
+          );
+          onNavigate(`/dompet?payOrder=${encodeURIComponent(res.order.id)}`);
+        } else {
+          toast(
+            `Pesanan ${res.order.id} tercatat. Akses template terbuka otomatis setelah pembayaran terkonfirmasi.`,
+            'success'
+          );
+        }
       }
     } catch (err) {
       toast(err instanceof Error ? err.message : 'Gagal memproses pembelian template.', 'error');
     } finally {
       setBuying(false);
     }
+  };
+
+  const handlePrimaryPurchaseClick = () => {
+    if (payMethod === 'manual_transfer') {
+      if (!manualChannel) {
+        toast('Pilih bank atau QRIS tujuan transfer manual terlebih dahulu.', 'info');
+        return;
+      }
+      setExactConfirmOpen(true);
+      return;
+    }
+    void handleConfirmPurchase();
   };
 
   const categoryLabel = (id: PublicTemplateCategory) =>
@@ -425,11 +495,11 @@ export function PublicGalleryPage({ onOpenEditor, onNavigate }: PublicGalleryPag
 
       {/* Checkout Modal for Paid Template */}
       <Modal
-        open={Boolean(buyTarget)}
+        open={Boolean(buyTarget) && !exactConfirmOpen}
         onClose={() => setBuyTarget(null)}
         title={buyTarget ? `Beli Template: ${buyTarget.title}` : 'Beli Template'}
         subtitle="Sekali beli berlaku permanen di akun Anda untuk cetak satuan maupun massal."
-        maxWidthClass="max-w-md"
+        maxWidthClass="max-w-lg"
       >
         {buyTarget && (
           <div className="space-y-4 text-xs">
@@ -468,7 +538,7 @@ export function PublicGalleryPage({ onOpenEditor, onNavigate }: PublicGalleryPag
                   <div>
                     <div className="flex items-center gap-1.5 font-semibold">
                       <Wallet className="h-3.5 w-3.5 text-emerald-600" />
-                      <span>Saldo Akun (Langsung Terbuka)</span>
+                      <span>Saldo Akun (Langsung Terbuka · Tanpa Biaya)</span>
                     </div>
                     <div className="font-mono text-[11px] text-zinc-500 tabular-nums">
                       Saldo Anda: {formatIdr(wallet?.balanceIdr ?? 0)}
@@ -479,20 +549,27 @@ export function PublicGalleryPage({ onOpenEditor, onNavigate }: PublicGalleryPag
 
               {midtransReady && (
                 <label
-                  className={`flex cursor-pointer items-center gap-2 rounded-lg border p-3 ${
+                  className={`flex cursor-pointer items-center justify-between gap-2 rounded-lg border p-3 ${
                     payMethod === 'midtrans'
                       ? 'border-indigo-600 bg-indigo-50/50 dark:border-indigo-400 dark:bg-indigo-950/30'
                       : 'border-zinc-200 dark:border-zinc-800'
                   }`}
                 >
-                  <input
-                    type="radio"
-                    name="tplPay"
-                    checked={payMethod === 'midtrans'}
-                    onChange={() => setPayMethod('midtrans')}
-                  />
-                  <CreditCard className="h-3.5 w-3.5 text-indigo-600" />
-                  <span className="font-semibold">Midtrans (QRIS / VA / E-Wallet)</span>
+                  <div className="flex items-center gap-2">
+                    <input
+                      type="radio"
+                      name="tplPay"
+                      checked={payMethod === 'midtrans'}
+                      onChange={() => setPayMethod('midtrans')}
+                    />
+                    <CreditCard className="h-3.5 w-3.5 text-indigo-600" />
+                    <span className="font-semibold">Midtrans (QRIS / VA / E-Wallet)</span>
+                  </div>
+                  {midtransFeeBadge !== 'Gratis' && (
+                    <span className="rounded-full bg-zinc-100 px-2 py-0.5 text-[10px] font-semibold text-zinc-600 dark:bg-zinc-800 dark:text-zinc-300">
+                      Biaya: {midtransFeeBadge}
+                    </span>
+                  )}
                 </label>
               )}
 
@@ -509,24 +586,62 @@ export function PublicGalleryPage({ onOpenEditor, onNavigate }: PublicGalleryPag
                   checked={payMethod === 'manual_transfer'}
                   onChange={() => setPayMethod('manual_transfer')}
                 />
-                <span className="font-semibold">Transfer Bank / QRIS Manual (Verifikasi Admin)</span>
+                <span className="font-semibold">Transfer Bank / QRIS Manual</span>
               </label>
             </div>
 
-            {payMethod === 'manual_transfer' && (
-              <div className="space-y-2 rounded-lg border border-zinc-200 bg-zinc-50 p-3 text-[11px] dark:border-zinc-800 dark:bg-zinc-950">
-                <div className="font-semibold">{pricing.manualBankName}</div>
-                <div className="font-mono">
-                  {pricing.manualBankAccount} · a.n. {pricing.manualBankHolder}
+            {tplBreakdown && (
+              <div className="space-y-1.5 rounded-lg border border-zinc-200 bg-zinc-50 p-3 dark:border-zinc-800 dark:bg-zinc-950">
+                <div className="flex justify-between">
+                  <span className="text-zinc-500">Harga Template</span>
+                  <span className="font-mono tabular-nums">
+                    {formatIdr(tplBreakdown.baseAmountIdr)}
+                  </span>
                 </div>
-                <input
-                  type="text"
-                  value={manualRef}
-                  onChange={(e) => setManualRef(e.target.value)}
-                  placeholder="Nama pengirim / catatan transfer (opsional)"
-                  className="mt-1 h-8 w-full rounded border border-zinc-200 bg-white px-2.5 text-xs dark:border-zinc-700 dark:bg-zinc-900"
-                />
+                {tplBreakdown.transactionFeeIdr > 0 && (
+                  <div className="flex justify-between text-zinc-700 dark:text-zinc-300">
+                    <span>Biaya Transaksi ({tplBreakdown.transactionFeeRuleLabel})</span>
+                    <span className="font-mono tabular-nums">
+                      +{formatIdr(tplBreakdown.transactionFeeIdr)}
+                    </span>
+                  </div>
+                )}
+                {tplBreakdown.qrisWaivedUnderThreshold && (
+                  <div className="flex justify-between text-emerald-700 dark:text-emerald-400">
+                    <span>Biaya Transaksi QRIS</span>
+                    <span className="font-semibold">Gratis (≤ Rp 499.999)</span>
+                  </div>
+                )}
+                {tplBreakdown.uniqueCodeIdr > 0 && (
+                  <div className="flex justify-between text-amber-700 dark:text-amber-400">
+                    <span>Kode Unik Pembayaran (Kembali ke Saldo)</span>
+                    <span className="font-mono tabular-nums">
+                      +{formatIdr(tplBreakdown.uniqueCodeIdr)}
+                    </span>
+                  </div>
+                )}
+                <div className="flex justify-between border-t border-zinc-200 pt-2 text-sm font-bold dark:border-zinc-800">
+                  <span>Total Dibayar</span>
+                  <span className="font-mono text-indigo-600 tabular-nums dark:text-indigo-400">
+                    {formatIdr(tplBreakdown.finalPayableIdr)}
+                  </span>
+                </div>
               </div>
+            )}
+
+            {payMethod === 'manual_transfer' && tplBreakdown && (
+              <ManualPaymentPanel
+                pricing={pricing}
+                selectedChannel={manualChannel}
+                onSelectChannel={setManualChannel}
+                finalPayableIdr={tplBreakdown.finalPayableIdr}
+                transactionFeeIdr={tplBreakdown.transactionFeeIdr}
+                transactionFeeRuleLabel={tplBreakdown.transactionFeeRuleLabel}
+                qrisWaivedUnderThreshold={tplBreakdown.qrisWaivedUnderThreshold}
+                manualReference={manualRef}
+                onManualReferenceChange={setManualRef}
+                referencePlaceholder="Nama pengirim / catatan transfer (opsional)"
+              />
             )}
 
             <div className="flex items-start gap-2 text-[11px] text-zinc-500 dark:text-zinc-400">
@@ -547,8 +662,8 @@ export function PublicGalleryPage({ onOpenEditor, onNavigate }: PublicGalleryPag
               </button>
               <button
                 type="button"
-                disabled={buying}
-                onClick={handleConfirmPurchase}
+                disabled={buying || (payMethod === 'manual_transfer' && !manualChannel)}
+                onClick={handlePrimaryPurchaseClick}
                 className="inline-flex h-9 items-center gap-1.5 rounded-lg bg-indigo-600 px-4 text-xs font-semibold text-white hover:bg-indigo-700 disabled:opacity-50"
               >
                 {buying && <Loader2 className="h-3.5 w-3.5 animate-spin" />}
@@ -557,13 +672,27 @@ export function PublicGalleryPage({ onOpenEditor, onNavigate }: PublicGalleryPag
                     ? 'Memproses...'
                     : payMethod === 'wallet'
                       ? `Bayar Instan ${formatIdr(buyTarget.priceIdr)}`
-                      : 'Buat Pesanan Pembelian'}
+                      : payMethod === 'manual_transfer' && !manualChannel
+                        ? 'Pilih Tujuan Transfer Dulu'
+                        : 'Buat Pesanan'}
                 </span>
               </button>
             </div>
           </div>
         )}
       </Modal>
+
+      <ManualTransferExactConfirmModal
+        open={Boolean(buyTarget && tplBreakdown && exactConfirmOpen)}
+        itemLabel={buyTarget ? `Template: ${buyTarget.title}` : 'Template Galeri'}
+        channelLabel={selectedManualChannelLabel}
+        finalPayableIdr={tplBreakdown?.finalPayableIdr ?? 0}
+        transactionFeeIdr={tplBreakdown?.transactionFeeIdr ?? 0}
+        uniqueCodeIdr={tplBreakdown?.uniqueCodeIdr ?? 0}
+        submitting={buying}
+        onCancel={() => setExactConfirmOpen(false)}
+        onConfirm={() => void handleConfirmPurchase()}
+      />
 
       <AppFooter onNavigate={onNavigate} />
     </div>

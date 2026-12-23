@@ -15,6 +15,8 @@ import {
   Award,
   CalendarDays,
   LayoutGrid,
+  Calculator,
+  ArrowRight,
 } from 'lucide-react';
 import {
   getTemplateKind,
@@ -85,27 +87,29 @@ import {
   type GatedToolKind,
 } from '@/src/components/tools/ToolAuthGate';
 
+type TemplateGatedToolKind = Extract<GatedToolKind, 'calendar' | 'photo_layout'>;
+
 type PendingToolAction =
   | {
       type: 'open';
-      kind: GatedToolKind;
+      kind: TemplateGatedToolKind;
       templateId: string;
       projectName: string;
       route: string;
     }
   | {
       type: 'duplicate';
-      kind: GatedToolKind;
+      kind: TemplateGatedToolKind;
       templateId: string;
       projectName: string;
     }
   | {
       type: 'open_create';
-      kind: GatedToolKind;
+      kind: TemplateGatedToolKind;
     }
   | {
       type: 'switch_create';
-      kind: GatedToolKind;
+      kind: TemplateGatedToolKind;
     };
 
 interface DashboardPageProps {
@@ -778,6 +782,31 @@ export function DashboardPage({ onOpenEditor, onNavigate }: DashboardPageProps) 
                 });
               }}
             />
+          </div>
+
+          {/* Quick Tool Card: Kalkulator Harga Cetak Percetakan */}
+          <div className="flex flex-col gap-3 rounded-xl border border-zinc-200 bg-white p-4 sm:flex-row sm:items-center sm:justify-between dark:border-zinc-800 dark:bg-zinc-900">
+            <div className="flex items-start gap-3">
+              <div className="flex h-10 w-10 shrink-0 items-center justify-center rounded-lg bg-indigo-600/10 text-indigo-600 dark:bg-indigo-500/15 dark:text-indigo-400">
+                <Calculator className="h-5 w-5" />
+              </div>
+              <div>
+                <h2 className="text-sm font-semibold text-zinc-900 dark:text-zinc-100">
+                  Kalkulator Harga Cetak Percetakan (PDF &amp; DOCX)
+                </h2>
+                <p className="mt-0.5 text-xs text-zinc-500 dark:text-zinc-400">
+                  Hitung otomatis harga cetak pelanggan berdasarkan cakupan warna (Hitam Putih, ≤30%, ≤60%, &gt;60%), dupleks, N-up/Booklet, cover jilid, jasa potong, edit file, dan nota PDF/WhatsApp.
+                </p>
+              </div>
+            </div>
+            <button
+              type="button"
+              onClick={() => onNavigate('/kalkulator-cetak')}
+              className="inline-flex h-9 shrink-0 items-center justify-center gap-1.5 rounded-lg bg-indigo-600 px-4 text-xs font-semibold text-white whitespace-nowrap transition-colors hover:bg-indigo-700"
+            >
+              <span>Buka Kalkulator</span>
+              <ArrowRight className="h-3.5 w-3.5" />
+            </button>
           </div>
         </section>
 

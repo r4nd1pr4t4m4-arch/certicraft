@@ -66,6 +66,11 @@ import type {
 import type { TemplateRecord } from '@/src/types/template';
 import { PhotoCropModal, type PhotoEditApplyPayload } from './PhotoCropModal';
 import { PhotoFrameModal } from './PhotoFrameModal';
+import {
+  buildPhotoEditorRoute,
+  type AppNavigate,
+  type PhotoEditorTab,
+} from '@/src/lib/routing/app-routes';
 
 function readFileAsDataUrl(file: File): Promise<string> {
   return new Promise((resolve, reject) => {
@@ -92,12 +97,14 @@ interface ReplaceTarget {
 
 interface PhotoLayoutEditorPageProps {
   templateId: string;
+  routeTab: PhotoEditorTab;
   onBackDashboard: () => void;
-  onNavigate: (path: string) => void;
+  onNavigate: AppNavigate;
 }
 
 export function PhotoLayoutEditorPage({
   templateId,
+  routeTab,
   onBackDashboard,
   onNavigate,
 }: PhotoLayoutEditorPageProps) {
@@ -129,7 +136,15 @@ export function PhotoLayoutEditorPage({
   const [draggingFiles, setDraggingFiles] = useState(false);
   const [exporting, setExporting] = useState(false);
   const [exportProgress, setExportProgress] = useState('');
-  const [panelTab, setPanelTab] = useState<'photos' | 'paper'>('photos');
+  const panelTab: PhotoEditorTab = routeTab;
+  const setPanelTab = useCallback(
+    (nextTab: PhotoEditorTab) => {
+      onNavigate(buildPhotoEditorRoute(templateId, nextTab), {
+        preserveScroll: true,
+      });
+    },
+    [onNavigate, templateId]
+  );
 
   // Canvas Zoom state
   const [zoomMode, setZoomMode] = useState<'fit' | 'manual'>('fit');

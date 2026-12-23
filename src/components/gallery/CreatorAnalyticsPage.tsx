@@ -234,6 +234,23 @@ export function CreatorAnalyticsPage({ onNavigate }: CreatorAnalyticsPageProps) 
     [templates, referrals, user?.uid]
   );
 
+  const committedPayoutsIdr = useMemo(
+    () =>
+      payouts
+        .filter((p) => p.status !== 'rejected')
+        .reduce((sum, p) => sum + Math.max(0, Math.round(p.amountIdr || 0)), 0),
+    [payouts]
+  );
+
+  const availableBalance = useMemo(() => {
+    const walletBal = Math.max(0, Math.round(wallet?.balanceIdr ?? 0));
+    const remainingCreator = Math.max(
+      0,
+      Math.round(wallet?.totalEarnedCreatorIdr ?? 0) - committedPayoutsIdr
+    );
+    return Math.min(walletBal, remainingCreator);
+  }, [wallet?.balanceIdr, wallet?.totalEarnedCreatorIdr, committedPayoutsIdr]);
+
   const handleSubmitPayout = async (e: React.FormEvent) => {
     e.preventDefault();
     if (!user || submittingPayout) return;
@@ -241,13 +258,15 @@ export function CreatorAnalyticsPage({ onNavigate }: CreatorAnalyticsPageProps) 
       toast(eligibility.unmetSummary, 'error');
       return;
     }
-    const balance = wallet?.balanceIdr ?? 0;
     if (amountIdr < minPayout) {
       toast(`Nominal pencairan minimal ${formatIdr(minPayout)}.`, 'error');
       return;
     }
-    if (amountIdr > balance) {
-      toast('Nominal pencairan melebihi saldo dompet yang tersedia.', 'error');
+    if (amountIdr > availableBalance) {
+      toast(
+        `Nominal pencairan melebihi saldo Komisi Kreator yang bisa dicairkan (${formatIdr(availableBalance)}). Saldo Top-Up, Referral & Pengembalian Kode Unik bersifat non-tunai.`,
+        'error'
+      );
       return;
     }
     if (accountNumber.trim().length < 5) {
@@ -289,7 +308,6 @@ export function CreatorAnalyticsPage({ onNavigate }: CreatorAnalyticsPageProps) 
     }
   };
 
-  const availableBalance = wallet?.balanceIdr ?? 0;
   const meetsMinBalance = availableBalance >= minPayout;
   const canRequestPayout = meetsMinBalance && eligibility.eligible;
 

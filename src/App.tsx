@@ -6,6 +6,7 @@ import { DashboardPage } from '@/src/components/dashboard/DashboardPage';
 import { EditorPage } from '@/src/components/editor/EditorPage';
 import { CalendarEditorPage } from '@/src/components/tools/CalendarEditorPage';
 import { PhotoLayoutEditorPage } from '@/src/components/tools/PhotoLayoutEditorPage';
+import { PrintCalculatorPage } from '@/src/components/print-calculator/PrintCalculatorPage';
 import { ToolAuthGate } from '@/src/components/tools/ToolAuthGate';
 import { PricingPage } from '@/src/components/billing/PricingPage';
 import { WalletReferralPage } from '@/src/components/billing/WalletReferralPage';
@@ -22,82 +23,16 @@ import { CreatorAnalyticsPage } from '@/src/components/gallery/CreatorAnalyticsP
 import { IntegrationsPage } from '@/src/components/integrations/IntegrationsPage';
 import { ToastContainer } from '@/src/components/ui/ToastContainer';
 import { OfflineIndicator } from '@/src/components/pwa/OfflineIndicator';
-
-type AppRoute =
-  | { page: 'dashboard' }
-  | { page: 'gallery' }
-  | { page: 'creator' }
-  | { page: 'brand_kit' }
-  | { page: 'team' }
-  | { page: 'integrations' }
-  | { page: 'editor'; templateId: string }
-  | { page: 'calendar_editor'; templateId: string }
-  | { page: 'photo_editor'; templateId: string }
-  | { page: 'pricing' }
-  | { page: 'wallet' }
-  | { page: 'history' }
-  | { page: 'admin' }
-  | { page: 'verify'; code: string }
-  | { page: 'portal'; slug: string }
-  | { page: 'payment_success' }
-  | { page: 'payment_failed' }
-  | { page: 'terms' }
-  | { page: 'privacy' }
-  | { page: 'security' };
+import {
+  buildCertificateEditorRoute,
+  getRouteDocumentTitle,
+  parseAppRoute,
+  type AppRoute,
+  type NavigateOptions,
+} from '@/src/lib/routing/app-routes';
 
 function parseRouteFromLocation(): AppRoute {
-  const path = window.location.pathname.replace(/\/+$/, '') || '/';
-
-  const editorMatch = /^\/editor\/([^/]+)$/.exec(path);
-  if (editorMatch?.[1]) {
-    return { page: 'editor', templateId: decodeURIComponent(editorMatch[1]) };
-  }
-
-  const calendarMatch = /^\/kalender\/([^/]+)$/.exec(path);
-  if (calendarMatch?.[1]) {
-    return { page: 'calendar_editor', templateId: decodeURIComponent(calendarMatch[1]) };
-  }
-
-  const photoMatch = /^\/foto\/([^/]+)$/.exec(path);
-  if (photoMatch?.[1]) {
-    return { page: 'photo_editor', templateId: decodeURIComponent(photoMatch[1]) };
-  }
-
-  const verifyMatch = /^\/verify\/([^/]+)$/.exec(path);
-  if (verifyMatch?.[1]) {
-    return { page: 'verify', code: decodeURIComponent(verifyMatch[1]) };
-  }
-
-  const portalMatch = /^\/portal\/([^/]+)$/.exec(path);
-  if (portalMatch?.[1]) {
-    return { page: 'portal', slug: decodeURIComponent(portalMatch[1]) };
-  }
-
-  const claimMatch = /^\/klaim\/([^/]+)$/.exec(path);
-  if (claimMatch?.[1]) {
-    return { page: 'portal', slug: decodeURIComponent(claimMatch[1]) };
-  }
-
-  if (path === '/galeri') return { page: 'gallery' };
-  if (path === '/kreator') return { page: 'creator' };
-  if (path === '/brand-kit') return { page: 'brand_kit' };
-  if (path === '/tim') return { page: 'team' };
-  if (path === '/integrasi') return { page: 'integrations' };
-  if (path === '/paket') return { page: 'pricing' };
-  if (path === '/dompet') return { page: 'wallet' };
-  if (path === '/riwayat') return { page: 'history' };
-  if (path === '/admin') return { page: 'admin' };
-  if (path === '/payment/success' || path === '/pembayaran/berhasil') {
-    return { page: 'payment_success' };
-  }
-  if (path === '/payment/failed' || path === '/pembayaran/gagal') {
-    return { page: 'payment_failed' };
-  }
-  if (path === '/terms') return { page: 'terms' };
-  if (path === '/privacy') return { page: 'privacy' };
-  if (path === '/security') return { page: 'security' };
-
-  return { page: 'dashboard' };
+  return parseAppRoute(window.location.pathname);
 }
 
 export default function App() {
@@ -120,19 +55,40 @@ export default function App() {
     };
   }, [initTheme, initAuthAndConfig, syncPendingReferralFromUrl]);
 
-  const navigate = useCallback((path: string) => {
-    const currentFull = `${window.location.pathname}${window.location.search}`;
-    if (currentFull !== path) {
-      window.history.pushState({}, '', path);
+  // Synchronize dynamic document title and silently canonicalize bare/invalid sub-paths via replaceState
+  useEffect(() => {
+    document.title = getRouteDocumentTitle(route);
+    if ('shouldCanonicalize' in route && route.shouldCanonicalize) {
+      const target = `${route.canonicalPath}${window.location.search}`;
+      const currentFull = `${window.location.pathname}${window.location.search}`;
+      if (currentFull !== target) {
+        window.history.replaceState({}, '', target);
+      }
     }
-    setRoute(parseRouteFromLocation());
-    void syncPendingReferralFromUrl();
-    window.scrollTo({ top: 0, behavior: 'instant' });
-  }, [syncPendingReferralFromUrl]);
+  }, [route]);
+
+  const navigate = useCallback(
+    (path: string, options?: NavigateOptions) => {
+      const currentFull = `${window.location.pathname}${window.location.search}`;
+      if (currentFull !== path) {
+        if (options?.replace) {
+          window.history.replaceState({}, '', path);
+        } else {
+          window.history.pushState({}, '', path);
+        }
+      }
+      setRoute(parseRouteFromLocation());
+      void syncPendingReferralFromUrl();
+      if (!options?.preserveScroll) {
+        window.scrollTo({ top: 0, behavior: 'instant' });
+      }
+    },
+    [syncPendingReferralFromUrl]
+  );
 
   const navigateToEditor = useCallback(
     (templateId: string) => {
-      navigate(`/editor/${encodeURIComponent(templateId)}`);
+      navigate(buildCertificateEditorRoute(templateId, 'design'));
     },
     [navigate]
   );
@@ -146,6 +102,7 @@ export default function App() {
       {route.page === 'editor' ? (
         <EditorPage
           templateId={route.templateId}
+          routeTab={route.tab}
           onBackDashboard={navigateToDashboard}
           onNavigate={navigate}
         />
@@ -153,6 +110,7 @@ export default function App() {
         <ToolAuthGate kind="calendar" onBackDashboard={navigateToDashboard}>
           <CalendarEditorPage
             templateId={route.templateId}
+            routeTab={route.tab}
             onBackDashboard={navigateToDashboard}
             onNavigate={navigate}
           />
@@ -161,7 +119,16 @@ export default function App() {
         <ToolAuthGate kind="photo_layout" onBackDashboard={navigateToDashboard}>
           <PhotoLayoutEditorPage
             templateId={route.templateId}
+            routeTab={route.tab}
             onBackDashboard={navigateToDashboard}
+            onNavigate={navigate}
+          />
+        </ToolAuthGate>
+      ) : route.page === 'print_calculator' ? (
+        <ToolAuthGate kind="print_calculator" onBackDashboard={navigateToDashboard}>
+          <PrintCalculatorPage
+            routeTab={route.tab}
+            routeSettingsSection={route.settingsSection}
             onNavigate={navigate}
           />
         </ToolAuthGate>

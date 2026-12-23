@@ -37,7 +37,7 @@ interface EditorState {
   designPreviewSample: boolean;
 
   // Actions
-  loadTemplate: (id: string) => Promise<TemplateRecord | null>;
+  loadTemplate: (id: string, initialTab?: EditorTab) => Promise<TemplateRecord | null>;
   setActiveTab: (tab: EditorTab) => void;
   setActivePageIndex: (idx: number) => void;
   setSelectedIds: (ids: string[]) => void;
@@ -183,7 +183,7 @@ export const useEditorStore = create<EditorState>()(
         customGuides: [],
         designPreviewSample: false,
 
-        loadTemplate: async (id: string) => {
+        loadTemplate: async (id: string, initialTab: EditorTab = 'design') => {
           // Pastikan perubahan tertunda pada template sebelumnya tersimpan dulu sebelum berpindah
           if (saveTimer) {
             clearTimeout(saveTimer);
@@ -217,7 +217,7 @@ export const useEditorStore = create<EditorState>()(
               template: synced,
               activePageIndex: 0,
               selectedIds: [],
-              activeTab: 'design',
+              activeTab: initialTab,
               richTextSheetElementId: null,
               isSaving: false,
             });

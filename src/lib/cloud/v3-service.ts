@@ -1054,13 +1054,18 @@ export async function requestCreatorPayout(params: {
     throw new Error(`Nominal pencairan minimal Rp ${params.minPayoutIdr.toLocaleString('id-ID')}.`);
   }
 
-  // Validasi 3 syarat wajib pencairan komisi langsung dari Firestore
-  const [tplSnap, refSnap] = await Promise.all([
+  // Validasi 3 syarat wajib pencairan komisi & hitung plafon komisi kreator yang bisa dicairkan
+  const [tplSnap, refSnap, existingPayoutSnap] = await Promise.all([
     getDocs(query(collection(db, 'publicTemplates'), where('creatorUid', '==', params.creatorUid))),
     getDocs(query(collection(db, 'referrals'), where('referrerUid', '==', params.creatorUid))),
+    getDocs(query(collection(db, 'creatorPayouts'), where('creatorUid', '==', params.creatorUid))),
   ]);
   const creatorTemplates = tplSnap.docs.map((d) => d.data() as PublicTemplateRecord);
   const creatorReferrals = refSnap.docs.map((d) => d.data() as ReferralRecord);
+  const committedPayoutsIdr = existingPayoutSnap.docs
+    .map((d) => d.data() as CreatorPayoutRecord)
+    .filter((p) => p.status !== 'rejected')
+    .reduce((sum, p) => sum + Math.max(0, Math.round(p.amountIdr || 0)), 0);
   const eligibility = evaluateCreatorPayoutEligibility({
     templates: creatorTemplates,
     referrals: creatorReferrals,
@@ -1097,6 +1102,16 @@ export async function requestCreatorPayout(params: {
         throw new Error('Dompet akun belum aktif.');
       }
       const wallet = walletSnap.data() as WalletRecord;
+      const remainingCreatorCommissionIdr = Math.max(
+        0,
+        Math.round(wallet.totalEarnedCreatorIdr ?? 0) - committedPayoutsIdr
+      );
+      const maxWithdrawableIdr = Math.min(wallet.balanceIdr, remainingCreatorCommissionIdr);
+      if (amount > maxWithdrawableIdr) {
+        throw new Error(
+          `Saldo Komisi Kreator yang dapat dicairkan saat ini hanya Rp ${maxWithdrawableIdr.toLocaleString('id-ID')} (saldo Top-Up, Referral, dan Pengembalian Kode Unik bersifat non-tunai).`
+        );
+      }
       if (wallet.balanceIdr < amount) {
         throw new Error('Saldo dompet tidak mencukupi untuk nominal pencairan ini.');
       }

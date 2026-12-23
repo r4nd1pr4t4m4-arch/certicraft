@@ -1,13 +1,18 @@
 import type {
   CouponRecord,
+  ManualBankAccountConfig,
+  ManualPaymentChannelSelection,
   PricingConfig,
   SubscriptionRecord,
   SubscriptionTier,
+  TransactionFeeType,
 } from '@/src/types/cloud';
 
 export const FREE_DAILY_DOWNLOAD_LIMIT = 2;
 export const UNIQUE_CODE_MIN = 100;
-export const UNIQUE_CODE_MAX = 9999;
+export const UNIQUE_CODE_MAX = 1999;
+export const MANUAL_QRIS_FEE_THRESHOLD_IDR = 499999;
+export const MAX_MANUAL_BANKS = 15;
 
 export function generateUniquePaymentCode(): number {
   const span = UNIQUE_CODE_MAX - UNIQUE_CODE_MIN + 1;
@@ -126,6 +131,225 @@ export function getOriginalPlanPrice(
   return cycle === 'yearly' ? pricing.instYearlyOriginalIdr : pricing.instMonthlyOriginalIdr;
 }
 
+export function sanitizeFeeType(value: unknown): TransactionFeeType {
+  if (value === 'percent' || value === 'combined') return value;
+  return 'fixed';
+}
+
+export function getEffectiveManualBanks(pricing: PricingConfig): ManualBankAccountConfig[] {
+  if (Array.isArray(pricing.manualBanks) && pricing.manualBanks.length > 0) {
+    return pricing.manualBanks.slice(0, MAX_MANUAL_BANKS).map((b, idx) => ({
+      id: typeof b.id === 'string' && b.id.trim() ? b.id.trim() : `bank_${idx + 1}`,
+      bankName: String(b.bankName ?? '').trim() || 'Rekening Bank',
+      accountNumber: String(b.accountNumber ?? '').trim(),
+      accountHolder: String(b.accountHolder ?? '').trim(),
+      feeType: sanitizeFeeType(b.feeType),
+      feeFixedIdr: Math.max(0, Math.round(Number(b.feeFixedIdr) || 0)),
+      feePercent: Math.max(0, Math.min(50, Number(b.feePercent) || 0)),
+      enabled: b.enabled !== false,
+    }));
+  }
+  if (pricing.manualBankName || pricing.manualBankAccount) {
+    return [
+      {
+        id: 'legacy_default',
+        bankName: pricing.manualBankName || 'Bank Transfer Manual',
+        accountNumber: pricing.manualBankAccount || '',
+        accountHolder: pricing.manualBankHolder || 'Pengelola myCertiCraft',
+        feeType: 'fixed',
+        feeFixedIdr: 0,
+        feePercent: 0,
+        enabled: true,
+      },
+    ];
+  }
+  return [];
+}
+
+export function getActiveManualBanks(pricing: PricingConfig): ManualBankAccountConfig[] {
+  return getEffectiveManualBanks(pricing).filter((b) => b.enabled);
+}
+
+export function isManualQrisAvailable(pricing: PricingConfig): boolean {
+  return Boolean(
+    pricing.manualQrisEnabled &&
+      typeof pricing.manualQrisImageDataUrl === 'string' &&
+      pricing.manualQrisImageDataUrl.startsWith('data:image/')
+  );
+}
+
+export function getDefaultManualChannel(
+  pricing: PricingConfig
+): ManualPaymentChannelSelection | null {
+  const activeBanks = getActiveManualBanks(pricing);
+  if (activeBanks.length > 0) {
+    return { type: 'bank', bankId: activeBanks[0].id };
+  }
+  if (isManualQrisAvailable(pricing)) {
+    return { type: 'qris' };
+  }
+  return null;
+}
+
+export function formatFeeRuleBadge(
+  feeType: TransactionFeeType,
+  feeFixedIdr: number,
+  feePercent: number
+): string {
+  const fixed = Math.max(0, Math.round(Number(feeFixedIdr) || 0));
+  const pct = Math.max(0, Math.min(50, Number(feePercent) || 0));
+  const pctStr = Number.isInteger(pct) ? `${pct}%` : `${pct.toLocaleString('id-ID')}%`;
+  if (feeType === 'fixed') {
+    return fixed > 0 ? formatIdr(fixed) : 'Gratis';
+  }
+  if (feeType === 'percent') {
+    return pct > 0 ? pctStr : 'Gratis';
+  }
+  // combined
+  if (pct > 0 && fixed > 0) return `${pctStr} + ${formatIdr(fixed)}`;
+  if (pct > 0) return pctStr;
+  if (fixed > 0) return formatIdr(fixed);
+  return 'Gratis';
+}
+
+export function computeRawTransactionFeeIdr(
+  baseAmountIdr: number,
+  feeType: TransactionFeeType,
+  feeFixedIdr: number,
+  feePercent: number
+): number {
+  const safeBase = Math.max(0, Number(baseAmountIdr) || 0);
+  const fixed = Math.max(0, Math.round(Number(feeFixedIdr) || 0));
+  const pct = Math.max(0, Math.min(50, Number(feePercent) || 0));
+  const pctAmount = Math.max(0, Math.round((safeBase * pct) / 100));
+  if (feeType === 'fixed') return fixed;
+  if (feeType === 'percent') return pctAmount;
+  return fixed + pctAmount;
+}
+
+export interface ResolvedTransactionFee {
+  transactionFeeIdr: number;
+  candidateFeeIdr: number;
+  feeRuleLabel: string;
+  qrisWaivedUnderThreshold: boolean;
+  channelSnapshotLabel?: string;
+  resolvedChannelType?: 'bank' | 'qris';
+  resolvedBankId?: string;
+}
+
+export function resolveCheckoutTransactionFee(params: {
+  method?: 'midtrans' | 'manual_transfer' | 'wallet';
+  manualChannel?: ManualPaymentChannelSelection | null;
+  baseAmountIdr: number;
+  afterWalletIdr: number;
+  uniqueCodeIdr: number;
+  pricing: PricingConfig;
+}): ResolvedTransactionFee {
+  const { method, manualChannel, baseAmountIdr, afterWalletIdr, uniqueCodeIdr, pricing } = params;
+  if (afterWalletIdr <= 0 || !method || method === 'wallet') {
+    return {
+      transactionFeeIdr: 0,
+      candidateFeeIdr: 0,
+      feeRuleLabel: 'Gratis',
+      qrisWaivedUnderThreshold: false,
+    };
+  }
+
+  if (method === 'midtrans') {
+    const feeType = sanitizeFeeType(pricing.midtransFeeType);
+    const feeFixedIdr = Math.max(0, Math.round(Number(pricing.midtransFeeFixedIdr) || 0));
+    const feePercent = Math.max(0, Math.min(50, Number(pricing.midtransFeePercent) || 0));
+    const fee = computeRawTransactionFeeIdr(baseAmountIdr, feeType, feeFixedIdr, feePercent);
+    return {
+      transactionFeeIdr: fee,
+      candidateFeeIdr: fee,
+      feeRuleLabel: formatFeeRuleBadge(feeType, feeFixedIdr, feePercent),
+      qrisWaivedUnderThreshold: false,
+    };
+  }
+
+  // manual_transfer
+  if (manualChannel === null) {
+    return {
+      transactionFeeIdr: 0,
+      candidateFeeIdr: 0,
+      feeRuleLabel: 'Pilih Tujuan',
+      qrisWaivedUnderThreshold: false,
+    };
+  }
+
+  const qrisAvailable = isManualQrisAvailable(pricing);
+  if (manualChannel?.type === 'qris' && qrisAvailable) {
+    const feeType = sanitizeFeeType(pricing.manualQrisFeeType);
+    const feeFixedIdr = Math.max(0, Math.round(Number(pricing.manualQrisFeeFixedIdr) || 0));
+    const feePercent = Math.max(0, Math.min(50, Number(pricing.manualQrisFeePercent) || 0));
+    const candidateFeeIdr = computeRawTransactionFeeIdr(
+      baseAmountIdr,
+      feeType,
+      feeFixedIdr,
+      feePercent
+    );
+    // Syarat: biaya QRIS hanya diterapkan jika total akhir SETELAH biaya transaksi QRIS > Rp 499.999
+    const totalAfterQrisFee = afterWalletIdr + uniqueCodeIdr + candidateFeeIdr;
+    const shouldApply = candidateFeeIdr > 0 && totalAfterQrisFee > MANUAL_QRIS_FEE_THRESHOLD_IDR;
+    const transactionFeeIdr = shouldApply ? candidateFeeIdr : 0;
+    const qrisLabel = pricing.manualQrisLabel?.trim();
+    return {
+      transactionFeeIdr,
+      candidateFeeIdr,
+      feeRuleLabel: formatFeeRuleBadge(feeType, feeFixedIdr, feePercent),
+      qrisWaivedUnderThreshold: candidateFeeIdr > 0 && !shouldApply,
+      channelSnapshotLabel: qrisLabel ? `QRIS — ${qrisLabel}` : 'QRIS Transfer Manual',
+      resolvedChannelType: 'qris',
+    };
+  }
+
+  const activeBanks = getActiveManualBanks(pricing);
+  const selectedBank =
+    manualChannel?.type === 'bank'
+      ? activeBanks.find((b) => b.id === manualChannel.bankId) ?? activeBanks[0]
+      : activeBanks[0];
+
+  if (selectedBank) {
+    const fee = computeRawTransactionFeeIdr(
+      baseAmountIdr,
+      selectedBank.feeType,
+      selectedBank.feeFixedIdr,
+      selectedBank.feePercent
+    );
+    const acctPart = selectedBank.accountNumber ? ` — ${selectedBank.accountNumber}` : '';
+    const holderPart = selectedBank.accountHolder ? ` (a.n. ${selectedBank.accountHolder})` : '';
+    return {
+      transactionFeeIdr: fee,
+      candidateFeeIdr: fee,
+      feeRuleLabel: formatFeeRuleBadge(
+        selectedBank.feeType,
+        selectedBank.feeFixedIdr,
+        selectedBank.feePercent
+      ),
+      qrisWaivedUnderThreshold: false,
+      channelSnapshotLabel: `${selectedBank.bankName}${acctPart}${holderPart}`,
+      resolvedChannelType: 'bank',
+      resolvedBankId: selectedBank.id,
+    };
+  }
+
+  if (qrisAvailable) {
+    // Fallback to QRIS if no bank is active
+    return resolveCheckoutTransactionFee({
+      ...params,
+      manualChannel: { type: 'qris' },
+    });
+  }
+
+  return {
+    transactionFeeIdr: 0,
+    candidateFeeIdr: 0,
+    feeRuleLabel: 'Gratis',
+    qrisWaivedUnderThreshold: false,
+  };
+}
+
 export interface CheckoutBreakdown {
   baseAmountIdr: number;
   autoDiscountLabel: string | null;
@@ -139,6 +363,9 @@ export interface CheckoutBreakdown {
   subtotalAfterDiscountIdr: number;
   walletUsedIdr: number;
   subtotalBeforeUniqueCodeIdr: number;
+  transactionFeeIdr: number;
+  transactionFeeRuleLabel: string;
+  qrisWaivedUnderThreshold: boolean;
   uniqueCodeIdr: number;
   finalPayableIdr: number;
 }
@@ -153,6 +380,8 @@ export function calculateSubscriptionCheckout(params: {
   walletBalanceIdr: number;
   useWallet: boolean;
   uniqueCodeIdr?: number;
+  paymentMethod?: 'midtrans' | 'manual_transfer' | 'wallet';
+  manualChannel?: ManualPaymentChannelSelection | null;
 }): CheckoutBreakdown {
   const {
     tier,
@@ -220,7 +449,16 @@ export function calculateSubscriptionCheckout(params: {
     subtotalBeforeUniqueCodeIdr > 0
       ? Math.max(0, Math.min(UNIQUE_CODE_MAX, Math.floor(Number(rawUniqueCodeIdr) || 0)))
       : 0;
-  const finalPayableIdr = subtotalBeforeUniqueCodeIdr + clampedUniqueCode;
+  const resolvedFee = resolveCheckoutTransactionFee({
+    method: params.paymentMethod,
+    manualChannel: params.manualChannel,
+    baseAmountIdr,
+    afterWalletIdr: subtotalBeforeUniqueCodeIdr,
+    uniqueCodeIdr: clampedUniqueCode,
+    pricing,
+  });
+  const finalPayableIdr =
+    subtotalBeforeUniqueCodeIdr + resolvedFee.transactionFeeIdr + clampedUniqueCode;
 
   return {
     baseAmountIdr,
@@ -235,6 +473,9 @@ export function calculateSubscriptionCheckout(params: {
     subtotalAfterDiscountIdr,
     walletUsedIdr,
     subtotalBeforeUniqueCodeIdr,
+    transactionFeeIdr: resolvedFee.transactionFeeIdr,
+    transactionFeeRuleLabel: resolvedFee.feeRuleLabel,
+    qrisWaivedUnderThreshold: resolvedFee.qrisWaivedUnderThreshold,
     uniqueCodeIdr: clampedUniqueCode,
     finalPayableIdr,
   };
@@ -268,6 +509,9 @@ export interface AddonCheckoutBreakdown {
   isBlockDiscount: boolean;
   walletUsedIdr: number;
   subtotalBeforeUniqueCodeIdr: number;
+  transactionFeeIdr: number;
+  transactionFeeRuleLabel: string;
+  qrisWaivedUnderThreshold: boolean;
   uniqueCodeIdr: number;
   finalPayableIdr: number;
 }
@@ -278,6 +522,8 @@ export function calculateAddonCheckout(params: {
   walletBalanceIdr: number;
   useWallet: boolean;
   uniqueCodeIdr?: number;
+  paymentMethod?: 'midtrans' | 'manual_transfer' | 'wallet';
+  manualChannel?: ManualPaymentChannelSelection | null;
 }): AddonCheckoutBreakdown {
   const base = calculateStorageAddonPrice(params.addonMb, params.pricing);
   const walletUsedIdr = params.useWallet
@@ -288,12 +534,24 @@ export function calculateAddonCheckout(params: {
     subtotalBeforeUniqueCodeIdr > 0
       ? Math.max(0, Math.min(UNIQUE_CODE_MAX, Math.floor(Number(params.uniqueCodeIdr) || 0)))
       : 0;
+  const resolvedFee = resolveCheckoutTransactionFee({
+    method: params.paymentMethod,
+    manualChannel: params.manualChannel,
+    baseAmountIdr: base.baseAmountIdr,
+    afterWalletIdr: subtotalBeforeUniqueCodeIdr,
+    uniqueCodeIdr: clampedUniqueCode,
+    pricing: params.pricing,
+  });
   return {
     ...base,
     walletUsedIdr,
     subtotalBeforeUniqueCodeIdr,
+    transactionFeeIdr: resolvedFee.transactionFeeIdr,
+    transactionFeeRuleLabel: resolvedFee.feeRuleLabel,
+    qrisWaivedUnderThreshold: resolvedFee.qrisWaivedUnderThreshold,
     uniqueCodeIdr: clampedUniqueCode,
-    finalPayableIdr: subtotalBeforeUniqueCodeIdr + clampedUniqueCode,
+    finalPayableIdr:
+      subtotalBeforeUniqueCodeIdr + resolvedFee.transactionFeeIdr + clampedUniqueCode,
   };
 }
 
@@ -484,6 +742,9 @@ export interface BgAddonCheckoutBreakdown {
   isBlockDiscount: boolean;
   walletUsedIdr: number;
   subtotalBeforeUniqueCodeIdr: number;
+  transactionFeeIdr: number;
+  transactionFeeRuleLabel: string;
+  qrisWaivedUnderThreshold: boolean;
   uniqueCodeIdr: number;
   finalPayableIdr: number;
 }
@@ -494,6 +755,8 @@ export function calculateBgAddonCheckout(params: {
   walletBalanceIdr: number;
   useWallet: boolean;
   uniqueCodeIdr?: number;
+  paymentMethod?: 'midtrans' | 'manual_transfer' | 'wallet';
+  manualChannel?: ManualPaymentChannelSelection | null;
 }): BgAddonCheckoutBreakdown {
   const base = calculateBgAddonPrice(params.addonBgQuota, params.pricing);
   const walletUsedIdr = params.useWallet
@@ -504,12 +767,70 @@ export function calculateBgAddonCheckout(params: {
     subtotalBeforeUniqueCodeIdr > 0
       ? Math.max(0, Math.min(UNIQUE_CODE_MAX, Math.floor(Number(params.uniqueCodeIdr) || 0)))
       : 0;
+  const resolvedFee = resolveCheckoutTransactionFee({
+    method: params.paymentMethod,
+    manualChannel: params.manualChannel,
+    baseAmountIdr: base.baseAmountIdr,
+    afterWalletIdr: subtotalBeforeUniqueCodeIdr,
+    uniqueCodeIdr: clampedUniqueCode,
+    pricing: params.pricing,
+  });
   return {
     ...base,
     walletUsedIdr,
     subtotalBeforeUniqueCodeIdr,
+    transactionFeeIdr: resolvedFee.transactionFeeIdr,
+    transactionFeeRuleLabel: resolvedFee.feeRuleLabel,
+    qrisWaivedUnderThreshold: resolvedFee.qrisWaivedUnderThreshold,
     uniqueCodeIdr: clampedUniqueCode,
-    finalPayableIdr: subtotalBeforeUniqueCodeIdr + clampedUniqueCode,
+    finalPayableIdr:
+      subtotalBeforeUniqueCodeIdr + resolvedFee.transactionFeeIdr + clampedUniqueCode,
   };
 }
+
+export interface DirectExternalCheckoutBreakdown {
+  baseAmountIdr: number;
+  transactionFeeIdr: number;
+  transactionFeeRuleLabel: string;
+  qrisWaivedUnderThreshold: boolean;
+  uniqueCodeIdr: number;
+  finalPayableIdr: number;
+  channelSnapshotLabel?: string;
+  resolvedChannelType?: 'bank' | 'qris';
+  resolvedBankId?: string;
+}
+
+export function calculateDirectExternalCheckout(params: {
+  baseAmountIdr: number;
+  pricing: PricingConfig;
+  paymentMethod: 'midtrans' | 'manual_transfer';
+  manualChannel?: ManualPaymentChannelSelection | null;
+  uniqueCodeIdr?: number;
+}): DirectExternalCheckoutBreakdown {
+  const safeBase = Math.max(0, Math.round(Number(params.baseAmountIdr) || 0));
+  const clampedUniqueCode =
+    safeBase > 0
+      ? Math.max(0, Math.min(UNIQUE_CODE_MAX, Math.floor(Number(params.uniqueCodeIdr) || 0)))
+      : 0;
+  const resolvedFee = resolveCheckoutTransactionFee({
+    method: params.paymentMethod,
+    manualChannel: params.manualChannel,
+    baseAmountIdr: safeBase,
+    afterWalletIdr: safeBase,
+    uniqueCodeIdr: clampedUniqueCode,
+    pricing: params.pricing,
+  });
+  return {
+    baseAmountIdr: safeBase,
+    transactionFeeIdr: resolvedFee.transactionFeeIdr,
+    transactionFeeRuleLabel: resolvedFee.feeRuleLabel,
+    qrisWaivedUnderThreshold: resolvedFee.qrisWaivedUnderThreshold,
+    uniqueCodeIdr: clampedUniqueCode,
+    finalPayableIdr: safeBase + resolvedFee.transactionFeeIdr + clampedUniqueCode,
+    channelSnapshotLabel: resolvedFee.channelSnapshotLabel,
+    resolvedChannelType: resolvedFee.resolvedChannelType,
+    resolvedBankId: resolvedFee.resolvedBankId,
+  };
+}
+
 

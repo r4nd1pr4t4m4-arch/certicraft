@@ -4,6 +4,12 @@ import { AppHeader } from '@/src/components/layout/AppHeader';
 import { AppFooter } from '@/src/components/layout/AppFooter';
 import { useAccountStore } from '@/src/store/useAccountStore';
 import { formatIdr, formatMb } from '@/src/lib/cloud/pricing-engine';
+import {
+  PAYOUT_MIN_INVITED_USERS,
+  PAYOUT_MIN_PUBLISHED_TEMPLATES,
+  PAYOUT_MIN_SUBSCRIBED_REFERRALS,
+} from '@/src/lib/cloud/payout-eligibility';
+import { resolvePrintCalculatorEntitlements } from '@/src/lib/print-calculator/entitlements';
 
 export type LegalPageKind = 'terms' | 'privacy' | 'security';
 
@@ -17,9 +23,20 @@ interface TocItem {
   label: string;
 }
 
+const LATEST_LEGAL_EFFECTIVE_DATE = '23 Desember 2026';
+const LEGACY_DEFAULT_EFFECTIVE_DATE = '19 Desember 2026';
+
 export function LegalPages({ kind, onNavigate }: LegalPagesProps) {
   const legal = useAccountStore((s) => s.legal);
   const pricing = useAccountStore((s) => s.pricing);
+
+  const freePrint = resolvePrintCalculatorEntitlements('free');
+  const proPrint = resolvePrintCalculatorEntitlements('pro');
+
+  const effectiveDateDisplay =
+    !legal.effectiveDate || legal.effectiveDate.trim() === LEGACY_DEFAULT_EFFECTIVE_DATE
+      ? LATEST_LEGAL_EFFECTIVE_DATE
+      : legal.effectiveDate;
 
   const tabs: Array<{
     id: LegalPageKind;
@@ -35,25 +52,25 @@ export function LegalPages({ kind, onNavigate }: LegalPagesProps) {
   const tocByKind: Record<LegalPageKind, TocItem[]> = {
     terms: [
       { id: 'terms-1', label: '1. Ruang Lingkup & Hukum' },
-      { id: 'terms-2', label: '2. Akun & Kuota Harian' },
-      { id: 'terms-3', label: '3. Paket, Kuota Cloud & Add-On' },
-      { id: 'terms-4', label: '4. Galeri Publik & Komisi Kreator' },
-      { id: 'terms-5', label: '5. Saldo Akun & Referral' },
-      { id: 'terms-6', label: '6. Integrasi Google Workspace' },
-      { id: 'terms-7', label: '7. Konten, Tanda Tangan & HKI' },
+      { id: 'terms-2', label: '2. Akun, Login & Kuota Gratis' },
+      { id: 'terms-3', label: '3. Paket, Kalkulator Cetak & Add-On' },
+      { id: 'terms-4', label: '4. Galeri Publik & Pencairan Komisi' },
+      { id: 'terms-5', label: '5. Saldo Akun & Program Referral' },
+      { id: 'terms-6', label: '6. Google Workspace & Gateway BYOK' },
+      { id: 'terms-7', label: '7. Konten, Harga Cetak & HKI' },
     ],
     privacy: [
       { id: 'privacy-1', label: '1. Dasar Hukum (UU PDP)' },
       { id: 'privacy-2', label: '2. Data yang Dikumpulkan' },
-      { id: 'privacy-3', label: '3. Pemrosesan Lokal & PWA' },
-      { id: 'privacy-4', label: '4. Google Workspace & Limited Use' },
+      { id: 'privacy-3', label: '3. Pemrosesan Lokal, AI & Cetak' },
+      { id: 'privacy-4', label: '4. Google Workspace & Gateway BYOK' },
       { id: 'privacy-5', label: '5. Retensi, Hak & Hapus Akun' },
     ],
     security: [
       { id: 'security-1', label: '1. Enkripsi Transport & Simpan' },
-      { id: 'security-2', label: '2. Isolasi Akses Zero-Trust' },
-      { id: 'security-3', label: '3. Anti-Scraping & IP Lock Hash' },
-      { id: 'security-4', label: '4. Keamanan Google Workspace' },
+      { id: 'security-2', label: '2. Zero-Trust, RBAC & Audit Log' },
+      { id: 'security-3', label: '3. AI Lokal, PIN SHA-256 & IP Lock' },
+      { id: 'security-4', label: '4. Google Workspace & BYOK AES-256' },
       { id: 'security-5', label: '5. Pembayaran & Rahasia Server' },
       { id: 'security-6', label: '6. Penanganan Insiden (3×24 Jam)' },
     ],
@@ -61,6 +78,7 @@ export function LegalPages({ kind, onNavigate }: LegalPagesProps) {
 
   const toc = tocByKind[kind];
   const platformSharePct = Math.max(0, 100 - pricing.paidTemplateCreatorSharePct);
+  const minPayoutIdr = pricing.minCreatorPayoutIdr ?? 50000;
 
   return (
     <div className="min-h-screen bg-[#F6F6F4] text-zinc-900 dark:bg-[#0D1015] dark:text-zinc-100">
@@ -126,10 +144,11 @@ export function LegalPages({ kind, onNavigate }: LegalPagesProps) {
                     : `Keamanan & Perlindungan Data Pengguna ${legal.brandName}`}
               </h1>
               <p className="mt-1.5 text-xs text-zinc-500 dark:text-zinc-400">
-                Berlaku efektif sejak <strong>{legal.effectiveDate}</strong> · Dikelola oleh{' '}
-                <strong>{legal.operatorName}</strong> · Selaras dengan fitur terkini{' '}
-                {legal.brandName} (Sertifikat, Kalender, Photo Layout &amp; AI Hapus Background
-                Lokal, Cloud, Galeri Publik, PWA &amp; Google Workspace)
+                Berlaku efektif sejak <strong>{effectiveDateDisplay}</strong> · Dikelola oleh{' '}
+                <strong>{legal.operatorName}</strong> · Selaras dengan seluruh modul terkini{' '}
+                {legal.brandName} (Studio Sertifikat, Generator Kalender, Layout Pas Foto &amp; AI
+                Hapus Background Lokal, Kalkulator Cetak &amp; POS, Brand Kit, Ruang Tim, Galeri
+                Publik, PWA, Google Workspace &amp; Gateway BYOK)
               </p>
             </div>
 
@@ -140,47 +159,69 @@ export function LegalPages({ kind, onNavigate }: LegalPagesProps) {
                     <p>
                       Dengan mengakses atau menggunakan aplikasi <strong>{legal.brandName}</strong>{' '}
                       — mencakup studio desain sertifikat &amp; piagam (termasuk Studio Pro,
-                      tanda tangan/stempel digital, normalisasi nama &amp; gelar Indonesia, serta
-                      alat percetakan Bleed 3 mm, Crop Marks, dan N-up),{' '}
+                      tanda tangan/stempel digital, Brand Kit, Riwayat Versi Template Cloud, Latar
+                      Belakang Kustom Cloud, normalisasi nama &amp; gelar Indonesia, serta alat
+                      percetakan Bleed 3 mm, Crop Marks, dan N-up),{' '}
                       <strong>Calendar Generator</strong> (kalender dinding/meja siap cetak dengan
-                      hari libur nasional), <strong>Photo Layout Generator</strong> (susun cetak
-                      pasfoto &amp; bingkai milimeter presisi, editor crop, serta fitur{' '}
-                      <strong>AI Hapus Background &amp; Ganti Warna Latar</strong>), cetak massal
-                      300 DPI, Galeri Template Publik, Verifikasi QR, Portal Peserta, mode PWA
-                      Offline, serta integrasi Google Workspace (Sheets, Drive, dan Gmail) — Anda
-                      menyatakan setuju untuk terikat oleh Syarat &amp; Ketentuan ini sesuai
+                      sistem Masehi, Hijriah, dan Jawa beserta hari libur nasional),{' '}
+                      <strong>Photo Layout Generator</strong> (susun cetak pasfoto &amp; bingkai
+                      milimeter presisi, editor crop, serta fitur{' '}
+                      <strong>AI Hapus Background &amp; Ganti Warna Latar Lokal</strong>),{' '}
+                      <strong>Kalkulator Harga Cetak &amp; Kasir Percetakan (POS)</strong> (analisis
+                      cakupan warna PDF/gambar, konversi DOCX/PPTX via Google Drive, Nota A4, Struk
+                      Thermal 58/80mm, SPK Operator, Daftar Pelanggan CRM, Laporan Keuangan, serta
+                      Mode Tampilan UI Adaptif), cetak massal 300 DPI, Galeri Template Publik &amp;
+                      Pencairan Komisi Kreator, Verifikasi QR, Portal Peserta, Ruang Kerja Tim
+                      Instansi &amp; Custom Domain, mode PWA Offline, integrasi Google Workspace
+                      (Sheets, Drive, dan Gmail), serta integrasi Gateway BYOK WhatsApp &amp; Email
+                      — Anda menyatakan setuju untuk terikat oleh Syarat &amp; Ketentuan ini sesuai
                       peraturan perundang-undangan di Republik Indonesia, termasuk UU ITE, UU No. 27
                       Tahun 2022 tentang Pelindungan Data Pribadi (UU PDP), UU No. 28 Tahun 2014
                       tentang Hak Cipta, dan UU No. 8 Tahun 1999 tentang Perlindungan Konsumen.
                     </p>
                   </Section>
 
-                  <Section id="terms-2" title="2. Mode Penggunaan, Akun & Batas Harian Tanpa Langganan">
+                  <Section id="terms-2" title="2. Mode Penggunaan, Akun & Batas Kuota Gratis">
                     <ul className="list-disc space-y-1.5 pl-5">
                       <li>
                         <strong>Pengguna Tamu (Tanpa Login)</strong> dapat mendesain sertifikat,
                         menguji pratinjau, memasang aplikasi sebagai PWA, dan mengunduh hingga{' '}
                         <strong>2 kali unduhan satuan per hari</strong> pada resolusi penuh{' '}
                         <strong>300 DPI</strong> tanpa watermark. Ekspor massal, Verifikasi QR,
-                        Galeri Publik, serta integrasi Google Workspace tidak tersedia untuk Tamu.
+                        Galeri Publik, Brand Kit, Ruang Tim, Gateway BYOK, serta integrasi Google
+                        Workspace tidak tersedia untuk Tamu.
                       </li>
                       <li>
-                        <strong>Kewajiban Login Google untuk Kalender &amp; Photo Layout:</strong>{' '}
-                        Akses editor <strong>Calendar Generator</strong> dan{' '}
-                        <strong>Photo Layout Generator</strong> (termasuk saat mengklik kartu contoh
-                        di Studio, tombol Buat Baru, maupun akses tautan langsung) mensyaratkan
-                        pengguna masuk terlebih dahulu menggunakan akun <strong>Google</strong>.
+                        <strong>
+                          Kewajiban Login Google untuk Kalender, Photo Layout &amp; Kalkulator Cetak:
+                        </strong>{' '}
+                        Akses modul <strong>Calendar Generator</strong>,{' '}
+                        <strong>Photo Layout Generator</strong>, dan{' '}
+                        <strong>Kalkulator Harga Cetak</strong> (baik melalui halaman Studio, tombol
+                        Buat Baru, maupun tautan URL langsung) mensyaratkan pengguna masuk terlebih
+                        dahulu menggunakan akun <strong>Google</strong> agar pengaturan, profil
+                        harga, kuota, dan arsip proyek tersinkronisasi aman di Cloud.
                       </li>
                       <li>
-                        Untuk unduhan ke-3 dan seterusnya pada hari yang sama, Tamu wajib masuk
-                        dengan akun Google dan mengaktifkan paket berlangganan. Jatah harian 2/2
-                        yang sudah terpakai pada sesi tamu langsung digabungkan ke akun tanpa reset
-                        saat login maupun logout.
+                        Untuk unduhan sertifikat ke-3 dan seterusnya pada hari yang sama, Tamu wajib
+                        masuk dengan akun Google dan mengaktifkan paket berlangganan. Jatah harian
+                        2/2 yang sudah terpakai pada sesi tamu langsung digabungkan ke akun tanpa
+                        reset saat login maupun logout.
                       </li>
                       <li>
                         <strong>Akun Login Gratis</strong> memperoleh 2 unduhan satuan 300 DPI per
                         hari, akses editor Kalender &amp; Photo Layout (tanpa fitur AI Hapus
-                        Background), Penyimpanan Cloud uji coba sebesar{' '}
+                        Background), akses <strong>Kalkulator Cetak dalam Mode Sederhana</strong>{' '}
+                        (maksimal <strong>{freePrint.maxCartFiles ?? 2} file</strong> per keranjang
+                        transaksi, kuota konversi otomatis DOCX/PPTX via Google Drive sebesar{' '}
+                        <strong>
+                          {freePrint.officeConversionDailyLimit ?? 2} kali/hari (maks.{' '}
+                          {freePrint.officeConversionMonthlyLimit ?? 50} kali/bulan)
+                        </strong>
+                        , <strong>{freePrint.maxPriceProfiles ?? 1} profil daftar harga</strong>,
+                        serta penyimpanan hingga{' '}
+                        <strong>{freePrint.maxSavedQuotes ?? 15} arsip transaksi Cloud</strong>),
+                        Penyimpanan Cloud uji coba sebesar{' '}
                         <strong>{formatMb(pricing.freeCloudStorageMb)}</strong>, akses memakai
                         template publik di <code>/galeri</code>, serta hak ikut serta dalam Program
                         Referral.
@@ -190,23 +231,38 @@ export function LegalPages({ kind, onNavigate }: LegalPagesProps) {
 
                   <Section
                     id="terms-3"
-                    title="3. Paket Langganan, Kuota Cloud, Kuota Hapus Background AI & Add-On Permanen"
+                    title="3. Paket Langganan, Fitur Kalkulator Cetak, Kuota & Add-On Permanen"
                   >
                     <ul className="list-disc space-y-1.5 pl-5">
                       <li>
                         <strong>Paket Pro (Individu):</strong> Ekspor satuan &amp; massal 300 DPI
                         tanpa batas, Penyimpanan Cloud{' '}
                         <strong>{formatMb(pricing.proCloudStorageMb)}</strong> (hingga{' '}
-                        {pricing.proMaxCloudTemplates} template Cloud), Verifikasi QR &amp; Portal
+                        {pricing.proMaxCloudTemplates} template Cloud, termasuk Latar Belakang
+                        Kustom), <strong>Brand Kit</strong> &amp;{' '}
+                        <strong>Riwayat Versi Template Cloud</strong>, Verifikasi QR &amp; Portal
                         Peserta hingga{' '}
                         <strong>
                           {pricing.proMonthlyCertQuota.toLocaleString('id-ID')} sertifikat/bulan
                         </strong>
                         , fitur <strong>AI Hapus Background &amp; Ganti Warna Pas Foto</strong>{' '}
                         dengan kuota <strong>{pricing.proDailyBgQuota ?? 5} kali/hari</strong> dan{' '}
-                        <strong>{pricing.proMonthlyBgQuota ?? 100} kali/bulan</strong>, Studio
-                        Desain Pro, hak publikasi karya di Galeri Template Publik, serta integrasi{' '}
-                        <strong>Google Sheets</strong> dan <strong>Google Drive</strong>.
+                        <strong>{pricing.proMonthlyBgQuota ?? 100} kali/bulan</strong>, hak
+                        publikasi karya di Galeri Template Publik, integrasi{' '}
+                        <strong>Google Sheets</strong>, <strong>Google Drive</strong>, serta{' '}
+                        <strong>Gateway BYOK WhatsApp &amp; Email</strong> milik akun pribadi. Pada
+                        modul <strong>Kalkulator Cetak</strong>, Paket Pro membuka{' '}
+                        <strong>Mode Tampilan Lengkap</strong> (dan bebas beralih ke Mode
+                        Sederhana), antrean file &amp; konversi DOCX/PPTX tanpa batas, Smart Split
+                        PDF (BW vs Warna), Preflight kertas campuran, Preset 1-klik kustom, Terapkan
+                        ke Semua, hingga{' '}
+                        <strong>{proPrint.maxPriceProfiles ?? 3} profil daftar harga</strong>,
+                        Branding Toko (Logo, QRIS, rekening), Struk Thermal 58/80mm, pelacakan
+                        DP/Lunas &amp; Biaya Express, hingga{' '}
+                        <strong>{proPrint.maxSavedQuotes ?? 300} arsip transaksi Cloud</strong>,
+                        Order Ulang 1-klik, Daftar Pelanggan (CRM) hingga{' '}
+                        <strong>{proPrint.maxCustomers ?? 50} pelanggan</strong>, serta Tab Laporan
+                        Keuangan (Ringkasan Omzet &amp; Piutang).
                       </li>
                       <li>
                         <strong>Paket Instansi / Percetakan:</strong> Seluruh fitur Pro ditambah
@@ -219,10 +275,21 @@ export function LegalPages({ kind, onNavigate }: LegalPagesProps) {
                         , fitur <strong>AI Hapus Background &amp; Ganti Warna Pas Foto</strong>{' '}
                         dengan kuota <strong>{pricing.instDailyBgQuota ?? 12} kali/hari</strong> dan{' '}
                         <strong>{pricing.instMonthlyBgQuota ?? 250} kali/bulan</strong>, Branding
-                        Logo Instansi pada halaman Verifikasi &amp; Portal, multi-halaman bebas
-                        hingga <strong>12 halaman</strong> per template, Alat Percetakan (Bleed 3
-                        mm, Crop Marks, imposisi N-up 1/2/4-up), serta{' '}
-                        <strong>Kirim Massal PDF via Gmail</strong>.
+                        Logo Instansi &amp; <strong>Custom Domain Verifikasi (DNS/HTTPS)</strong>,
+                        multi-halaman hingga <strong>12 halaman</strong> per template, Alat
+                        Percetakan (Bleed 3 mm, Crop Marks, imposisi N-up 1/2/4-up),{' '}
+                        <strong>Ruang Kerja Tim (RBAC 5 Peran)</strong> lengkap dengan alur
+                        Persetujuan Batch, Log Audit, dan Gateway BYOK WhatsApp/Email bersama tim,
+                        serta <strong>Kirim Massal PDF via Gmail</strong>. Pada modul{' '}
+                        <strong>Kalkulator Cetak &amp; POS</strong>, Paket Instansi membuka profil
+                        daftar harga, arsip transaksi Cloud, dan Daftar Pelanggan (CRM) tanpa batas
+                        plus <strong>Auto-Switch Profil Harga</strong>,{' '}
+                        <strong>SPK Operator tanpa harga</strong>, perhitungan otomatis{' '}
+                        <strong>Pajak PPN 11%</strong>,{' '}
+                        <strong>Mode Pemilik Ber-PIN (SHA-256)</strong> beserta Matriks HPP &amp;
+                        Margin Live, Laporan Laba Bersih &amp; Ekspor pembukuan Excel/CSV, serta{' '}
+                        <strong>Mode Tampilan Kustom</strong> (pilih sendiri 30+ tombol/fitur yang
+                        tampil, tersinkron di Cloud, dengan opsi kunci PIN Pemilik).
                       </li>
                       <li>
                         <strong>Aturan Kuota &amp; Add-On Hapus Background Pas Foto:</strong> Kuota
@@ -261,19 +328,19 @@ export function LegalPages({ kind, onNavigate }: LegalPagesProps) {
                       </li>
                       <li>
                         <strong>Graceful Downgrade:</strong> Apabila masa aktif paket berakhir atau
-                        kuota Cloud penuh, data Cloud pengguna <strong>tidak dihapus</strong> dan
-                        beralih aman ke mode baca-saja (dapat diekspor sebagai{' '}
-                        <code>.certpack</code> atau dihapus manual), sementara desain lokal di
-                        browser tetap dapat disimpan. Kuota Add-On Cloud dan sisa saldo Add-On Hapus
-                        Background permanen tetap tersimpan dan otomatis dapat digunakan kembali
-                        saat paket Pro/Instansi diperpanjang.
+                        kuota Cloud penuh, data Cloud pengguna — termasuk template, riwayat
+                        sertifikat, profil harga, arsip transaksi Kalkulator Cetak, daftar pelanggan
+                        CRM, dan preferensi Mode Kustom — <strong>tidak dihapus</strong> dan beralih
+                        aman ke mode baca-saja/batas paket aktif. Kuota Add-On Cloud, sisa saldo
+                        Add-On Hapus Background permanen, serta seluruh fitur berbayar otomatis
+                        aktif kembali saat paket Pro/Instansi diperpanjang.
                       </li>
                     </ul>
                   </Section>
 
                   <Section
                     id="terms-4"
-                    title="4. Galeri Template Publik, Program Komisi Kreator & Proteksi Remix"
+                    title="4. Galeri Template Publik, Komisi Kreator, Pencairan & Proteksi Remix"
                   >
                     <ul className="list-disc space-y-1.5 pl-5">
                       <li>
@@ -309,6 +376,21 @@ export function LegalPages({ kind, onNavigate }: LegalPagesProps) {
                         dikreditkan otomatis ke Saldo Akun kreator.
                       </li>
                       <li>
+                        <strong>Syarat Pencairan Komisi Kreator ke Rekening Bank / E-Wallet:</strong>{' '}
+                        Penghasilan komisi kreator yang terkumpul dapat digunakan untuk transaksi di
+                        dalam aplikasi maupun diajukan pencairannya melalui halaman{' '}
+                        <code>/kreator</code> apabila kreator telah memenuhi seluruh persyaratan
+                        berikut: (1) minimal{' '}
+                        <strong>{PAYOUT_MIN_PUBLISHED_TEMPLATES} template</strong> berstatus
+                        disetujui/tayang di Galeri Publik, (2) minimal{' '}
+                        <strong>{PAYOUT_MIN_INVITED_USERS} pengguna baru unik</strong> yang
+                        mendaftar lewat kode referral kreator, (3) minimal{' '}
+                        <strong>{PAYOUT_MIN_SUBSCRIBED_REFERRALS} pengguna undangan</strong> yang
+                        telah berlangganan aktif Pro/Instansi, serta (4) nominal pencairan minimal{' '}
+                        <strong>{formatIdr(minPayoutIdr)}</strong>. Pengajuan diproses dan
+                        diverifikasi Admin sesuai jadwal kliring operasional.
+                      </li>
+                      <li>
                         <strong>Status Tayang &amp; Komisi Saat Langganan Berakhir:</strong>{' '}
                         Template publik yang telah disetujui tetap tayang dan tetap menghasilkan
                         komisi ke Saldo Akun meskipun langganan kreator sempat kedaluwarsa.
@@ -335,13 +417,23 @@ export function LegalPages({ kind, onNavigate }: LegalPagesProps) {
                   <Section id="terms-5" title="5. Saldo Akun & Program Referral">
                     <ul className="list-disc space-y-1.5 pl-5">
                       <li>
-                        <strong>Saldo Akun</strong> merupakan kredit internal non-tunai (tidak dapat
-                        diuangkan atau ditarik ke rekening bank) yang menghimpun Top-Up resmi,
-                        komisi Program Referral (<strong>{pricing.referralCommissionPct}%</strong>),
-                        dan <strong>Komisi Kreator Galeri Publik</strong>. Saldo dapat digunakan
-                        untuk membayar atau memotong biaya langganan, Add-On Kuota Cloud, Add-On
-                        Kuota Hapus Background Pas Foto, maupun pembelian template premium di Galeri
+                        <strong>Saldo Akun</strong> menghimpun Top-Up resmi, komisi Program Referral
+                        (<strong>{pricing.referralCommissionPct}%</strong>),{' '}
+                        <strong>Pengembalian Kode Unik Pembayaran</strong> (otomatis dikreditkan
+                        setelah pesanan disetujui), dan{' '}
+                        <strong>Komisi Kreator Galeri Publik</strong>. Saldo dapat digunakan untuk
+                        membayar atau memotong biaya langganan, Add-On Kuota Cloud, Add-On Kuota
+                        Hapus Background Pas Foto, maupun pembelian template premium di Galeri
                         Publik.
+                      </li>
+                      <li>
+                        Saldo yang bersumber dari <strong>Top-Up</strong>,{' '}
+                        <strong>komisi Referral</strong>, dan{' '}
+                        <strong>Pengembalian Kode Unik Pembayaran</strong> merupakan kredit internal
+                        non-tunai yang tidak dapat dicairkan dan khusus digunakan untuk pembayaran
+                        layanan {legal.brandName}, sedangkan{' '}
+                        <strong>Komisi Kreator</strong> dapat dicairkan ke rekening Bank/E-Wallet
+                        setelah memenuhi ketentuan kelayakan pencairan pada Bagian 4.
                       </li>
                       <li>
                         Segala bentuk penyalahgunaan seperti <em>self-referral</em>, pembuatan akun
@@ -351,19 +443,25 @@ export function LegalPages({ kind, onNavigate }: LegalPagesProps) {
                     </ul>
                   </Section>
 
-                  <Section id="terms-6" title="6. Integrasi Google Workspace (Sheets, Drive & Gmail)">
+                  <Section
+                    id="terms-6"
+                    title="6. Integrasi Google Workspace & Gateway BYOK (WhatsApp / Email)"
+                  >
                     <ul className="list-disc space-y-1.5 pl-5">
                       <li>
                         Penggunaan fitur impor <strong>Google Sheets</strong>, arsip &amp; tautan
-                        berbagi <strong>Google Drive</strong>, serta pengiriman email massal{' '}
-                        <strong>Gmail</strong> bersifat opsional dan hanya aktif setelah Anda
-                        memberikan izin eksplisit melalui akun Google Anda.
+                        berbagi <strong>Google Drive</strong>, konversi sementara dokumen{' '}
+                        <strong>DOCX/PPTX ke PDF via Google Drive</strong> pada Kalkulator Cetak,
+                        serta pengiriman email massal <strong>Gmail</strong> bersifat opsional dan
+                        hanya aktif setelah Anda memberikan izin eksplisit melalui akun Google Anda.
                       </li>
                       <li>
-                        Saat menggunakan fitur <strong>Kirim Massal PDF via Gmail</strong>, Anda
-                        bertanggung jawab penuh memastikan seluruh penerima memiliki hubungan sah
-                        dengan kegiatan/acara Anda, mematuhi batas kuota harian pengiriman Gmail,
-                        dan tidak mengirimkan pesan spam atau melanggar hukum.
+                        Saat menggunakan fitur <strong>Kirim Massal PDF via Gmail</strong> maupun{' '}
+                        <strong>Gateway BYOK WhatsApp</strong> (Fonnte, Wablas, Meta Cloud API) dan{' '}
+                        <strong>Gateway BYOK Email</strong> (SMTP, Resend, Brevo), Anda bertanggung
+                        jawab penuh atas keabsahan akun/token penyedia pihak ketiga, biaya kuota
+                        pihak ketiga, persetujuan penerima, kepatuhan batas pengiriman, serta
+                        larangan pengiriman spam atau pesan melanggar hukum.
                       </li>
                       <li>
                         Saat mengaktifkan opsi tautan berbagi publik pada folder/file arsip Google
@@ -373,7 +471,10 @@ export function LegalPages({ kind, onNavigate }: LegalPagesProps) {
                     </ul>
                   </Section>
 
-                  <Section id="terms-7" title="7. Tanggung Jawab Konten Sertifikat, Tanda Tangan & HKI">
+                  <Section
+                    id="terms-7"
+                    title="7. Tanggung Jawab Konten, Tanda Tangan, Harga Cetak & HKI"
+                  >
                     <p>
                       Pengguna bertanggung jawab penuh atas kebenaran data peserta (termasuk nama,
                       gelar akademik, dan nomor seri), izin penggunaan logo instansi, tanda tangan
@@ -382,13 +483,24 @@ export function LegalPages({ kind, onNavigate }: LegalPagesProps) {
                       memalsukan ijazah, dokumen negara, surat keterangan resmi, atau sertifikat
                       tanpa wewenang penerbit yang sah.
                     </p>
+                    <p>
+                      Pada modul <strong>Kalkulator Harga Cetak &amp; POS</strong>, pengguna
+                      bertanggung jawab penuh atas akurasi konfigurasi tarif kertas, kalibrasi
+                      cakupan warna, HPP, diskon, persentase PPN, data pelanggan CRM, serta pelaporan
+                      pajak atau pembukuan usahanya. {legal.brandName} menyediakan alat bantu
+                      perhitungan dan operasional percetakan, bukan konsultan akuntansi atau
+                      perpajakan resmi.
+                    </p>
                   </Section>
                 </>
               )}
 
               {kind === 'privacy' && (
                 <>
-                  <Section id="privacy-1" title="1. Dasar Hukum & Komitmen Privasi (UU PDP No. 27/2022)">
+                  <Section
+                    id="privacy-1"
+                    title="1. Dasar Hukum & Komitmen Privasi (UU PDP No. 27/2022)"
+                  >
                     <p>
                       {legal.operatorName} selaku Pengendali Data Pribadi untuk{' '}
                       <strong>{legal.brandName}</strong> berkomitmen memproses data pribadi secara
@@ -398,7 +510,10 @@ export function LegalPages({ kind, onNavigate }: LegalPagesProps) {
                     </p>
                   </Section>
 
-                  <Section id="privacy-2" title="2. Data yang Kami Kumpulkan & Tujuan Pemrosesannya">
+                  <Section
+                    id="privacy-2"
+                    title="2. Data yang Kami Kumpulkan & Tujuan Pemrosesannya"
+                  >
                     <ul className="list-disc space-y-1.5 pl-5">
                       <li>
                         <strong>Data Identitas Akun Google:</strong> Nama tampilan, alamat email
@@ -407,20 +522,42 @@ export function LegalPages({ kind, onNavigate }: LegalPagesProps) {
                         Cloud.
                       </li>
                       <li>
-                        <strong>Data Transaksi, Langganan, Kuota, Referral &amp; Kreator:</strong>{' '}
+                        <strong>
+                          Data Transaksi, Langganan, Kuota, Referral, Kreator &amp; Pencairan:
+                        </strong>{' '}
                         Status paket, kuota penyimpanan Cloud &amp; Add-On, pencatatan jumlah
                         pemakaian harian/bulanan &amp; saldo Add-On fitur Hapus Background Pas Foto,
-                        riwayat pesanan, kode referral, mutasi Saldo Akun, serta statistik
-                        penggunaan dan komisi karya di Galeri Template Publik. Kami{' '}
+                        kuota harian/bulanan konversi DOCX/PPTX Kalkulator Cetak, riwayat pesanan,
+                        kode referral, mutasi Saldo Akun, statistik karya Galeri Publik, serta data
+                        tujuan pencairan (nama bank/e-wallet, nomor dan nama pemilik rekening) yang
+                        Anda masukkan khusus saat mengajukan pencairan Komisi Kreator. Kami{' '}
                         <strong>tidak</strong> menyimpan nomor kartu kredit/debit Anda karena
                         pembayaran daring diproses oleh Midtrans.
                       </li>
                       <li>
-                        <strong>Data Desain Cloud, Galeri &amp; Verifikasi QR:</strong> Skema
-                        template sertifikat, kalender, maupun proyek Photo Layout yang secara sadar
-                        Anda sinkronkan ke Cloud atau ajukan ke Galeri Publik, metadata batch
-                        penerbitan, kode verifikasi sertifikat, dan indeks hash satu arah{' '}
-                        <strong>SHA-256</strong> untuk pencarian privat Portal Peserta.
+                        <strong>Data Desain Cloud, Brand Kit, Tim &amp; Verifikasi QR:</strong>{' '}
+                        Skema template sertifikat, riwayat versi template, kalender, proyek Photo
+                        Layout, Latar Belakang Kustom Cloud, aset Brand Kit (logo, stempel, tanda
+                        tangan), daftar anggota Ruang Kerja Tim beserta peran RBAC, catatan
+                        persetujuan batch, konfigurasi Custom Domain, log audit aktivitas tim,
+                        metadata batch penerbitan, kode verifikasi sertifikat, dan indeks hash satu
+                        arah <strong>SHA-256</strong> untuk pencarian privat Portal Peserta.
+                      </li>
+                      <li>
+                        <strong>Data Operasional Kalkulator Cetak &amp; POS:</strong> Profil daftar
+                        harga percetakan, informasi branding toko (nama usaha, alamat, logo, gambar
+                        QRIS, nomor rekening), arsip penawaran &amp; transaksi cetak, daftar
+                        pelanggan CRM (nama, nomor WhatsApp, kategori, catatan), konfigurasi Mode
+                        Tampilan UI (Sederhana/Lengkap/Kustom), serta nilai hash{' '}
+                        <strong>SHA-256</strong> untuk PIN Mode Pemilik (apabila Anda mengaktifkan
+                        kunci HPP/Mode Kustom).
+                      </li>
+                      <li>
+                        <strong>Kredensial Gateway BYOK (Terenkripsi):</strong> Apabila Anda
+                        menghubungkan gateway mandiri WhatsApp (Fonnte, Wablas, Meta Cloud) atau
+                        Email (SMTP, Resend, Brevo), token/kata sandi dienkripsi dengan{' '}
+                        <strong>AES-256-GCM</strong> di server sebelum disimpan dan hanya digunakan
+                        sesaat saat Anda memicu pengiriman pesan/email.
                       </li>
                       <li>
                         <strong>Sidik Jari Jaringan Anti-Farming (IP Lock Ter-Hash):</strong> Ketika
@@ -437,7 +574,7 @@ export function LegalPages({ kind, onNavigate }: LegalPagesProps) {
 
                   <Section
                     id="privacy-3"
-                    title="3. Pemrosesan Lokal (Local-First), AI Hapus Background di Browser & Mode Offline PWA"
+                    title="3. Pemrosesan Lokal, AI Hapus Background di Browser & Analisis Dokumen Cetak"
                   >
                     <p>
                       Pada alur desain dan ekspor standar di browser (termasuk saat bekerja secara
@@ -448,7 +585,8 @@ export function LegalPages({ kind, onNavigate }: LegalPagesProps) {
                       Data penerima hanya dikirim ke Cloud apabila Anda secara sadar menggunakan
                       fitur <strong>Simpan ke Cloud</strong>,{' '}
                       <strong>Terbitkan ke Cloud &amp; Verifikasi QR</strong>,{' '}
-                      <strong>Arsip Google Drive</strong>, atau <strong>Kirim Massal Gmail</strong>.
+                      <strong>Arsip Google Drive</strong>, <strong>Kirim Massal Gmail</strong>,
+                      atau <strong>Gateway BYOK WhatsApp/Email</strong>.
                     </p>
                     <p>
                       Khusus fitur <strong>AI Hapus Background &amp; Ganti Warna Pas Foto</strong>,
@@ -459,14 +597,27 @@ export function LegalPages({ kind, onNavigate }: LegalPagesProps) {
                       digunakan untuk melatih model AI mana pun. Server hanya memverifikasi hak
                       akses paket Pro/Instansi serta mencatat pengurangan angka kuota penggunaan.
                     </p>
+                    <p>
+                      Pada modul <strong>Kalkulator Harga Cetak</strong>, pembacaan file PDF/gambar
+                      pelanggan, perhitungan persentase cakupan warna piksel tiap halaman, inspeksi
+                      halaman, serta pemisahan <strong>Smart Split PDF (BW vs Warna)</strong>{' '}
+                      dijalankan <strong>100% secara lokal di memori browser</strong> Anda—isi
+                      dokumen pelanggan (skripsi, laporan kantor, berkas pribadi) tidak pernah
+                      diunggah ke server {legal.brandName}. Hanya metadata transaksi (nama file,
+                      ringkasan jumlah halaman, rincian harga, dan data nota) yang disimpan ke Cloud
+                      saat Anda menekan tombol simpan transaksi. Pengecualian berlaku khusus saat
+                      Anda memilih konversi <strong>DOCX/PPTX ke PDF via Google Drive</strong>, di
+                      mana file diproses sementara melalui akun Google Drive milik Anda sendiri dan
+                      langsung dibersihkan kembali setelah PDF selesai diunduh ke browser.
+                    </p>
                   </Section>
 
                   <Section
                     id="privacy-4"
-                    title="4. Akses Google Workspace & Kepatuhan Google API Limited Use"
+                    title="4. Akses Google Workspace, Limited Use & Gateway BYOK"
                   >
                     <p>
-                      Ketika Anda memilih menghubungkan fitur Google Workspace pada Fase 3,{' '}
+                      Ketika Anda memilih menghubungkan fitur Google Workspace,{' '}
                       <strong>{legal.brandName}</strong> hanya meminta izin paling minimal (
                       <em>least privilege</em>) sesuai kebutuhan fitur yang Anda pakai:
                     </p>
@@ -480,9 +631,12 @@ export function LegalPages({ kind, onNavigate }: LegalPagesProps) {
                       <li>
                         <strong>Google Drive (Khusus File Buatan Aplikasi):</strong> Digunakan hanya
                         untuk membuat folder arsip baru dan mengunggah file PDF sertifikat yang
-                        dihasilkan oleh {legal.brandName} beserta pengaturan tautan berbagi atas
-                        konfirmasi Anda. Aplikasi tidak memiliki akses untuk melihat, membaca, atau
-                        mengubah file pribadi Google Drive Anda lainnya.
+                        dihasilkan oleh {legal.brandName} (beserta pengaturan tautan berbagi atas
+                        konfirmasi Anda), serta untuk konversi sementara dokumen{' '}
+                        <strong>DOCX/PPTX menjadi PDF</strong> pada modul Kalkulator Cetak (file
+                        sementara otomatis dihapus kembali setelah selesai dikonversi). Aplikasi
+                        tidak memiliki akses untuk melihat, membaca, atau mengubah file pribadi
+                        Google Drive Anda lainnya.
                       </li>
                       <li>
                         <strong>Gmail (Khusus Kirim Email):</strong> Digunakan hanya untuk mengirim
@@ -517,10 +671,13 @@ export function LegalPages({ kind, onNavigate }: LegalPagesProps) {
                   >
                     <p>
                       Sesuai hak Subjek Data dalam UU PDP Indonesia, Anda berhak mengakses,
-                      memperbaiki, mengunduh salinan desain (<code>.certpack</code>), mencabut
-                      persetujuan akses Google Workspace kapan saja (melalui tombol{' '}
-                      <em>Putus Sesi</em> di aplikasi maupun halaman keamanan Akun Google Anda),
-                      serta meminta penghapusan akun dan data Cloud Anda.
+                      memperbaiki, mengunduh salinan desain (<code>.certpack</code>) atau ekspor
+                      pembukuan Kalkulator Cetak, menghapus kredensial Gateway BYOK kapan saja di
+                      halaman <code>/integrasi</code>, mencabut persetujuan akses Google Workspace
+                      (melalui tombol <em>Putus Sesi</em> di aplikasi maupun halaman keamanan Akun
+                      Google Anda), serta meminta penghapusan akun beserta seluruh data Cloud
+                      (template, Brand Kit, latar kustom, riwayat transaksi, profil harga, dan CRM
+                      Kalkulator Cetak).
                     </p>
                     <p>
                       Pengajuan penghapusan akun dapat dilakukan langsung melalui{' '}
@@ -544,38 +701,51 @@ export function LegalPages({ kind, onNavigate }: LegalPagesProps) {
                     <ul className="list-disc space-y-1.5 pl-5">
                       <li>
                         Seluruh komunikasi antara browser Anda, server aplikasi, layanan Google
-                        Workspace, dan database Cloud dilindungi enkripsi{' '}
+                        Workspace, gateway BYOK, dan database Cloud dilindungi enkripsi{' '}
                         <strong>HTTPS / TLS 1.3</strong>.
                       </li>
                       <li>
                         Data Cloud disimpan pada infrastruktur <strong>Google Cloud / Firebase</strong>{' '}
                         dengan enkripsi saat diam (<em>encryption at rest</em> standar AES-256),
-                        sementara data lokal &amp; aset PWA offline tersimpan terisolasi di
-                        penyimpanan asal (<em>same-origin</em>) browser perangkat Anda.
+                        sementara data lokal, file PDF/gambar yang dianalisis di Kalkulator Cetak,
+                        dan aset PWA offline tersimpan terisolasi di penyimpanan asal (
+                        <em>same-origin</em>) browser perangkat Anda.
                       </li>
                     </ul>
                   </Section>
 
-                  <Section id="security-2" title="2. Isolasi Akses & Kontrol Zero-Trust Database">
+                  <Section
+                    id="security-2"
+                    title="2. Isolasi Akses Zero-Trust, RBAC Tim & Log Audit"
+                  >
                     <ul className="list-disc space-y-1.5 pl-5">
                       <li>
                         Aturan keamanan database menggunakan prinsip <em>default-deny</em>: setiap
-                        pengguna hanya dapat membaca dan mengelola template Cloud, profil, kuota,
-                        saldo, dan riwayat miliknya sendiri.
+                        pengguna hanya dapat membaca dan mengelola template Cloud, Brand Kit, latar
+                        kustom, profil harga, arsip transaksi, daftar pelanggan CRM, konfigurasi
+                        tampilan Kalkulator Cetak, kuota, dan saldo miliknya sendiri.
                       </li>
                       <li>
                         Status paket langganan, Saldo Akun, kuota Add-On Cloud, kuota harian/bulanan
                         maupun batas saldo maksimal <strong>150 kuota</strong> Add-On Hapus
-                        Background Pas Foto, pembelian template berbayar, serta kelayakan kreator
-                        Galeri Publik divalidasi secara ketat melalui verifikasi token server dan
-                        aturan keamanan database atomik untuk mencegah manipulasi di sisi browser.
+                        Background Pas Foto, kuota konversi DOCX/PPTX Kalkulator Cetak, pembelian
+                        template berbayar, syarat kelayakan pencairan komisi kreator, serta status
+                        publikasi Galeri Publik divalidasi secara ketat melalui verifikasi token
+                        server dan aturan keamanan database atomik.
                       </li>
                       <li>
-                        Akses ke editor <strong>Calendar Generator</strong> dan{' '}
-                        <strong>Photo Layout Generator</strong> dilindungi gerbang autentikasi
-                        Google Sign-In, sedangkan fitur <strong>AI Hapus Background</strong>{' '}
-                        memverifikasi status aktif paket Pro/Instansi serta ketersediaan kuota
-                        secara server-side sebelum pemrosesan dimulai.
+                        Akses ke modul <strong>Calendar Generator</strong>,{' '}
+                        <strong>Photo Layout Generator</strong>, dan{' '}
+                        <strong>Kalkulator Harga Cetak</strong> dilindungi gerbang autentikasi
+                        Google Sign-In.
+                      </li>
+                      <li>
+                        <strong>Kontrol Akses Tim (RBAC 5 Peran) &amp; Log Audit:</strong> Pada
+                        Ruang Kerja Tim paket Instansi, hak akses dibatasi sesuai peran (Pemilik,
+                        Admin Tim, Desainer, Operator, dan Penyetuju) dilengkapi catatan{' '}
+                        <strong>Log Audit Append-Only</strong> (tidak dapat diubah atau dihapus
+                        sepihak) untuk setiap aksi penting seperti persetujuan batch, pencabutan
+                        sertifikat, perubahan gateway, dan verifikasi domain.
                       </li>
                       <li>
                         Pengajuan publikasi Galeri Publik memvalidasi penanda{' '}
@@ -587,7 +757,7 @@ export function LegalPages({ kind, onNavigate }: LegalPagesProps) {
 
                   <Section
                     id="security-3"
-                    title="3. Isolasi Pemrosesan AI Lokal, Anti-Scraping Portal & IP Lock Privasi-Aman"
+                    title="3. Isolasi Pemrosesan Lokal, PIN Mode Pemilik (SHA-256) & IP Lock"
                   >
                     <ul className="list-disc space-y-1.5 pl-5">
                       <li>
@@ -597,14 +767,27 @@ export function LegalPages({ kind, onNavigate }: LegalPagesProps) {
                         meminimalkan risiko kebocoran data biometrik atau dokumen foto pribadi.
                       </li>
                       <li>
+                        <strong>Isolasi Dokumen Cetak di Browser:</strong> Analisis piksel BW/Warna
+                        halaman PDF/gambar serta pemisahan Smart Split PDF pada Kalkulator Cetak
+                        berjalan sepenuhnya di memori browser lokal sehingga isi berkas rahasia
+                        pelanggan tidak pernah melewati server {legal.brandName}.
+                      </li>
+                      <li>
+                        <strong>Proteksi PIN Mode Pemilik (SHA-256):</strong> Pada Kalkulator Cetak
+                        paket Instansi, PIN rahasia 4–6 digit yang melindungi Matriks HPP, margin
+                        laba bersih, dan penguncian Mode Tampilan Kustom dari layar kasir tidak
+                        pernah disimpan dalam bentuk teks polos—hanya hash kriptografi satu arah{' '}
+                        <strong>SHA-256</strong> yang tersimpan di pengaturan toko.
+                      </li>
+                      <li>
                         <strong>Portal Peserta Anti-Scraping (SHA-256):</strong> Halaman{' '}
                         <code>/portal/:slug</code> tidak pernah menampilkan daftar mentah seluruh
                         peserta ke publik. Pencocokan nama, email, atau nomor sertifikat dilakukan
                         menggunakan hash kriptografi satu arah <strong>SHA-256</strong>.
                       </li>
                       <li>
-                        <strong>IP Lock Permanen Berbasis HMAC-SHA-256:</strong> Sidik jari anti-farming
-                        untuk komisi template gratis dihitung di server Express menggunakan{' '}
+                        <strong>IP Lock Permanen Berbasis HMAC-SHA-256:</strong> Sidik jari
+                        anti-farming untuk komisi template gratis dihitung di server menggunakan{' '}
                         <strong>HMAC-SHA-256</strong> dengan kunci pengacak rahasia sisi server (
                         <code>IP_LOCK_SALT</code>). Alamat IP mentah tidak pernah disimpan maupun
                         dapat direkonstruksi dari database.
@@ -614,26 +797,30 @@ export function LegalPages({ kind, onNavigate }: LegalPagesProps) {
 
                   <Section
                     id="security-4"
-                    title="4. Keamanan Integrasi Google Workspace & Konfirmasi Eksplisit"
+                    title="4. Keamanan Google Workspace & Enkripsi Kredensial BYOK (AES-256-GCM)"
                   >
                     <ul className="list-disc space-y-1.5 pl-5">
                       <li>
-                        <strong>Token Hanya di Memori (RAM):</strong> Access token Google Workspace
-                        (Sheets, Drive, Gmail) disimpan eksklusif di memori sesi JavaScript, tidak
-                        pernah ditulis ke <code>localStorage</code>/<code>sessionStorage</code>, dan
-                        otomatis dibersihkan saat pengguna keluar akun.
+                        <strong>Token Google Workspace Hanya di Memori (RAM):</strong> Access token
+                        Google Workspace (Sheets, Drive, Gmail) disimpan eksklusif di memori sesi
+                        JavaScript, tidak pernah ditulis ke <code>localStorage</code>/
+                        <code>sessionStorage</code>, dan otomatis dibersihkan saat pengguna keluar
+                        akun.
                       </li>
                       <li>
-                        <strong>Prinsip Izin Minimal:</strong> Aplikasi hanya meminta akses baca
-                        Google Sheets, akses khusus file buatan aplikasi di Google Drive, dan akses
-                        kirim saja pada Gmail tanpa membaca kotak masuk.
+                        <strong>Prinsip Izin Minimal &amp; Gerbang Konfirmasi Wajib:</strong>{' '}
+                        Aplikasi hanya meminta akses baca Sheets, akses khusus file buatan aplikasi
+                        di Drive (arsip PDF &amp; konversi sementara DOCX/PPTX), serta akses kirim
+                        saja pada Gmail. Setiap aksi tulis atau kirim massal wajib melalui layar
+                        konfirmasi eksplisit terlebih dahulu.
                       </li>
                       <li>
-                        <strong>Gerbang Konfirmasi Wajib:</strong> Setiap aksi tulis atau kirim
-                        (membuat folder &amp; mengunggah PDF ke Drive, mengaktifkan tautan berbagi,
-                        serta mengirim email massal via Gmail) wajib melalui layar konfirmasi
-                        eksplisit yang menampilkan akun pengirim, jumlah file/penerima, serta
-                        pratinjau isi sebelum dieksekusi.
+                        <strong>Enkripsi Server-Side AES-256-GCM untuk Gateway BYOK:</strong> Token
+                        WhatsApp Gateway (Fonnte, Wablas, Meta Cloud) serta kredensial Email Gateway
+                        (SMTP, Resend, Brevo) dienkripsi terautentikasi menggunakan{' '}
+                        <strong>AES-256-GCM</strong> di sisi server dengan kunci rahasia terisolasi.
+                        Browser tidak pernah menerima kembali token mentah setelah disimpan—hanya
+                        petunjuk tersamar (<em>masked hint</em>) yang ditampilkan di antarmuka.
                       </li>
                     </ul>
                   </Section>
@@ -644,9 +831,10 @@ export function LegalPages({ kind, onNavigate }: LegalPagesProps) {
                       tersertifikasi <strong>PCI-DSS</strong>. Notifikasi status pembayaran
                       (webhook) diverifikasi menggunakan tanda tangan kriptografi{' '}
                       <strong>SHA-512</strong> dengan perbandingan <em>constant-time</em> di sisi
-                      server. Seluruh kunci rahasia server (seperti kunci server Midtrans dan kunci
-                      pengacak IP Lock) disimpan secara terisolasi pada variabel lingkungan server
-                      dan tidak pernah dikirim ke browser.
+                      server. Seluruh kunci rahasia server (seperti kunci server Midtrans, kunci
+                      enkripsi BYOK AES-256-GCM, dan kunci pengacak IP Lock) disimpan secara
+                      terisolasi pada variabel lingkungan server dan tidak pernah dikirim ke
+                      browser.
                     </p>
                   </Section>
 
@@ -675,6 +863,10 @@ export function LegalPages({ kind, onNavigate }: LegalPagesProps) {
                 <span className="inline-flex items-center gap-1.5">
                   <CheckCircle2 className="h-3.5 w-3.5 text-emerald-600 dark:text-emerald-400" />
                   Local-First &amp; Zero-Trust Cloud
+                </span>
+                <span className="inline-flex items-center gap-1.5">
+                  <CheckCircle2 className="h-3.5 w-3.5 text-emerald-600 dark:text-emerald-400" />
+                  BYOK AES-256-GCM &amp; PIN SHA-256
                 </span>
               </div>
 

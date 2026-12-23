@@ -1,4 +1,4 @@
-import { useCallback, useEffect, useState } from 'react';
+import React, { useCallback, useEffect, useMemo, useState } from 'react';
 import {
   Wallet,
   Gift,
@@ -15,19 +15,34 @@ import {
   Globe,
   ExternalLink,
   BarChart3,
+  Eye,
+  Upload,
 } from 'lucide-react';
 import { AppHeader } from '@/src/components/layout/AppHeader';
 import { AppFooter } from '@/src/components/layout/AppFooter';
 import { Modal } from '@/src/components/ui/Modal';
+import {
+  ManualPaymentPanel,
+  ManualTransferExactConfirmModal,
+  PaymentGuideAndProofModal,
+  PaymentProofLightboxModal,
+} from '@/src/components/billing/ManualPaymentPanel';
 import { useAccountStore } from '@/src/store/useAccountStore';
 import { useUiStore } from '@/src/store/useThemeStore';
 import type {
   AccountDeletionRequestRecord,
+  ManualPaymentChannelSelection,
   PaymentRequestRecord,
   PublicTemplateRecord,
   ReferralRecord,
 } from '@/src/types/cloud';
-import { formatIdr } from '@/src/lib/cloud/pricing-engine';
+import {
+  calculateDirectExternalCheckout,
+  formatFeeRuleBadge,
+  formatIdr,
+  generateUniquePaymentCode,
+  getActiveManualBanks,
+} from '@/src/lib/cloud/pricing-engine';
 import {
   cancelAccountDeletionRequest,
   fetchUserDeletionRequests,
@@ -35,6 +50,7 @@ import {
   fetchUserReferrals,
   submitAccountDeletionRequest,
   submitWalletTopupOrder,
+  updatePendingPaymentProof,
 } from '@/src/lib/cloud/cloud-service';
 import { listCreatorPublicTemplates } from '@/src/lib/cloud/public-gallery-service';
 
@@ -65,13 +81,38 @@ export function WalletReferralPage({ onNavigate }: WalletReferralPageProps) {
   const [topupOpen, setTopupOpen] = useState(false);
   const [topupAmount, setTopupAmount] = useState<number>(50000);
   const [topupMethod, setTopupMethod] = useState<'midtrans' | 'manual_transfer'>('manual_transfer');
+  const [topupChannel, setTopupChannel] = useState<ManualPaymentChannelSelection | null>(null);
   const [topupRef, setTopupRef] = useState('');
+  const [topupUniqueCode, setTopupUniqueCode] = useState<number>(0);
+  const [topupExactConfirmOpen, setTopupExactConfirmOpen] = useState(false);
   const [submittingTopup, setSubmittingTopup] = useState(false);
+
+  // Payment Guide & Proof modal + Proof viewer in Order History
+  const [guideOrder, setGuideOrder] = useState<PaymentRequestRecord | null>(null);
+  const [proofPreviewOrder, setProofPreviewOrder] = useState<PaymentRequestRecord | null>(null);
+  const [pendingAutoOpenOrderId, setPendingAutoOpenOrderId] = useState<string | null>(() => {
+    if (typeof window === 'undefined') return null;
+    return new URLSearchParams(window.location.search).get('payOrder');
+  });
 
   // Account Deletion modal (UU PDP 1x24 jam)
   const [deleteOpen, setDeleteOpen] = useState(false);
   const [deleteReason, setDeleteReason] = useState('');
   const [submittingDelete, setSubmittingDelete] = useState(false);
+
+  const topupChannelLabel = useMemo(() => {
+    if (!topupChannel) return 'Transfer Manual';
+    if (topupChannel.type === 'qris')
+      return pricing.manualQrisLabel?.trim() || 'QRIS Transfer Manual';
+    const bank = getActiveManualBanks(pricing).find((b) => b.id === topupChannel.bankId);
+    return bank ? bank.bankName : 'Transfer Bank Manual';
+  }, [topupChannel, pricing]);
+
+  const midtransFeeBadge = formatFeeRuleBadge(
+    pricing.midtransFeeType ?? 'fixed',
+    pricing.midtransFeeFixedIdr ?? 0,
+    pricing.midtransFeePercent ?? 0
+  );
 
   const loadUserLists = useCallback(async () => {
     if (!user) return;
@@ -98,6 +139,19 @@ export function WalletReferralPage({ onNavigate }: WalletReferralPageProps) {
     loadUserLists();
   }, [loadUserLists]);
 
+  // Auto-buka modal Panduan Bayar & Unggah Bukti saat diarahkan dari Checkout (?payOrder=...)
+  useEffect(() => {
+    if (!pendingAutoOpenOrderId || orders.length === 0) return;
+    const found = orders.find((o) => o.id === pendingAutoOpenOrderId);
+    if (found) {
+      setGuideOrder(found);
+      setPendingAutoOpenOrderId(null);
+      if (typeof window !== 'undefined' && window.location.search.includes('payOrder=')) {
+        window.history.replaceState({}, '', '/dompet');
+      }
+    }
+  }, [pendingAutoOpenOrderId, orders]);
+
   const referralUrl = profile
     ? `${window.location.origin}/?ref=${encodeURIComponent(profile.referralCode)}`
     : '';
@@ -114,6 +168,26 @@ export function WalletReferralPage({ onNavigate }: WalletReferralPageProps) {
     }
   };
 
+  const handleOpenTopupModal = () => {
+    setTopupRef('');
+    setTopupChannel(null);
+    setTopupExactConfirmOpen(false);
+    setTopupUniqueCode(generateUniquePaymentCode());
+    setTopupOpen(true);
+  };
+
+  const topupCleanAmount = Math.max(0, Math.round(topupAmount || 0));
+  const topupBreakdown = useMemo(() => {
+    if (topupCleanAmount < 10000) return null;
+    return calculateDirectExternalCheckout({
+      baseAmountIdr: topupCleanAmount,
+      pricing,
+      paymentMethod: topupMethod,
+      manualChannel: topupChannel,
+      uniqueCodeIdr: topupUniqueCode,
+    });
+  }, [topupCleanAmount, pricing, topupMethod, topupChannel, topupUniqueCode]);
+
   const handleTopupSubmit = async () => {
     if (!user) return;
     setSubmittingTopup(true);
@@ -123,22 +197,47 @@ export function WalletReferralPage({ onNavigate }: WalletReferralPageProps) {
         userEmail: user.email || '',
         userName: profile?.displayName || user.displayName || 'Pengguna',
         amountIdr: topupAmount,
+        pricing,
         preferredGateway: topupMethod,
+        manualChannel: topupChannel,
         manualReference: topupRef,
+        uniqueCodeIdr: topupUniqueCode,
       });
+      setTopupExactConfirmOpen(false);
       setTopupOpen(false);
       setTopupRef('');
       await Promise.all([refreshAccount(), loadUserLists()]);
       if (res.midtransNotice) {
         toast(res.midtransNotice, 'info');
+      } else if (res.order.method === 'manual_transfer') {
+        toast(
+          `Pesanan Top-Up ${res.order.id} dibuat! Silakan lakukan transfer tepat ${formatIdr(res.order.finalPayableIdr)} lalu unggah bukti transfer.`,
+          'success'
+        );
+        setGuideOrder(res.order);
       } else {
-        toast(`Permintaan Top-Up ${formatIdr(topupAmount)} tercatat dan menunggu verifikasi.`, 'success');
+        toast(
+          `Permintaan Top-Up ${formatIdr(res.order.baseAmountIdr)} tercatat. Menunggu konfirmasi pembayaran.`,
+          'success'
+        );
       }
     } catch (err) {
       toast(err instanceof Error ? err.message : 'Gagal membuat permintaan top-up.', 'error');
     } finally {
       setSubmittingTopup(false);
     }
+  };
+
+  const handleTopupPrimaryClick = () => {
+    if (topupMethod === 'manual_transfer') {
+      if (!topupChannel) {
+        toast('Pilih bank atau QRIS tujuan transfer manual terlebih dahulu.', 'info');
+        return;
+      }
+      setTopupExactConfirmOpen(true);
+      return;
+    }
+    void handleTopupSubmit();
   };
 
   const handleSubmitDeletion = async () => {
@@ -234,7 +333,7 @@ export function WalletReferralPage({ onNavigate }: WalletReferralPageProps) {
                   </div>
                   <button
                     type="button"
-                    onClick={() => setTopupOpen(true)}
+                    onClick={handleOpenTopupModal}
                     className="inline-flex h-9 shrink-0 items-center gap-1.5 rounded-lg bg-indigo-600 px-3.5 text-xs font-semibold text-white hover:bg-indigo-700"
                   >
                     <PlusCircle className="h-3.5 w-3.5" />
@@ -242,7 +341,7 @@ export function WalletReferralPage({ onNavigate }: WalletReferralPageProps) {
                   </button>
                 </div>
 
-                <div className="mt-5 grid grid-cols-2 gap-3 border-t border-zinc-200 pt-4 text-xs sm:grid-cols-4 dark:border-zinc-800">
+                <div className="mt-5 grid grid-cols-2 gap-3 border-t border-zinc-200 pt-4 text-xs sm:grid-cols-3 lg:grid-cols-5 dark:border-zinc-800">
                   <div>
                     <div className="text-[11px] text-zinc-500">Total Top-Up</div>
                     <div className="mt-0.5 font-mono font-semibold tabular-nums">
@@ -260,6 +359,13 @@ export function WalletReferralPage({ onNavigate }: WalletReferralPageProps) {
                     <div className="mt-0.5 font-mono font-semibold text-indigo-600 tabular-nums dark:text-indigo-400">
                       {formatIdr(wallet?.totalEarnedCreatorIdr ?? 0)}
                     </div>
+                  </div>
+                  <div>
+                    <div className="text-[11px] text-zinc-500">Kode Unik Kembali</div>
+                    <div className="mt-0.5 font-mono font-semibold text-amber-600 tabular-nums dark:text-amber-400">
+                      {formatIdr(wallet?.totalReturnedUniqueCodeIdr ?? 0)}
+                    </div>
+                    <div className="text-[10px] text-zinc-400">Non-tunai</div>
                   </div>
                   <div>
                     <div className="text-[11px] text-zinc-500">Total Terpakai</div>
@@ -364,9 +470,11 @@ export function WalletReferralPage({ onNavigate }: WalletReferralPageProps) {
                                       ? 'Komisi Kreator'
                                       : tx.type === 'referral_commission'
                                         ? 'Komisi Referral'
-                                        : tx.type === 'topup'
-                                          ? 'Top-Up Saldo'
-                                          : 'Transaksi Dompet'}
+                                        : tx.type === 'unique_code_refund'
+                                          ? 'Pengembalian Kode Unik (Non-Tunai)'
+                                          : tx.type === 'topup'
+                                            ? 'Top-Up Saldo'
+                                            : 'Transaksi Dompet'}
                                 {' · '}
                                 {new Date(tx.createdAt).toLocaleString('id-ID')}
                               </div>
@@ -401,51 +509,108 @@ export function WalletReferralPage({ onNavigate }: WalletReferralPageProps) {
                   </p>
                 ) : (
                   <div className="mt-3 divide-y divide-zinc-200 dark:divide-zinc-800">
-                    {orders.map((ord) => (
-                      <div key={ord.id} className="flex items-center justify-between gap-3 py-3 text-xs">
-                        <div className="min-w-0">
-                          <div className="font-medium text-zinc-900 dark:text-zinc-100">
-                            {ord.kind === 'wallet_topup'
-                              ? 'Top-Up Saldo Akun'
-                              : ord.kind === 'storage_addon'
-                                ? `Add-On Cloud +${ord.addonMb} MB`
-                                : ord.kind === 'bg_quota_addon'
-                                  ? `Add-On Hapus Background (+${ord.addonBgQuota ?? 0} Kuota)`
-                                  : ord.kind === 'template_purchase'
-                                    ? `Beli Template: ${ord.publicTemplateTitle || 'Galeri Publik'}`
-                                    : `Langganan ${ord.targetTier === 'institution' ? 'Instansi' : 'Pro'} (${ord.billingCycle === 'yearly' ? 'Tahunan' : 'Bulanan'})`}
-                          </div>
-                          <div className="mt-0.5 font-mono text-[11px] text-zinc-500">
-                            {ord.id} · {new Date(ord.createdAt).toLocaleDateString('id-ID')}
-                          </div>
-                        </div>
-                        <div className="shrink-0 text-right">
-                          <div className="font-mono font-semibold tabular-nums">
-                            {formatIdr(ord.finalPayableIdr > 0 ? ord.finalPayableIdr : ord.walletUsedIdr)}
-                          </div>
-                          {(ord.uniqueCodeIdr ?? 0) > 0 && (
-                            <div className="font-mono text-[10px] text-zinc-500 tabular-nums dark:text-zinc-400">
-                              Termasuk kode unik {formatIdr(ord.uniqueCodeIdr ?? 0)}
+                    {orders.map((ord) => {
+                      const isManualPending =
+                        ord.method === 'manual_transfer' && ord.status === 'pending';
+                      const hasProof = Boolean(ord.paymentProofDataUrl);
+
+                      return (
+                        <div key={ord.id} className="flex items-start justify-between gap-3 py-3 text-xs">
+                          <div className="min-w-0 space-y-0.5">
+                            <div className="font-medium text-zinc-900 dark:text-zinc-100">
+                              {ord.kind === 'wallet_topup'
+                                ? 'Top-Up Saldo Akun'
+                                : ord.kind === 'storage_addon'
+                                  ? `Add-On Cloud +${ord.addonMb} MB`
+                                  : ord.kind === 'bg_quota_addon'
+                                    ? `Add-On Hapus Background (+${ord.addonBgQuota ?? 0} Kuota)`
+                                    : ord.kind === 'template_purchase'
+                                      ? `Beli Template: ${ord.publicTemplateTitle || 'Galeri Publik'}`
+                                      : `Langganan ${ord.targetTier === 'institution' ? 'Instansi' : 'Pro'} (${ord.billingCycle === 'yearly' ? 'Tahunan' : 'Bulanan'})`}
                             </div>
-                          )}
-                          <div
-                            className={`text-[11px] font-semibold ${
-                              ord.status === 'approved'
-                                ? 'text-emerald-600 dark:text-emerald-400'
+                            <div className="font-mono text-[11px] text-zinc-500">
+                              {ord.id} · {new Date(ord.createdAt).toLocaleDateString('id-ID')}
+                            </div>
+                            {ord.manualBankLabel && (
+                              <div className="text-[11px] text-zinc-500 dark:text-zinc-400 truncate">
+                                Tujuan: {ord.manualBankLabel}
+                              </div>
+                            )}
+                            {(hasProof || isManualPending) && (
+                              <div className="flex flex-wrap items-center gap-1.5 pt-1">
+                                {isManualPending && !hasProof && (
+                                  <button
+                                    type="button"
+                                    onClick={() => setGuideOrder(ord)}
+                                    className="inline-flex items-center gap-1 rounded-md bg-indigo-600 px-2.5 py-1 text-[10px] font-semibold text-white hover:bg-indigo-700"
+                                  >
+                                    <Upload className="h-3 w-3" />
+                                    Bayar &amp; Unggah Bukti
+                                  </button>
+                                )}
+                                {hasProof && (
+                                  <button
+                                    type="button"
+                                    onClick={() => setProofPreviewOrder(ord)}
+                                    className="inline-flex items-center gap-1 rounded-md border border-zinc-200 bg-zinc-50 px-2 py-0.5 text-[10px] font-semibold text-zinc-700 hover:bg-zinc-100 dark:border-zinc-700 dark:bg-zinc-800 dark:text-zinc-200"
+                                  >
+                                    <Eye className="h-3 w-3" />
+                                    Lihat Bukti
+                                  </button>
+                                )}
+                                {isManualPending && hasProof && (
+                                  <button
+                                    type="button"
+                                    onClick={() => setGuideOrder(ord)}
+                                    className="inline-flex items-center gap-1 rounded-md border border-indigo-200 bg-indigo-50 px-2 py-0.5 text-[10px] font-semibold text-indigo-700 hover:bg-indigo-100 dark:border-indigo-800 dark:bg-indigo-950/40 dark:text-indigo-300"
+                                  >
+                                    <Upload className="h-3 w-3" />
+                                    Panduan &amp; Ganti Bukti
+                                  </button>
+                                )}
+                              </div>
+                            )}
+                          </div>
+                          <div className="shrink-0 text-right">
+                            <div className="font-mono font-semibold tabular-nums">
+                              {formatIdr(ord.finalPayableIdr > 0 ? ord.finalPayableIdr : ord.walletUsedIdr)}
+                            </div>
+                            {(ord.transactionFeeIdr ?? 0) > 0 && (
+                              <div className="font-mono text-[10px] text-zinc-500 tabular-nums dark:text-zinc-400">
+                                Biaya tx {formatIdr(ord.transactionFeeIdr ?? 0)}
+                              </div>
+                            )}
+                            {(ord.uniqueCodeIdr ?? 0) > 0 && (
+                              <div className="font-mono text-[10px] text-zinc-500 tabular-nums dark:text-zinc-400">
+                                Kode unik {formatIdr(ord.uniqueCodeIdr ?? 0)}
+                                {ord.status === 'approved' ? ' (kembali)' : ''}
+                              </div>
+                            )}
+                            <div
+                              className={`text-[11px] font-semibold ${
+                                ord.status === 'approved'
+                                  ? 'text-emerald-600 dark:text-emerald-400'
+                                  : ord.status === 'rejected'
+                                    ? 'text-red-600 dark:text-red-400'
+                                    : isManualPending && hasProof
+                                      ? 'text-indigo-600 dark:text-indigo-400'
+                                      : 'text-amber-600 dark:text-amber-400'
+                              }`}
+                            >
+                              {ord.status === 'approved'
+                                ? 'Disetujui'
                                 : ord.status === 'rejected'
-                                  ? 'text-red-600 dark:text-red-400'
-                                  : 'text-amber-600 dark:text-amber-400'
-                            }`}
-                          >
-                            {ord.status === 'approved'
-                              ? 'Disetujui'
-                              : ord.status === 'rejected'
-                                ? 'Ditolak'
-                                : 'Menunggu Verifikasi'}
+                                  ? 'Ditolak'
+                                  : isManualPending && !hasProof
+                                    ? 'Menunggu Bukti Transfer'
+                                    : isManualPending && hasProof
+                                      ? 'Menunggu Verifikasi Admin'
+                                      : 'Menunggu Verifikasi'}
+                            </div>
                           </div>
                         </div>
-                      </div>
-                    ))}
+                      );
+                    })}
                   </div>
                 )}
               </div>
@@ -603,11 +768,11 @@ export function WalletReferralPage({ onNavigate }: WalletReferralPageProps) {
 
       {/* Top-Up Modal */}
       <Modal
-        open={topupOpen}
+        open={topupOpen && !topupExactConfirmOpen}
         onClose={() => setTopupOpen(false)}
         title="Top-Up Saldo Akun myCertiCraft"
-        subtitle="Saldo akun digunakan untuk membayar atau memotong biaya langganan dan Add-On Cloud."
-        maxWidthClass="max-w-md"
+        subtitle="Saldo akun digunakan untuk membayar atau memotong biaya langganan, Add-On, dan Template Galeri."
+        maxWidthClass="max-w-lg"
         footer={
           <>
             <button
@@ -619,12 +784,20 @@ export function WalletReferralPage({ onNavigate }: WalletReferralPageProps) {
             </button>
             <button
               type="button"
-              disabled={submittingTopup || topupAmount < 10000}
-              onClick={handleTopupSubmit}
+              disabled={
+                submittingTopup ||
+                topupAmount < 10000 ||
+                (topupMethod === 'manual_transfer' && !topupChannel)
+              }
+              onClick={handleTopupPrimaryClick}
               className="inline-flex h-9 items-center gap-1.5 rounded-lg bg-indigo-600 px-4 text-xs font-semibold text-white hover:bg-indigo-700 disabled:opacity-50"
             >
               {submittingTopup && <Loader2 className="h-3.5 w-3.5 animate-spin" />}
-              <span>Lanjutkan Top-Up</span>
+              <span>
+                {topupMethod === 'manual_transfer' && !topupChannel
+                  ? 'Pilih Tujuan Transfer Dulu'
+                  : 'Buat Pesanan'}
+              </span>
             </button>
           </>
         }
@@ -664,45 +837,126 @@ export function WalletReferralPage({ onNavigate }: WalletReferralPageProps) {
             <button
               type="button"
               onClick={() => setTopupMethod('midtrans')}
-              className={`h-9 rounded-lg border font-semibold ${
+              className={`rounded-lg border p-2.5 text-left font-semibold ${
                 topupMethod === 'midtrans'
                   ? 'border-indigo-600 bg-indigo-50/60 dark:border-indigo-400 dark:bg-indigo-950/30'
                   : 'border-zinc-200 dark:border-zinc-800'
               }`}
             >
-              Midtrans
+              <div>Midtrans</div>
+              {midtransFeeBadge !== 'Gratis' && (
+                <div className="text-[10px] font-normal text-zinc-500">
+                  Biaya: {midtransFeeBadge}
+                </div>
+              )}
             </button>
             <button
               type="button"
               onClick={() => setTopupMethod('manual_transfer')}
-              className={`h-9 rounded-lg border font-semibold ${
+              className={`rounded-lg border p-2.5 text-left font-semibold ${
                 topupMethod === 'manual_transfer'
                   ? 'border-indigo-600 bg-indigo-50/60 dark:border-indigo-400 dark:bg-indigo-950/30'
                   : 'border-zinc-200 dark:border-zinc-800'
               }`}
             >
-              Transfer Manual
+              <div>Transfer Manual</div>
+              <div className="text-[10px] font-normal text-zinc-500">Bank / QRIS</div>
             </button>
           </div>
 
-          {topupMethod === 'manual_transfer' && (
-            <div className="space-y-2 rounded-lg border border-zinc-200 bg-zinc-50 p-3 text-[11px] dark:border-zinc-800 dark:bg-zinc-950">
-              <div>
-                <strong>{pricing.manualBankName}</strong> ·{' '}
-                <span className="font-mono">{pricing.manualBankAccount}</span> (a.n.{' '}
-                {pricing.manualBankHolder})
+          {/* Ringkasan Nominal, Biaya Transaksi & Kode Unik Top-Up */}
+          {topupBreakdown && (
+            <div className="space-y-1.5 rounded-lg border border-zinc-200 bg-zinc-50 p-3.5 dark:border-zinc-800 dark:bg-zinc-950">
+              <div className="flex justify-between">
+                <span className="text-zinc-500">Nominal Saldo Masuk</span>
+                <span className="font-mono font-semibold tabular-nums">
+                  {formatIdr(topupBreakdown.baseAmountIdr)}
+                </span>
               </div>
-              <input
-                type="text"
-                value={topupRef}
-                onChange={(e) => setTopupRef(e.target.value)}
-                placeholder="Nama pengirim / berita transfer (opsional)"
-                className="h-8 w-full rounded-md border border-zinc-200 bg-white px-2.5 text-xs dark:border-zinc-700 dark:bg-zinc-900"
-              />
+              {topupBreakdown.transactionFeeIdr > 0 && (
+                <div className="flex justify-between text-zinc-700 dark:text-zinc-300">
+                  <span>Biaya Transaksi ({topupBreakdown.transactionFeeRuleLabel})</span>
+                  <span className="font-mono tabular-nums">
+                    +{formatIdr(topupBreakdown.transactionFeeIdr)}
+                  </span>
+                </div>
+              )}
+              {topupBreakdown.qrisWaivedUnderThreshold && (
+                <div className="flex justify-between text-emerald-700 dark:text-emerald-400">
+                  <span>Biaya Transaksi QRIS</span>
+                  <span className="font-semibold">Gratis (≤ Rp 499.999)</span>
+                </div>
+              )}
+              {topupBreakdown.uniqueCodeIdr > 0 && (
+                <div className="flex justify-between text-amber-700 dark:text-amber-400">
+                  <span>Kode Unik Pembayaran (Kembali ke Saldo)</span>
+                  <span className="font-mono font-semibold tabular-nums">
+                    +{formatIdr(topupBreakdown.uniqueCodeIdr)}
+                  </span>
+                </div>
+              )}
+              <div className="flex justify-between border-t border-zinc-200 pt-2 text-sm font-bold dark:border-zinc-800">
+                <span>Total Bayar</span>
+                <span className="font-mono text-indigo-600 tabular-nums dark:text-indigo-400">
+                  {formatIdr(topupBreakdown.finalPayableIdr)}
+                </span>
+              </div>
+              {topupBreakdown.uniqueCodeIdr > 0 && (
+                <p className="pt-1 text-[11px] leading-relaxed text-zinc-500 dark:text-zinc-400">
+                  Kode unik (Rp 100 – Rp 1.999) akan otomatis masuk kembali ke Saldo Akun Anda
+                  (kredit non-tunai) setelah top-up disetujui.
+                </p>
+              )}
             </div>
+          )}
+
+          {topupMethod === 'manual_transfer' && topupBreakdown && (
+            <ManualPaymentPanel
+              pricing={pricing}
+              selectedChannel={topupChannel}
+              onSelectChannel={setTopupChannel}
+              finalPayableIdr={topupBreakdown.finalPayableIdr}
+              transactionFeeIdr={topupBreakdown.transactionFeeIdr}
+              transactionFeeRuleLabel={topupBreakdown.transactionFeeRuleLabel}
+              qrisWaivedUnderThreshold={topupBreakdown.qrisWaivedUnderThreshold}
+              manualReference={topupRef}
+              onManualReferenceChange={setTopupRef}
+              referencePlaceholder="Nama pengirim / berita transfer (opsional)"
+            />
           )}
         </div>
       </Modal>
+
+      <ManualTransferExactConfirmModal
+        open={topupOpen && topupExactConfirmOpen && Boolean(topupBreakdown)}
+        itemLabel={`Top-Up Saldo Akun ${formatIdr(topupBreakdown?.baseAmountIdr ?? topupCleanAmount)}`}
+        channelLabel={topupChannelLabel}
+        finalPayableIdr={topupBreakdown?.finalPayableIdr ?? 0}
+        transactionFeeIdr={topupBreakdown?.transactionFeeIdr ?? 0}
+        uniqueCodeIdr={topupBreakdown?.uniqueCodeIdr ?? 0}
+        submitting={submittingTopup}
+        onCancel={() => setTopupExactConfirmOpen(false)}
+        onConfirm={() => void handleTopupSubmit()}
+      />
+
+      <PaymentGuideAndProofModal
+        order={guideOrder}
+        pricing={pricing}
+        onClose={() => setGuideOrder(null)}
+        onSubmitProof={async (payload) => {
+          await updatePendingPaymentProof(payload);
+          await loadUserLists();
+          toast(
+            'Bukti transfer berhasil dikirim. Menunggu verifikasi Admin.',
+            'success'
+          );
+        }}
+      />
+
+      <PaymentProofLightboxModal
+        order={proofPreviewOrder}
+        onClose={() => setProofPreviewOrder(null)}
+      />
 
       {/* Account Deletion Confirmation Modal */}
       <Modal

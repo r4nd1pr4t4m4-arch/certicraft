@@ -2,6 +2,23 @@ export type SubscriptionTier = 'free' | 'pro' | 'institution';
 export type BillingCycle = 'none' | 'monthly' | 'yearly';
 export type SubscriptionStatus = 'active' | 'expired';
 
+export type TransactionFeeType = 'fixed' | 'percent' | 'combined';
+
+export interface ManualBankAccountConfig {
+  id: string;
+  bankName: string;
+  accountNumber: string;
+  accountHolder: string;
+  feeType: TransactionFeeType;
+  feeFixedIdr: number;
+  feePercent: number;
+  enabled: boolean;
+}
+
+export type ManualPaymentChannelSelection =
+  | { type: 'bank'; bankId: string }
+  | { type: 'qris' };
+
 export interface PricingConfig {
   proMonthlyIdr: number;
   proYearlyIdr: number;
@@ -32,7 +49,17 @@ export interface PricingConfig {
   manualBankAccount: string;
   manualBankHolder: string;
   manualQrisNote: string;
+  manualBanks?: ManualBankAccountConfig[];
+  manualQrisEnabled?: boolean;
+  manualQrisLabel?: string;
+  manualQrisImageDataUrl?: string;
+  manualQrisFeeType?: TransactionFeeType;
+  manualQrisFeeFixedIdr?: number;
+  manualQrisFeePercent?: number;
   midtransEnabled: boolean;
+  midtransFeeType?: TransactionFeeType;
+  midtransFeeFixedIdr?: number;
+  midtransFeePercent?: number;
   // Fase 2: Galeri Template Publik & Komisi Kreator
   freeTemplateCommissionIdr: number;
   freeTemplateMonthlyCapIdr: number;
@@ -80,11 +107,32 @@ export const DEFAULT_PRICING_CONFIG: PricingConfig = {
   maxCombinedDiscountPct: 40,
   referralNewUserDiscountPct: 10,
   referralCommissionPct: 15,
-  manualBankName: 'Bank BCA / QRIS Resmi',
+  manualBankName: 'Bank BCA',
   manualBankAccount: 'Silakan atur di Panel Admin',
   manualBankHolder: 'Pengelola myCertiCraft',
   manualQrisNote: 'Sertakan kode referensi pesanan pada berita transfer agar verifikasi lebih cepat.',
+  manualBanks: [
+    {
+      id: 'bank_default_1',
+      bankName: 'Bank BCA',
+      accountNumber: 'Silakan atur di Panel Admin',
+      accountHolder: 'Pengelola myCertiCraft',
+      feeType: 'fixed',
+      feeFixedIdr: 0,
+      feePercent: 0,
+      enabled: true,
+    },
+  ],
+  manualQrisEnabled: false,
+  manualQrisLabel: 'QRIS Resmi myCertiCraft',
+  manualQrisImageDataUrl: '',
+  manualQrisFeeType: 'percent',
+  manualQrisFeeFixedIdr: 0,
+  manualQrisFeePercent: 0,
   midtransEnabled: true,
+  midtransFeeType: 'fixed',
+  midtransFeeFixedIdr: 0,
+  midtransFeePercent: 0,
   freeTemplateCommissionIdr: 500,
   freeTemplateMonthlyCapIdr: 100000,
   paidTemplateCreatorSharePct: 80,
@@ -121,7 +169,7 @@ export const DEFAULT_LEGAL_CONFIG: LegalConfig = {
   privacyEmail: 'privacy@mycerticraft.id',
   whatsappSupport: '+62 812-0000-0000',
   businessAddress: 'Indonesia (dapat disesuaikan oleh Admin di Panel Admin)',
-  effectiveDate: '19 Desember 2026',
+  effectiveDate: '23 Desember 2026',
   updatedAt: new Date().toISOString(),
 };
 
@@ -180,6 +228,7 @@ export interface WalletRecord {
   balanceIdr: number;
   totalEarnedReferralIdr: number;
   totalEarnedCreatorIdr?: number;
+  totalReturnedUniqueCodeIdr?: number;
   lastCommissionTemplateId?: string;
   totalTopupIdr: number;
   totalSpentIdr: number;
@@ -192,6 +241,7 @@ export type WalletTxType =
   | 'creator_commission'
   | 'creator_payout'
   | 'creator_payout_refund'
+  | 'unique_code_refund'
   | 'template_purchase'
   | 'subscription_payment'
   | 'addon_payment'
@@ -260,9 +310,16 @@ export interface PaymentRequestRecord {
   couponDiscountIdr?: number;
   totalDiscountIdr?: number;
   walletUsedIdr: number;
+  transactionFeeIdr?: number;
   uniqueCodeIdr?: number;
   finalPayableIdr: number;
   method: 'midtrans' | 'manual_transfer' | 'wallet';
+  manualChannelType?: 'bank' | 'qris';
+  manualBankId?: string;
+  manualBankLabel?: string;
+  paymentProofDataUrl?: string;
+  paymentProofFileName?: string;
+  paymentProofUploadedAt?: string;
   status: 'pending' | 'approved' | 'rejected';
   paymentReference?: string;
   adminNote?: string;

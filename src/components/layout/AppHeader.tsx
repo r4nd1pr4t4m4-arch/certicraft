@@ -17,6 +17,7 @@ import {
   Users,
   BarChart3,
   MessageSquare,
+  Calculator,
 } from 'lucide-react';
 import { BrandLogo } from '@/src/components/ui/BrandLogo';
 import { PWAInstallButton } from '@/src/components/pwa/PWAInstallButton';
@@ -31,6 +32,7 @@ export type NavDestination =
   | '/brand-kit'
   | '/tim'
   | '/integrasi'
+  | '/kalkulator-cetak'
   | '/paket'
   | '/dompet'
   | '/riwayat'
@@ -100,6 +102,7 @@ export function AppHeader({ currentPath, onNavigate, rightSlot }: AppHeaderProps
 
   const navItems: Array<{ path: NavDestination; label: string; icon: React.ComponentType<{ className?: string }> }> = [
     { path: '/', label: 'Studio', icon: LayoutGrid },
+    { path: '/kalkulator-cetak', label: 'Kalkulator Cetak', icon: Calculator },
     { path: '/galeri', label: 'Galeri Publik', icon: Globe },
     { path: '/riwayat', label: 'Riwayat', icon: History },
     { path: '/paket', label: 'Paket & Add-On', icon: Crown },

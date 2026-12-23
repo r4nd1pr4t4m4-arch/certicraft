@@ -11,6 +11,7 @@ import {
 } from 'firebase/firestore';
 import { auth, db, handleFirestoreError, OperationType } from '@/src/firebase';
 import type {
+  ManualPaymentChannelSelection,
   PaymentRequestRecord,
   PricingConfig,
   PublicTemplateCategory,
@@ -24,7 +25,12 @@ import type {
   WalletTransactionRecord,
 } from '@/src/types/cloud';
 import type { AssetRecord, TemplateRecord } from '@/src/types/template';
-import { getCurrentPeriodKey, getEffectiveTier } from '@/src/lib/cloud/pricing-engine';
+import {
+  calculateDirectExternalCheckout,
+  getCurrentPeriodKey,
+  getEffectiveTier,
+  sanitizeUniquePaymentCode,
+} from '@/src/lib/cloud/pricing-engine';
 import {
   buildCloudTemplatePayload,
   dataUrlToBlob,
@@ -552,10 +558,51 @@ export async function submitPaidTemplateExternalOrder(params: {
   buyerEmail: string;
   buyerName: string;
   pubTpl: PublicTemplateRecord;
+  pricing: PricingConfig;
   preferredGateway: 'midtrans' | 'manual_transfer';
+  manualChannel?: ManualPaymentChannelSelection | null;
   manualReference?: string;
+  uniqueCodeIdr?: number;
+  paymentProofDataUrl?: string;
+  paymentProofFileName?: string;
 }): Promise<{ order: PaymentRequestRecord; midtransNotice?: string }> {
-  const { buyerUid, buyerEmail, buyerName, pubTpl, preferredGateway, manualReference } = params;
+  const {
+    buyerUid,
+    buyerEmail,
+    buyerName,
+    pubTpl,
+    pricing,
+    preferredGateway,
+    manualChannel,
+    manualReference,
+    uniqueCodeIdr: requestedUniqueCode,
+    paymentProofDataUrl,
+    paymentProofFileName,
+  } = params;
+
+  const cleanProofUrl = paymentProofDataUrl?.trim() || undefined;
+  if (preferredGateway === 'manual_transfer') {
+    if (!manualChannel) {
+      throw new Error('Pilih bank atau QRIS tujuan transfer manual terlebih dahulu.');
+    }
+    if (
+      cleanProofUrl &&
+      (!cleanProofUrl.startsWith('data:image/') ||
+        cleanProofUrl.length < 24 ||
+        cleanProofUrl.length > 550000)
+    ) {
+      throw new Error('Format gambar bukti transfer tidak valid atau ukurannya melebihi batas.');
+    }
+  }
+
+  const calc = calculateDirectExternalCheckout({
+    baseAmountIdr: pubTpl.priceIdr,
+    pricing,
+    paymentMethod: preferredGateway,
+    manualChannel,
+    uniqueCodeIdr: sanitizeUniquePaymentCode(requestedUniqueCode),
+  });
+
   const now = new Date().toISOString();
   const orderId = safeId('ord');
 
@@ -568,10 +615,28 @@ export async function submitPaidTemplateExternalOrder(params: {
     publicTemplateId: pubTpl.id,
     publicTemplateTitle: pubTpl.title.slice(0, 160),
     creatorUid: pubTpl.creatorUid,
-    baseAmountIdr: pubTpl.priceIdr,
+    baseAmountIdr: calc.baseAmountIdr,
     walletUsedIdr: 0,
-    finalPayableIdr: pubTpl.priceIdr,
+    transactionFeeIdr: calc.transactionFeeIdr,
+    uniqueCodeIdr: calc.uniqueCodeIdr,
+    finalPayableIdr: calc.finalPayableIdr,
     method: preferredGateway,
+    manualChannelType:
+      preferredGateway === 'manual_transfer' ? calc.resolvedChannelType : undefined,
+    manualBankId:
+      preferredGateway === 'manual_transfer' ? calc.resolvedBankId : undefined,
+    manualBankLabel:
+      preferredGateway === 'manual_transfer'
+        ? calc.channelSnapshotLabel?.slice(0, 200)
+        : undefined,
+    paymentProofDataUrl:
+      preferredGateway === 'manual_transfer' ? cleanProofUrl : undefined,
+    paymentProofFileName:
+      preferredGateway === 'manual_transfer' && cleanProofUrl
+        ? (paymentProofFileName?.trim().slice(0, 140) || 'bukti-transfer.jpg')
+        : undefined,
+    paymentProofUploadedAt:
+      preferredGateway === 'manual_transfer' && cleanProofUrl ? now : undefined,
     status: 'pending',
     paymentReference: manualReference?.trim().slice(0, 200) || undefined,
     createdAt: now,
@@ -588,7 +653,7 @@ export async function submitPaidTemplateExternalOrder(params: {
   if (preferredGateway === 'midtrans') {
     const snap = await startMidtransSnapPayment({
       orderId,
-      grossAmount: pubTpl.priceIdr,
+      grossAmount: calc.finalPayableIdr,
       itemName: `Template: ${pubTpl.title}`.slice(0, 50),
       customerName: buyerName,
       customerEmail: buyerEmail,

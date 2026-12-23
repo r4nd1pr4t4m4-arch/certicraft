@@ -75,6 +75,11 @@ import type {
   DateNoteRecord,
 } from '@/src/lib/calendar/types';
 import type { TemplateRecord } from '@/src/types/template';
+import {
+  buildCalendarEditorRoute,
+  type AppNavigate,
+  type CalendarEditorTab,
+} from '@/src/lib/routing/app-routes';
 
 const NOTE_COLOR_SWATCHES = [
   '#DC2626',
@@ -89,12 +94,14 @@ const NOTE_COLOR_SWATCHES = [
 
 interface CalendarEditorPageProps {
   templateId: string;
+  routeTab: CalendarEditorTab;
   onBackDashboard: () => void;
-  onNavigate: (path: string) => void;
+  onNavigate: AppNavigate;
 }
 
 export function CalendarEditorPage({
   templateId,
+  routeTab,
   onBackDashboard,
   onNavigate,
 }: CalendarEditorPageProps) {
@@ -124,7 +131,15 @@ export function CalendarEditorPage({
 
   const [pageIdx, setPageIdx] = useState(0);
   const [customLocaleDraft, setCustomLocaleDraft] = useState('');
-  const [section, setSection] = useState<'format' | 'calendar' | 'notes' | 'media' | 'design'>('format');
+  const section: CalendarEditorTab = routeTab;
+  const setSection = useCallback(
+    (nextSection: CalendarEditorTab) => {
+      onNavigate(buildCalendarEditorRoute(templateId, nextSection), {
+        preserveScroll: true,
+      });
+    },
+    [onNavigate, templateId]
+  );
   const [exporting, setExporting] = useState(false);
   const [exportProgress, setExportProgress] = useState('');
   const [confirmResetOpen, setConfirmResetOpen] = useState(false);

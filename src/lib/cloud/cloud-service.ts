@@ -22,6 +22,8 @@ import type {
   IssuanceBatchRecord,
   IssuedCertificateRecord,
   LegalConfig,
+  ManualBankAccountConfig,
+  ManualPaymentChannelSelection,
   PaymentRequestRecord,
   PortalLookupRecord,
   PricingConfig,
@@ -32,11 +34,13 @@ import type {
   VoucherRecord,
   WalletRecord,
 } from '@/src/types/cloud';
+import { DEFAULT_PRICING_CONFIG } from '@/src/types/cloud';
 import type { AssetRecord, TemplateRecord } from '@/src/types/template';
 import {
   BG_ADDON_ABSOLUTE_MAX_QUOTA,
   calculateAddonCheckout,
   calculateBgAddonCheckout,
+  calculateDirectExternalCheckout,
   calculateSubscriptionCheckout,
   getBgAddonMaxCap,
   getCurrentPeriodKey,
@@ -44,6 +48,9 @@ import {
   getEffectiveTier,
   getMonthlyCertQuotaLimit,
   isPaidSubscriptionActive,
+  MAX_MANUAL_BANKS,
+  resolveCheckoutTransactionFee,
+  sanitizeFeeType,
   sanitizeUniquePaymentCode,
 } from '@/src/lib/cloud/pricing-engine';
 import {
@@ -426,7 +433,29 @@ export async function buildCloudTemplatePayload(template: TemplateRecord): Promi
 // ============================================================================
 
 export async function savePricingConfig(config: PricingConfig): Promise<void> {
-  const clean: PricingConfig = {
+  const sanitizedBanks: ManualBankAccountConfig[] = Array.isArray(config.manualBanks)
+    ? config.manualBanks.slice(0, MAX_MANUAL_BANKS).map((b, idx) => ({
+        id:
+          (typeof b.id === 'string' && b.id.trim().replace(/[^a-zA-Z0-9_-]/g, '').slice(0, 40)) ||
+          `bank_${idx + 1}`,
+        bankName: String(b.bankName ?? '').trim().slice(0, 80) || `Bank ${idx + 1}`,
+        accountNumber: String(b.accountNumber ?? '').trim().slice(0, 60),
+        accountHolder: String(b.accountHolder ?? '').trim().slice(0, 120),
+        feeType: sanitizeFeeType(b.feeType),
+        feeFixedIdr: Math.max(0, Math.min(1000000, Math.round(Number(b.feeFixedIdr) || 0))),
+        feePercent: Math.max(0, Math.min(50, Math.round((Number(b.feePercent) || 0) * 100) / 100)),
+        enabled: b.enabled !== false,
+      }))
+    : [];
+
+  const primaryBank = sanitizedBanks.find((b) => b.enabled) ?? sanitizedBanks[0];
+  const rawQrisUrl = typeof config.manualQrisImageDataUrl === 'string'
+    ? config.manualQrisImageDataUrl.trim()
+    : '';
+  const cleanQrisUrl =
+    rawQrisUrl.startsWith('data:image/') && rawQrisUrl.length <= 450000 ? rawQrisUrl : '';
+
+  const clean: PricingConfig = stripUndefined({
     proMonthlyIdr: Math.max(0, Math.round(config.proMonthlyIdr)),
     proYearlyIdr: Math.max(0, Math.round(config.proYearlyIdr)),
     instMonthlyIdr: Math.max(0, Math.round(config.instMonthlyIdr)),
@@ -452,11 +481,33 @@ export async function savePricingConfig(config: PricingConfig): Promise<void> {
     maxCombinedDiscountPct: Math.max(0, Math.min(90, Number(config.maxCombinedDiscountPct))),
     referralNewUserDiscountPct: Math.max(0, Math.min(50, Number(config.referralNewUserDiscountPct))),
     referralCommissionPct: Math.max(0, Math.min(50, Number(config.referralCommissionPct))),
-    manualBankName: config.manualBankName.trim().slice(0, 120),
-    manualBankAccount: config.manualBankAccount.trim().slice(0, 80),
-    manualBankHolder: config.manualBankHolder.trim().slice(0, 120),
-    manualQrisNote: config.manualQrisNote.trim().slice(0, 300),
+    manualBankName: (primaryBank?.bankName ?? config.manualBankName ?? '').trim().slice(0, 120),
+    manualBankAccount: (primaryBank?.accountNumber ?? config.manualBankAccount ?? '').trim().slice(0, 80),
+    manualBankHolder: (primaryBank?.accountHolder ?? config.manualBankHolder ?? '').trim().slice(0, 120),
+    manualQrisNote: (config.manualQrisNote ?? '').trim().slice(0, 300),
+    manualBanks: sanitizedBanks,
+    manualQrisEnabled: Boolean(config.manualQrisEnabled),
+    manualQrisLabel: (config.manualQrisLabel ?? 'QRIS Resmi myCertiCraft').trim().slice(0, 120),
+    manualQrisImageDataUrl: cleanQrisUrl,
+    manualQrisFeeType: sanitizeFeeType(config.manualQrisFeeType),
+    manualQrisFeeFixedIdr: Math.max(
+      0,
+      Math.min(1000000, Math.round(Number(config.manualQrisFeeFixedIdr) || 0))
+    ),
+    manualQrisFeePercent: Math.max(
+      0,
+      Math.min(50, Math.round((Number(config.manualQrisFeePercent) || 0) * 100) / 100)
+    ),
     midtransEnabled: Boolean(config.midtransEnabled),
+    midtransFeeType: sanitizeFeeType(config.midtransFeeType),
+    midtransFeeFixedIdr: Math.max(
+      0,
+      Math.min(1000000, Math.round(Number(config.midtransFeeFixedIdr) || 0))
+    ),
+    midtransFeePercent: Math.max(
+      0,
+      Math.min(50, Math.round((Number(config.midtransFeePercent) || 0) * 100) / 100)
+    ),
     freeTemplateCommissionIdr: Math.max(0, Math.min(50000, Math.round(config.freeTemplateCommissionIdr ?? 500))),
     freeTemplateMonthlyCapIdr: Math.max(0, Math.min(50000000, Math.round(config.freeTemplateMonthlyCapIdr ?? 100000))),
     paidTemplateCreatorSharePct: Math.max(10, Math.min(95, Math.round(config.paidTemplateCreatorSharePct ?? 80))),
@@ -494,7 +545,7 @@ export async function savePricingConfig(config: PricingConfig): Promise<void> {
       )
     ),
     updatedAt: new Date().toISOString(),
-  };
+  });
   try {
     await setDoc(doc(db, 'appConfig', 'pricing'), clean);
   } catch (err) {
@@ -800,8 +851,11 @@ export async function submitSubscriptionOrder(params: {
   coupon: CouponRecord | null;
   useWallet: boolean;
   preferredGateway: 'midtrans' | 'manual_transfer';
+  manualChannel?: ManualPaymentChannelSelection | null;
   manualReference?: string;
   uniqueCodeIdr?: number;
+  paymentProofDataUrl?: string;
+  paymentProofFileName?: string;
 }): Promise<{ order: PaymentRequestRecord; instantActivated: boolean; midtransNotice?: string }> {
   const {
     uid,
@@ -816,8 +870,11 @@ export async function submitSubscriptionOrder(params: {
     coupon,
     useWallet,
     preferredGateway,
+    manualChannel,
     manualReference,
     uniqueCodeIdr: requestedUniqueCode,
+    paymentProofDataUrl,
+    paymentProofFileName,
   } = params;
 
   // Baca ulang profil & catatan referral langsung dari Firestore agar state React yang lama
@@ -860,6 +917,8 @@ export async function submitSubscriptionOrder(params: {
     walletBalanceIdr: wallet.balanceIdr,
     useWallet,
     uniqueCodeIdr: effectiveUniqueCode,
+    paymentMethod: preferredGateway,
+    manualChannel,
   });
 
   const now = new Date().toISOString();
@@ -887,6 +946,7 @@ export async function submitSubscriptionOrder(params: {
       couponDiscountIdr: breakdown.couponDiscountIdr,
       totalDiscountIdr: breakdown.totalDiscountIdr,
       walletUsedIdr: breakdown.walletUsedIdr,
+      transactionFeeIdr: 0,
       uniqueCodeIdr: 0,
       finalPayableIdr: 0,
       method: 'wallet',
@@ -937,6 +997,30 @@ export async function submitSubscriptionOrder(params: {
     }
   }
 
+  const cleanProofUrl = paymentProofDataUrl?.trim() || undefined;
+  if (preferredGateway === 'manual_transfer' && breakdown.finalPayableIdr > 0) {
+    if (!manualChannel) {
+      throw new Error('Pilih bank atau QRIS tujuan transfer manual terlebih dahulu.');
+    }
+    if (
+      cleanProofUrl &&
+      (!cleanProofUrl.startsWith('data:image/') ||
+        cleanProofUrl.length < 24 ||
+        cleanProofUrl.length > 550000)
+    ) {
+      throw new Error('Format gambar bukti transfer tidak valid atau ukurannya melebihi batas.');
+    }
+  }
+
+  const resolvedChannel = resolveCheckoutTransactionFee({
+    method: preferredGateway,
+    manualChannel,
+    baseAmountIdr: breakdown.baseAmountIdr,
+    afterWalletIdr: breakdown.subtotalBeforeUniqueCodeIdr,
+    uniqueCodeIdr: breakdown.uniqueCodeIdr,
+    pricing,
+  });
+
   // Pending order (Midtrans or Manual Transfer, optionally with partial Wallet deduction)
   const order: PaymentRequestRecord = stripUndefined({
     id: orderId,
@@ -952,9 +1036,26 @@ export async function submitSubscriptionOrder(params: {
     couponDiscountIdr: breakdown.couponDiscountIdr,
     totalDiscountIdr: breakdown.totalDiscountIdr,
     walletUsedIdr: breakdown.walletUsedIdr,
+    transactionFeeIdr: breakdown.transactionFeeIdr,
     uniqueCodeIdr: breakdown.uniqueCodeIdr,
     finalPayableIdr: breakdown.finalPayableIdr,
     method: preferredGateway,
+    manualChannelType:
+      preferredGateway === 'manual_transfer' ? resolvedChannel.resolvedChannelType : undefined,
+    manualBankId:
+      preferredGateway === 'manual_transfer' ? resolvedChannel.resolvedBankId : undefined,
+    manualBankLabel:
+      preferredGateway === 'manual_transfer'
+        ? resolvedChannel.channelSnapshotLabel?.slice(0, 200)
+        : undefined,
+    paymentProofDataUrl:
+      preferredGateway === 'manual_transfer' ? cleanProofUrl : undefined,
+    paymentProofFileName:
+      preferredGateway === 'manual_transfer' && cleanProofUrl
+        ? (paymentProofFileName?.trim().slice(0, 140) || 'bukti-transfer.jpg')
+        : undefined,
+    paymentProofUploadedAt:
+      preferredGateway === 'manual_transfer' && cleanProofUrl ? now : undefined,
     status: 'pending',
     paymentReference: manualReference?.trim().slice(0, 200) || undefined,
     createdAt: now,
@@ -1003,8 +1104,11 @@ export async function submitStorageAddonOrder(params: {
   wallet: WalletRecord;
   useWallet: boolean;
   preferredGateway: 'midtrans' | 'manual_transfer';
+  manualChannel?: ManualPaymentChannelSelection | null;
   manualReference?: string;
   uniqueCodeIdr?: number;
+  paymentProofDataUrl?: string;
+  paymentProofFileName?: string;
 }): Promise<{ order: PaymentRequestRecord; instantActivated: boolean; midtransNotice?: string }> {
   const {
     uid,
@@ -1016,8 +1120,11 @@ export async function submitStorageAddonOrder(params: {
     wallet,
     useWallet,
     preferredGateway,
+    manualChannel,
     manualReference,
     uniqueCodeIdr: requestedUniqueCode,
+    paymentProofDataUrl,
+    paymentProofFileName,
   } = params;
 
   if (!isPaidSubscriptionActive(currentSub)) {
@@ -1030,6 +1137,8 @@ export async function submitStorageAddonOrder(params: {
     walletBalanceIdr: wallet.balanceIdr,
     useWallet,
     uniqueCodeIdr: sanitizeUniquePaymentCode(requestedUniqueCode),
+    paymentMethod: preferredGateway,
+    manualChannel,
   });
   const walletUsedIdr = calc.walletUsedIdr;
   const finalPayableIdr = calc.finalPayableIdr;
@@ -1054,6 +1163,7 @@ export async function submitStorageAddonOrder(params: {
       addonMb: calc.addonMb,
       baseAmountIdr: calc.baseAmountIdr,
       walletUsedIdr,
+      transactionFeeIdr: 0,
       uniqueCodeIdr: 0,
       finalPayableIdr: 0,
       method: 'wallet',
@@ -1092,6 +1202,30 @@ export async function submitStorageAddonOrder(params: {
     }
   }
 
+  const cleanProofUrl = paymentProofDataUrl?.trim() || undefined;
+  if (preferredGateway === 'manual_transfer' && finalPayableIdr > 0) {
+    if (!manualChannel) {
+      throw new Error('Pilih bank atau QRIS tujuan transfer manual terlebih dahulu.');
+    }
+    if (
+      cleanProofUrl &&
+      (!cleanProofUrl.startsWith('data:image/') ||
+        cleanProofUrl.length < 24 ||
+        cleanProofUrl.length > 550000)
+    ) {
+      throw new Error('Format gambar bukti transfer tidak valid atau ukurannya melebihi batas.');
+    }
+  }
+
+  const resolvedChannel = resolveCheckoutTransactionFee({
+    method: preferredGateway,
+    manualChannel,
+    baseAmountIdr: calc.baseAmountIdr,
+    afterWalletIdr: calc.subtotalBeforeUniqueCodeIdr,
+    uniqueCodeIdr: calc.uniqueCodeIdr,
+    pricing,
+  });
+
   const order: PaymentRequestRecord = stripUndefined({
     id: orderId,
     uid,
@@ -1103,9 +1237,26 @@ export async function submitStorageAddonOrder(params: {
     addonMb: calc.addonMb,
     baseAmountIdr: calc.baseAmountIdr,
     walletUsedIdr,
+    transactionFeeIdr: calc.transactionFeeIdr,
     uniqueCodeIdr: calc.uniqueCodeIdr,
     finalPayableIdr,
     method: preferredGateway,
+    manualChannelType:
+      preferredGateway === 'manual_transfer' ? resolvedChannel.resolvedChannelType : undefined,
+    manualBankId:
+      preferredGateway === 'manual_transfer' ? resolvedChannel.resolvedBankId : undefined,
+    manualBankLabel:
+      preferredGateway === 'manual_transfer'
+        ? resolvedChannel.channelSnapshotLabel?.slice(0, 200)
+        : undefined,
+    paymentProofDataUrl:
+      preferredGateway === 'manual_transfer' ? cleanProofUrl : undefined,
+    paymentProofFileName:
+      preferredGateway === 'manual_transfer' && cleanProofUrl
+        ? (paymentProofFileName?.trim().slice(0, 140) || 'bukti-transfer.jpg')
+        : undefined,
+    paymentProofUploadedAt:
+      preferredGateway === 'manual_transfer' && cleanProofUrl ? now : undefined,
     status: 'pending',
     paymentReference: manualReference?.trim().slice(0, 200) || undefined,
     createdAt: now,
@@ -1145,8 +1296,11 @@ export async function submitBgAddonOrder(params: {
   wallet: WalletRecord;
   useWallet: boolean;
   preferredGateway: 'midtrans' | 'manual_transfer';
+  manualChannel?: ManualPaymentChannelSelection | null;
   manualReference?: string;
   uniqueCodeIdr?: number;
+  paymentProofDataUrl?: string;
+  paymentProofFileName?: string;
 }): Promise<{ order: PaymentRequestRecord; instantActivated: boolean; midtransNotice?: string }> {
   const {
     uid,
@@ -1158,8 +1312,11 @@ export async function submitBgAddonOrder(params: {
     wallet,
     useWallet,
     preferredGateway,
+    manualChannel,
     manualReference,
     uniqueCodeIdr: requestedUniqueCode,
+    paymentProofDataUrl,
+    paymentProofFileName,
   } = params;
 
   if (!isPaidSubscriptionActive(currentSub)) {
@@ -1193,6 +1350,8 @@ export async function submitBgAddonOrder(params: {
     walletBalanceIdr: wallet.balanceIdr,
     useWallet,
     uniqueCodeIdr: sanitizeUniquePaymentCode(requestedUniqueCode),
+    paymentMethod: preferredGateway,
+    manualChannel,
   });
   const walletUsedIdr = calc.walletUsedIdr;
   const finalPayableIdr = calc.finalPayableIdr;
@@ -1217,6 +1376,7 @@ export async function submitBgAddonOrder(params: {
       addonBgQuota: calc.addonBgQuota,
       baseAmountIdr: calc.baseAmountIdr,
       walletUsedIdr,
+      transactionFeeIdr: 0,
       uniqueCodeIdr: 0,
       finalPayableIdr: 0,
       method: 'wallet',
@@ -1255,6 +1415,30 @@ export async function submitBgAddonOrder(params: {
     }
   }
 
+  const cleanProofUrl = paymentProofDataUrl?.trim() || undefined;
+  if (preferredGateway === 'manual_transfer' && finalPayableIdr > 0) {
+    if (!manualChannel) {
+      throw new Error('Pilih bank atau QRIS tujuan transfer manual terlebih dahulu.');
+    }
+    if (
+      cleanProofUrl &&
+      (!cleanProofUrl.startsWith('data:image/') ||
+        cleanProofUrl.length < 24 ||
+        cleanProofUrl.length > 550000)
+    ) {
+      throw new Error('Format gambar bukti transfer tidak valid atau ukurannya melebihi batas.');
+    }
+  }
+
+  const resolvedChannel = resolveCheckoutTransactionFee({
+    method: preferredGateway,
+    manualChannel,
+    baseAmountIdr: calc.baseAmountIdr,
+    afterWalletIdr: calc.subtotalBeforeUniqueCodeIdr,
+    uniqueCodeIdr: calc.uniqueCodeIdr,
+    pricing,
+  });
+
   const order: PaymentRequestRecord = stripUndefined({
     id: orderId,
     uid,
@@ -1266,9 +1450,26 @@ export async function submitBgAddonOrder(params: {
     addonBgQuota: calc.addonBgQuota,
     baseAmountIdr: calc.baseAmountIdr,
     walletUsedIdr,
+    transactionFeeIdr: calc.transactionFeeIdr,
     uniqueCodeIdr: calc.uniqueCodeIdr,
     finalPayableIdr,
     method: preferredGateway,
+    manualChannelType:
+      preferredGateway === 'manual_transfer' ? resolvedChannel.resolvedChannelType : undefined,
+    manualBankId:
+      preferredGateway === 'manual_transfer' ? resolvedChannel.resolvedBankId : undefined,
+    manualBankLabel:
+      preferredGateway === 'manual_transfer'
+        ? resolvedChannel.channelSnapshotLabel?.slice(0, 200)
+        : undefined,
+    paymentProofDataUrl:
+      preferredGateway === 'manual_transfer' ? cleanProofUrl : undefined,
+    paymentProofFileName:
+      preferredGateway === 'manual_transfer' && cleanProofUrl
+        ? (paymentProofFileName?.trim().slice(0, 140) || 'bukti-transfer.jpg')
+        : undefined,
+    paymentProofUploadedAt:
+      preferredGateway === 'manual_transfer' && cleanProofUrl ? now : undefined,
     status: 'pending',
     paymentReference: manualReference?.trim().slice(0, 200) || undefined,
     createdAt: now,
@@ -1303,10 +1504,38 @@ export async function submitWalletTopupOrder(params: {
   userEmail: string;
   userName: string;
   amountIdr: number;
+  pricing?: PricingConfig;
   preferredGateway: 'midtrans' | 'manual_transfer';
+  manualChannel?: ManualPaymentChannelSelection | null;
   manualReference?: string;
+  uniqueCodeIdr?: number;
+  paymentProofDataUrl?: string;
+  paymentProofFileName?: string;
 }): Promise<{ order: PaymentRequestRecord; midtransNotice?: string }> {
   const cleanAmount = Math.max(10000, Math.round(params.amountIdr));
+  const cleanProofUrl = params.paymentProofDataUrl?.trim() || undefined;
+  if (params.preferredGateway === 'manual_transfer') {
+    if (!params.manualChannel) {
+      throw new Error('Pilih bank atau QRIS tujuan transfer manual terlebih dahulu.');
+    }
+    if (
+      cleanProofUrl &&
+      (!cleanProofUrl.startsWith('data:image/') ||
+        cleanProofUrl.length < 24 ||
+        cleanProofUrl.length > 550000)
+    ) {
+      throw new Error('Format gambar bukti transfer tidak valid atau ukurannya melebihi batas.');
+    }
+  }
+
+  const effectivePricing = params.pricing ?? DEFAULT_PRICING_CONFIG;
+  const calc = calculateDirectExternalCheckout({
+    baseAmountIdr: cleanAmount,
+    pricing: effectivePricing,
+    paymentMethod: params.preferredGateway,
+    manualChannel: params.manualChannel,
+    uniqueCodeIdr: sanitizeUniquePaymentCode(params.uniqueCodeIdr),
+  });
   const now = new Date().toISOString();
   const orderId = safeId('top');
 
@@ -1318,10 +1547,28 @@ export async function submitWalletTopupOrder(params: {
     kind: 'wallet_topup',
     targetTier: 'none',
     billingCycle: 'none',
-    baseAmountIdr: cleanAmount,
+    baseAmountIdr: calc.baseAmountIdr,
     walletUsedIdr: 0,
-    finalPayableIdr: cleanAmount,
+    transactionFeeIdr: calc.transactionFeeIdr,
+    uniqueCodeIdr: calc.uniqueCodeIdr,
+    finalPayableIdr: calc.finalPayableIdr,
     method: params.preferredGateway,
+    manualChannelType:
+      params.preferredGateway === 'manual_transfer' ? calc.resolvedChannelType : undefined,
+    manualBankId:
+      params.preferredGateway === 'manual_transfer' ? calc.resolvedBankId : undefined,
+    manualBankLabel:
+      params.preferredGateway === 'manual_transfer'
+        ? calc.channelSnapshotLabel?.slice(0, 200)
+        : undefined,
+    paymentProofDataUrl:
+      params.preferredGateway === 'manual_transfer' ? cleanProofUrl : undefined,
+    paymentProofFileName:
+      params.preferredGateway === 'manual_transfer' && cleanProofUrl
+        ? (params.paymentProofFileName?.trim().slice(0, 140) || 'bukti-transfer.jpg')
+        : undefined,
+    paymentProofUploadedAt:
+      params.preferredGateway === 'manual_transfer' && cleanProofUrl ? now : undefined,
     status: 'pending',
     paymentReference: params.manualReference?.trim().slice(0, 200) || undefined,
     createdAt: now,
@@ -1338,7 +1585,7 @@ export async function submitWalletTopupOrder(params: {
   if (params.preferredGateway === 'midtrans') {
     const snap = await startMidtransSnapPayment({
       orderId,
-      grossAmount: cleanAmount,
+      grossAmount: calc.finalPayableIdr,
       customerName: params.userName,
       customerEmail: params.userEmail,
       itemName: `Top-Up Saldo Akun myCertiCraft Rp ${cleanAmount.toLocaleString('id-ID')}`,
@@ -1349,6 +1596,34 @@ export async function submitWalletTopupOrder(params: {
   }
 
   return { order, midtransNotice };
+}
+
+export async function updatePendingPaymentProof(params: {
+  orderId: string;
+  paymentProofDataUrl: string;
+  paymentProofFileName?: string;
+  paymentReference?: string;
+}): Promise<void> {
+  const cleanUrl = params.paymentProofDataUrl.trim();
+  if (!cleanUrl.startsWith('data:image/') || cleanUrl.length < 24 || cleanUrl.length > 550000) {
+    throw new Error('Gambar bukti transfer tidak valid atau ukurannya melebihi batas.');
+  }
+  const now = new Date().toISOString();
+  const payload = stripUndefined({
+    paymentProofDataUrl: cleanUrl,
+    paymentProofFileName: params.paymentProofFileName?.trim().slice(0, 140) || 'bukti-transfer.jpg',
+    paymentProofUploadedAt: now,
+    paymentReference:
+      params.paymentReference !== undefined
+        ? params.paymentReference.trim().slice(0, 200)
+        : undefined,
+    updatedAt: now,
+  });
+  try {
+    await updateDoc(doc(db, 'paymentRequests', params.orderId), payload);
+  } catch (err) {
+    handleFirestoreError(err, OperationType.UPDATE, `paymentRequests/${params.orderId}`);
+  }
 }
 
 // ============================================================================
@@ -2089,6 +2364,14 @@ export async function adminApprovePaymentRequest(
   adminNote?: string
 ): Promise<void> {
   if (req.status !== 'pending') return;
+  if (
+    req.method === 'manual_transfer' &&
+    (!req.paymentProofDataUrl || req.paymentProofDataUrl.trim().length < 24)
+  ) {
+    throw new Error(
+      'Pesanan Transfer Manual belum dapat disetujui karena pengguna belum mengunggah bukti transfer.'
+    );
+  }
   const now = new Date().toISOString();
 
   try {
@@ -2138,21 +2421,22 @@ export async function adminApprovePaymentRequest(
       })
     );
 
-    // 2. Apply order effect
+    // 2. Hitung konsolidasi perubahan dompet pembeli (Top-Up, Potongan Saldo, & Pengembalian Kode Unik)
+    let topupCredit = 0;
+    let walletDeduct = 0;
+    let deductTxType: 'subscription_payment' | 'addon_payment' = 'addon_payment';
+    let deductTxDesc = '';
+    const uniqueCodeRefund = Math.max(0, Math.round(req.uniqueCodeIdr ?? 0));
+
+    // 3. Apply order effect
     if (req.kind === 'wallet_topup') {
-      const nextWallet: WalletRecord = {
-        ...currentWallet,
-        balanceIdr: currentWallet.balanceIdr + req.baseAmountIdr,
-        totalTopupIdr: currentWallet.totalTopupIdr + req.baseAmountIdr,
-        updatedAt: now,
-      };
-      wb.set(doc(db, 'wallets', req.uid), nextWallet);
+      topupCredit = Math.max(0, Math.round(req.baseAmountIdr));
       const txId = safeId('wtx');
       wb.set(doc(db, 'wallets', req.uid, 'transactions', txId), {
         id: txId,
         uid: req.uid,
         type: 'topup',
-        amountIdr: req.baseAmountIdr,
+        amountIdr: topupCredit,
         description: `Top-Up Saldo Akun disetujui (${req.method === 'midtrans' ? 'Midtrans' : 'Transfer Manual'})`,
         referenceId: req.id,
         createdAt: now,
@@ -2168,25 +2452,9 @@ export async function adminApprovePaymentRequest(
         })
       );
       if (req.walletUsedIdr > 0 && req.method !== 'wallet') {
-        const deduct = Math.min(currentWallet.balanceIdr, req.walletUsedIdr);
-        if (deduct > 0) {
-          wb.set(doc(db, 'wallets', req.uid), {
-            ...currentWallet,
-            balanceIdr: currentWallet.balanceIdr - deduct,
-            totalSpentIdr: currentWallet.totalSpentIdr + deduct,
-            updatedAt: now,
-          });
-          const txId = safeId('wtx');
-          wb.set(doc(db, 'wallets', req.uid, 'transactions', txId), {
-            id: txId,
-            uid: req.uid,
-            type: 'addon_payment',
-            amountIdr: -deduct,
-            description: `Potongan saldo untuk Add-On Cloud +${addMb} MB`,
-            referenceId: req.id,
-            createdAt: now,
-          });
-        }
+        walletDeduct = Math.min(currentWallet.balanceIdr, Math.round(req.walletUsedIdr));
+        deductTxType = 'addon_payment';
+        deductTxDesc = `Potongan saldo untuk Add-On Cloud +${addMb} MB`;
       }
     } else if (req.kind === 'bg_quota_addon') {
       const maxCap = getBgAddonMaxCap(pricing);
@@ -2204,25 +2472,9 @@ export async function adminApprovePaymentRequest(
         })
       );
       if (req.walletUsedIdr > 0 && req.method !== 'wallet') {
-        const deduct = Math.min(currentWallet.balanceIdr, req.walletUsedIdr);
-        if (deduct > 0) {
-          wb.set(doc(db, 'wallets', req.uid), {
-            ...currentWallet,
-            balanceIdr: currentWallet.balanceIdr - deduct,
-            totalSpentIdr: currentWallet.totalSpentIdr + deduct,
-            updatedAt: now,
-          });
-          const txId = safeId('wtx');
-          wb.set(doc(db, 'wallets', req.uid, 'transactions', txId), {
-            id: txId,
-            uid: req.uid,
-            type: 'addon_payment',
-            amountIdr: -deduct,
-            description: `Potongan saldo untuk Add-On Hapus Background +${addBg} Kuota`,
-            referenceId: req.id,
-            createdAt: now,
-          });
-        }
+        walletDeduct = Math.min(currentWallet.balanceIdr, Math.round(req.walletUsedIdr));
+        deductTxType = 'addon_payment';
+        deductTxDesc = `Potongan saldo untuk Add-On Hapus Background +${addBg} Kuota`;
       }
     } else if (req.kind === 'subscription') {
       const targetTier = req.targetTier === 'institution' ? 'institution' : 'pro';
@@ -2248,34 +2500,21 @@ export async function adminApprovePaymentRequest(
       );
 
       if (req.walletUsedIdr > 0 && req.method !== 'wallet') {
-        const deduct = Math.min(currentWallet.balanceIdr, req.walletUsedIdr);
-        if (deduct > 0) {
-          wb.set(doc(db, 'wallets', req.uid), {
-            ...currentWallet,
-            balanceIdr: currentWallet.balanceIdr - deduct,
-            totalSpentIdr: currentWallet.totalSpentIdr + deduct,
-            updatedAt: now,
-          });
-          const txId = safeId('wtx');
-          wb.set(doc(db, 'wallets', req.uid, 'transactions', txId), {
-            id: txId,
-            uid: req.uid,
-            type: 'subscription_payment',
-            amountIdr: -deduct,
-            description: `Potongan saldo untuk langganan ${targetTier === 'pro' ? 'Pro' : 'Instansi'}`,
-            referenceId: req.id,
-            createdAt: now,
-          });
-        }
+        walletDeduct = Math.min(currentWallet.balanceIdr, Math.round(req.walletUsedIdr));
+        deductTxType = 'subscription_payment';
+        deductTxDesc = `Potongan saldo untuk langganan ${targetTier === 'pro' ? 'Pro' : 'Instansi'}`;
       }
 
-      // 3. Referral Commission Payout on first paid subscription!
+      // 4. Referral Commission Payout on first paid subscription (exclude unique code & transaction fee)!
       if (profileSnap.exists()) {
         const profile = profileSnap.data() as UserProfileRecord;
         if (profile.referredBy && !profile.referralBonusClaimed && profile.referredBy !== req.uid) {
           const paidNet = Math.max(
             0,
-            req.finalPayableIdr - (req.uniqueCodeIdr ?? 0) + req.walletUsedIdr
+            req.finalPayableIdr -
+              (req.uniqueCodeIdr ?? 0) -
+              (req.transactionFeeIdr ?? 0) +
+              req.walletUsedIdr
           );
           const commissionIdr = Math.round((paidNet * pricing.referralCommissionPct) / 100);
           if (commissionIdr > 0) {
@@ -2397,6 +2636,50 @@ export async function adminApprovePaymentRequest(
           createdAt: now,
         });
       }
+    }
+
+    // 5. Terapkan 1 kali tulis atomik ke dompet pembeli (Top-Up, Potongan Saldo, & Pengembalian Kode Unik non-tunai)
+    if (walletDeduct > 0) {
+      const deductTxId = safeId('wtx');
+      wb.set(doc(db, 'wallets', req.uid, 'transactions', deductTxId), {
+        id: deductTxId,
+        uid: req.uid,
+        type: deductTxType,
+        amountIdr: -walletDeduct,
+        description: deductTxDesc,
+        referenceId: req.id,
+        createdAt: now,
+      });
+    }
+    if (uniqueCodeRefund > 0) {
+      const refundTxId = safeId('ucr');
+      wb.set(doc(db, 'wallets', req.uid, 'transactions', refundTxId), {
+        id: refundTxId,
+        uid: req.uid,
+        type: 'unique_code_refund',
+        amountIdr: uniqueCodeRefund,
+        description: `Pengembalian kode unik pesanan #${req.id.slice(-8)} (saldo internal non-tunai)`,
+        referenceId: req.id,
+        createdAt: now,
+      });
+    }
+    if (topupCredit > 0 || walletDeduct > 0 || uniqueCodeRefund > 0) {
+      const nextBuyerBalance = Math.max(
+        0,
+        currentWallet.balanceIdr - walletDeduct + topupCredit + uniqueCodeRefund
+      );
+      wb.set(
+        doc(db, 'wallets', req.uid),
+        stripUndefined({
+          ...currentWallet,
+          balanceIdr: nextBuyerBalance,
+          totalTopupIdr: currentWallet.totalTopupIdr + topupCredit,
+          totalSpentIdr: currentWallet.totalSpentIdr + walletDeduct,
+          totalReturnedUniqueCodeIdr:
+            (currentWallet.totalReturnedUniqueCodeIdr ?? 0) + uniqueCodeRefund,
+          updatedAt: now,
+        })
+      );
     }
 
     await wb.commit();

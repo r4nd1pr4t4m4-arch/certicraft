@@ -1,15 +1,21 @@
 import React, { useState } from 'react';
-import { ArrowLeft, CalendarDays, LayoutGrid, Loader2 } from 'lucide-react';
+import { ArrowLeft, CalendarDays, LayoutGrid, Loader2, Calculator } from 'lucide-react';
 import { BrandLogo } from '@/src/components/ui/BrandLogo';
 import { Modal } from '@/src/components/ui/Modal';
 import { useAccountStore } from '@/src/store/useAccountStore';
 
-export type GatedToolKind = 'calendar' | 'photo_layout';
+export type GatedToolKind = 'calendar' | 'photo_layout' | 'print_calculator';
 
 const PENDING_TOOL_ROUTE_KEY = 'mycerticraft_pending_tool_route_v1';
 
 export function savePendingToolRoute(path: string): void {
-  if (!path.startsWith('/kalender/') && !path.startsWith('/foto/')) return;
+  if (
+    !path.startsWith('/kalender/') &&
+    !path.startsWith('/foto/') &&
+    !path.startsWith('/kalkulator-cetak')
+  ) {
+    return;
+  }
   try {
     sessionStorage.setItem(PENDING_TOOL_ROUTE_KEY, path);
   } catch {
@@ -30,7 +36,11 @@ export function consumePendingToolRoute(): string | null {
     const value = sessionStorage.getItem(PENDING_TOOL_ROUTE_KEY);
     if (!value) return null;
     sessionStorage.removeItem(PENDING_TOOL_ROUTE_KEY);
-    if (value.startsWith('/kalender/') || value.startsWith('/foto/')) {
+    if (
+      value.startsWith('/kalender/') ||
+      value.startsWith('/foto/') ||
+      value.startsWith('/kalkulator-cetak')
+    ) {
       return value;
     }
     return null;
@@ -47,6 +57,15 @@ function getToolCopy(kind: GatedToolKind) {
       description:
         'Fitur Calendar Generator memerlukan akun Google myCertiCraft agar proyek kalender Anda dapat diedit, disimpan, dan disinkronkan dengan aman.',
       Icon: CalendarDays,
+    };
+  }
+  if (kind === 'print_calculator') {
+    return {
+      name: 'Kalkulator Harga Cetak',
+      title: 'Masuk untuk Menggunakan Kalkulator Harga Cetak',
+      description:
+        'Masuk dengan akun Google agar seluruh profil daftar harga percetakan dan riwayat penawaran pelanggan Anda tersinkronisasi otomatis di Cloud lintas perangkat.',
+      Icon: Calculator,
     };
   }
   return {

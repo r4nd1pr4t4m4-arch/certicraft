@@ -1,4 +1,4 @@
-import React, { useCallback, useEffect, useState } from 'react';
+import React, { useCallback, useEffect, useRef, useState } from 'react';
 import {
   Shield,
   CreditCard,
@@ -17,10 +17,16 @@ import {
   Globe,
   EyeOff,
   Banknote,
+  Eye,
+  QrCode,
+  Upload,
+  Building2,
+  Lock,
 } from 'lucide-react';
 import { AppHeader } from '@/src/components/layout/AppHeader';
 import { AppFooter } from '@/src/components/layout/AppFooter';
 import { Modal } from '@/src/components/ui/Modal';
+import { PaymentProofLightboxModal } from '@/src/components/billing/ManualPaymentPanel';
 import { useAccountStore } from '@/src/store/useAccountStore';
 import { useUiStore } from '@/src/store/useThemeStore';
 import type {
@@ -29,14 +35,24 @@ import type {
   CreatorPayoutRecord,
   CreatorPayoutStatus,
   LegalConfig,
+  ManualBankAccountConfig,
   PaymentRequestRecord,
   PricingConfig,
   PublicTemplateRecord,
   PublicTemplateStatus,
   ReferralRecord,
+  TransactionFeeType,
   VoucherRecord,
 } from '@/src/types/cloud';
-import { formatIdr, formatMb, getEffectiveCloudQuotaMb } from '@/src/lib/cloud/pricing-engine';
+import {
+  formatFeeRuleBadge,
+  formatIdr,
+  formatMb,
+  getEffectiveCloudQuotaMb,
+  getEffectiveManualBanks,
+  MAX_MANUAL_BANKS,
+} from '@/src/lib/cloud/pricing-engine';
+import { compressPaymentImageFile } from '@/src/lib/cloud/payment-image-utils';
 import { formatBytes } from '@/src/lib/storage';
 import {
   adminAdjustCustomerWallet,
@@ -108,9 +124,15 @@ export function AdminPage({ onNavigate }: AdminPageProps) {
   const [customers, setCustomers] = useState<AdminCustomerSummary[]>([]);
 
   // Config drafts
-  const [pricingDraft, setPricingDraft] = useState<PricingConfig>(pricing);
+  const [pricingDraft, setPricingDraft] = useState<PricingConfig>(() => ({
+    ...pricing,
+    manualBanks: getEffectiveManualBanks(pricing),
+  }));
   const [legalDraft, setLegalDraft] = useState<LegalConfig>(legal);
   const [savingConfig, setSavingConfig] = useState(false);
+  const [uploadingQris, setUploadingQris] = useState(false);
+  const [proofLightboxOrder, setProofLightboxOrder] = useState<PaymentRequestRecord | null>(null);
+  const qrisFileInputRef = useRef<HTMLInputElement | null>(null);
 
   // Voucher creation form
   const [vPrefix, setVPrefix] = useState('PRO');
@@ -143,12 +165,79 @@ export function AdminPage({ onNavigate }: AdminPageProps) {
   const [busyId, setBusyId] = useState<string | null>(null);
 
   useEffect(() => {
-    setPricingDraft(pricing);
+    setPricingDraft({
+      ...pricing,
+      manualBanks: getEffectiveManualBanks(pricing),
+    });
   }, [pricing]);
 
   useEffect(() => {
     setLegalDraft(legal);
   }, [legal]);
+
+  const draftManualBanks: ManualBankAccountConfig[] = pricingDraft.manualBanks ?? [];
+
+  const handleAddManualBank = () => {
+    if (draftManualBanks.length >= MAX_MANUAL_BANKS) {
+      toast(`Maksimal ${MAX_MANUAL_BANKS} rekening bank manual.`, 'error');
+      return;
+    }
+    const nextBank: ManualBankAccountConfig = {
+      id: `bank_${Date.now().toString(36)}_${Math.random().toString(36).slice(2, 6)}`,
+      bankName: '',
+      accountNumber: '',
+      accountHolder: '',
+      enabled: true,
+      feeType: 'fixed',
+      feeFixedIdr: 0,
+      feePercent: 0,
+    };
+    setPricingDraft({
+      ...pricingDraft,
+      manualBanks: [...draftManualBanks, nextBank],
+    });
+  };
+
+  const handleUpdateManualBank = (
+    bankId: string,
+    patch: Partial<ManualBankAccountConfig>
+  ) => {
+    setPricingDraft({
+      ...pricingDraft,
+      manualBanks: draftManualBanks.map((b) => (b.id === bankId ? { ...b, ...patch } : b)),
+    });
+  };
+
+  const handleDeleteManualBank = (bankId: string) => {
+    setPricingDraft({
+      ...pricingDraft,
+      manualBanks: draftManualBanks.filter((b) => b.id !== bankId),
+    });
+  };
+
+  const handleUploadAdminQris = async (e: React.ChangeEvent<HTMLInputElement>) => {
+    const file = e.target.files?.[0];
+    e.target.value = '';
+    if (!file) return;
+    setUploadingQris(true);
+    try {
+      const compressed = await compressPaymentImageFile(file, {
+        maxDimension: 1000,
+        maxDataUrlChars: 380000,
+        whiteBackground: true,
+      });
+      setPricingDraft((prev) => ({
+        ...prev,
+        manualQrisImageDataUrl: compressed.dataUrl,
+        manualQrisEnabled: true,
+      }));
+      toast('Gambar QRIS berhasil diunggah & dioptimalkan. Klik "Simpan Semua Konfigurasi" untuk menyimpan.', 'success');
+    } catch (err) {
+      toast(err instanceof Error ? err.message : 'Gagal memproses gambar QRIS.', 'error');
+    } finally {
+      setUploadingQris(false);
+    }
+  };
 
   const loadAllAdminData = useCallback(async () => {
     if (!isAdmin) return;
@@ -595,6 +684,10 @@ export function AdminPage({ onNavigate }: AdminPageProps) {
                     {payments.map((p) => {
                       const mtStatus = (p.midtransTransactionStatus || '').toLowerCase();
                       const isMidtransSettled = mtStatus === 'settlement' || mtStatus === 'capture';
+                      const missingProofLock =
+                        p.method === 'manual_transfer' &&
+                        p.status === 'pending' &&
+                        !p.paymentProofDataUrl;
                       return (
                         <tr key={p.id}>
                           <td className="py-3 pr-3 font-mono text-[11px]">
@@ -625,6 +718,11 @@ export function AdminPage({ onNavigate }: AdminPageProps) {
                           </td>
                           <td className="py-3 pr-3 font-mono tabular-nums">
                             <div className="font-semibold">{formatIdr(p.finalPayableIdr)}</div>
+                            {(p.transactionFeeIdr ?? 0) > 0 && (
+                              <div className="text-[10px] text-zinc-500 dark:text-zinc-400">
+                                Biaya tx: {formatIdr(p.transactionFeeIdr ?? 0)}
+                              </div>
+                            )}
                             {(p.uniqueCodeIdr ?? 0) > 0 && (
                               <div className="text-[10px] text-amber-700 dark:text-amber-400">
                                 Kode unik: {formatIdr(p.uniqueCodeIdr ?? 0)}
@@ -637,9 +735,17 @@ export function AdminPage({ onNavigate }: AdminPageProps) {
                             )}
                           </td>
                           <td className="py-3 pr-3 text-[11px]">
-                            <div>{p.method}</div>
+                            <div className="font-medium">{p.method}</div>
+                            {p.manualBankLabel && (
+                              <div
+                                title={p.manualBankLabel}
+                                className="max-w-[180px] truncate text-indigo-600 dark:text-indigo-400"
+                              >
+                                {p.manualBankLabel}
+                              </div>
+                            )}
                             {p.paymentReference && (
-                              <div className="max-w-[140px] truncate text-zinc-500">
+                              <div className="max-w-[160px] truncate text-zinc-500">
                                 {p.paymentReference}
                               </div>
                             )}
@@ -668,42 +774,80 @@ export function AdminPage({ onNavigate }: AdminPageProps) {
                             >
                               {p.status}
                             </span>
+                            {missingProofLock && (
+                              <div className="mt-0.5 text-[10px] font-medium text-amber-700 dark:text-amber-400">
+                                Belum Unggah Bukti
+                              </div>
+                            )}
                           </td>
                           <td className="py-3 text-right">
-                            {p.status === 'pending' && (
-                              <div className="inline-flex flex-wrap items-center justify-end gap-1.5">
-                                {p.method === 'midtrans' && (
+                            <div className="inline-flex flex-wrap items-center justify-end gap-1.5">
+                              {p.paymentProofDataUrl && (
+                                <button
+                                  type="button"
+                                  onClick={() => setProofLightboxOrder(p)}
+                                  className="inline-flex h-8 items-center gap-1 rounded-md border border-zinc-200 bg-zinc-50 px-2.5 text-[11px] font-semibold text-zinc-700 hover:bg-zinc-100 dark:border-zinc-700 dark:bg-zinc-800 dark:text-zinc-200"
+                                >
+                                  <Eye className="h-3 w-3" />
+                                  <span>Lihat Bukti</span>
+                                </button>
+                              )}
+                              {p.status === 'pending' && (
+                                <>
+                                  {p.method === 'midtrans' && (
+                                    <button
+                                      type="button"
+                                      disabled={busyId === p.id}
+                                      onClick={() => handleCheckMidtransOrder(p)}
+                                      title="Cek status pembayaran langsung ke Midtrans Core API"
+                                      className="inline-flex h-8 items-center gap-1 rounded-md border border-indigo-200 bg-indigo-50 px-2.5 text-[11px] font-semibold text-indigo-700 hover:bg-indigo-100 disabled:opacity-50 dark:border-indigo-900/60 dark:bg-indigo-950/40 dark:text-indigo-300"
+                                    >
+                                      <RefreshCw
+                                        className={`h-3 w-3 ${busyId === p.id ? 'animate-spin' : ''}`}
+                                      />
+                                      <span>Cek Status</span>
+                                    </button>
+                                  )}
+                                  <button
+                                    type="button"
+                                    disabled={busyId === p.id || missingProofLock}
+                                    onClick={() => handleApproveOrder(p)}
+                                    title={
+                                      missingProofLock
+                                        ? 'Terkunci: Menunggu pengguna mengunggah bukti transfer terlebih dahulu'
+                                        : 'Setujui dan aktifkan pesanan ini'
+                                    }
+                                    className={`inline-flex h-8 items-center gap-1 rounded-md px-2.5 text-[11px] font-semibold text-white transition-colors disabled:cursor-not-allowed disabled:opacity-50 ${
+                                      missingProofLock
+                                        ? 'bg-zinc-400 dark:bg-zinc-700'
+                                        : 'bg-emerald-600 hover:bg-emerald-700'
+                                    }`}
+                                  >
+                                    {missingProofLock ? (
+                                      <Lock className="h-3 w-3" />
+                                    ) : (
+                                      <Check className="h-3 w-3" />
+                                    )}
+                                    <span>
+                                      {missingProofLock
+                                        ? 'Setujui'
+                                        : isMidtransSettled
+                                          ? 'Aktifkan (Lunas)'
+                                          : 'Setujui'}
+                                    </span>
+                                  </button>
                                   <button
                                     type="button"
                                     disabled={busyId === p.id}
-                                    onClick={() => handleCheckMidtransOrder(p)}
-                                    title="Cek status pembayaran langsung ke Midtrans Core API"
-                                    className="inline-flex h-8 items-center gap-1 rounded-md border border-indigo-200 bg-indigo-50 px-2.5 text-[11px] font-semibold text-indigo-700 hover:bg-indigo-100 disabled:opacity-50 dark:border-indigo-900/60 dark:bg-indigo-950/40 dark:text-indigo-300"
+                                    onClick={() => handleRejectOrder(p)}
+                                    className="inline-flex h-8 items-center gap-1 rounded-md border border-red-200 px-2.5 text-[11px] font-semibold text-red-600 hover:bg-red-50 disabled:opacity-50 dark:border-red-900/50"
                                   >
-                                    <RefreshCw className={`h-3 w-3 ${busyId === p.id ? 'animate-spin' : ''}`} />
-                                    <span>Cek Status</span>
+                                    <X className="h-3 w-3" />
+                                    <span>Tolak</span>
                                   </button>
-                                )}
-                                <button
-                                  type="button"
-                                  disabled={busyId === p.id}
-                                  onClick={() => handleApproveOrder(p)}
-                                  className="inline-flex h-8 items-center gap-1 rounded-md bg-emerald-600 px-2.5 text-[11px] font-semibold text-white hover:bg-emerald-700 disabled:opacity-50"
-                                >
-                                  <Check className="h-3 w-3" />
-                                  <span>{isMidtransSettled ? 'Aktifkan (Lunas)' : 'Setujui'}</span>
-                                </button>
-                                <button
-                                  type="button"
-                                  disabled={busyId === p.id}
-                                  onClick={() => handleRejectOrder(p)}
-                                  className="inline-flex h-8 items-center gap-1 rounded-md border border-red-200 px-2.5 text-[11px] font-semibold text-red-600 hover:bg-red-50 disabled:opacity-50 dark:border-red-900/50"
-                                >
-                                  <X className="h-3 w-3" />
-                                  <span>Tolak</span>
-                                </button>
-                              </div>
-                            )}
+                                </>
+                              )}
+                            </div>
                           </td>
                         </tr>
                       );
@@ -1519,44 +1663,9 @@ export function AdminPage({ onNavigate }: AdminPageProps) {
                 </div>
               </div>
 
-              {/* Info Transfer Manual & Midtrans */}
+              {/* Info Payment Gateway Midtrans & Biaya Transaksi */}
               <div className="space-y-3 text-xs">
-                <h2 className="text-sm font-bold">Rekening Manual &amp; Payment Gateway</h2>
-                <label className="block space-y-1">
-                  <span className="text-zinc-500">Nama Bank / QRIS</span>
-                  <input
-                    type="text"
-                    value={pricingDraft.manualBankName}
-                    onChange={(e) =>
-                      setPricingDraft({ ...pricingDraft, manualBankName: e.target.value })
-                    }
-                    className="h-9 w-full rounded-lg border border-zinc-200 bg-white px-3 dark:border-zinc-700 dark:bg-zinc-950"
-                  />
-                </label>
-                <div className="grid grid-cols-2 gap-3">
-                  <label className="block space-y-1">
-                    <span className="text-zinc-500">Nomor Rekening</span>
-                    <input
-                      type="text"
-                      value={pricingDraft.manualBankAccount}
-                      onChange={(e) =>
-                        setPricingDraft({ ...pricingDraft, manualBankAccount: e.target.value })
-                      }
-                      className="h-9 w-full rounded-lg border border-zinc-200 bg-white px-3 font-mono dark:border-zinc-700 dark:bg-zinc-950"
-                    />
-                  </label>
-                  <label className="block space-y-1">
-                    <span className="text-zinc-500">Atas Nama</span>
-                    <input
-                      type="text"
-                      value={pricingDraft.manualBankHolder}
-                      onChange={(e) =>
-                        setPricingDraft({ ...pricingDraft, manualBankHolder: e.target.value })
-                      }
-                      className="h-9 w-full rounded-lg border border-zinc-200 bg-white px-3 dark:border-zinc-700 dark:bg-zinc-950"
-                    />
-                  </label>
-                </div>
+                <h2 className="text-sm font-bold">Payment Gateway Midtrans &amp; Catatan Manual</h2>
                 <label className="flex items-center justify-between rounded-lg border border-zinc-200 px-3 py-2.5 dark:border-zinc-800">
                   <span className="font-medium">Aktifkan opsi Midtrans di Checkout</span>
                   <input
@@ -1568,6 +1677,325 @@ export function AdminPage({ onNavigate }: AdminPageProps) {
                     className="h-4 w-4 accent-indigo-600"
                   />
                 </label>
+
+                <div className="space-y-2 rounded-lg border border-zinc-200 bg-zinc-50/70 p-3 dark:border-zinc-800 dark:bg-zinc-950/60">
+                  <div className="flex items-center justify-between gap-2">
+                    <span className="font-semibold text-zinc-800 dark:text-zinc-200">
+                      Biaya Transaksi Midtrans
+                    </span>
+                    <span className="rounded-full bg-indigo-100 px-2 py-0.5 text-[10px] font-bold text-indigo-700 dark:bg-indigo-900/40 dark:text-indigo-300">
+                      {formatFeeRuleBadge(
+                        pricingDraft.midtransFeeType ?? 'fixed',
+                        pricingDraft.midtransFeeFixedIdr ?? 0,
+                        pricingDraft.midtransFeePercent ?? 0
+                      )}
+                    </span>
+                  </div>
+                  <FeeRuleEditor
+                    feeType={pricingDraft.midtransFeeType ?? 'fixed'}
+                    feeFixedIdr={pricingDraft.midtransFeeFixedIdr ?? 0}
+                    feePercent={pricingDraft.midtransFeePercent ?? 0}
+                    onChange={(patch) =>
+                      setPricingDraft({
+                        ...pricingDraft,
+                        midtransFeeType: patch.feeType ?? pricingDraft.midtransFeeType ?? 'fixed',
+                        midtransFeeFixedIdr:
+                          patch.feeFixedIdr ?? pricingDraft.midtransFeeFixedIdr ?? 0,
+                        midtransFeePercent:
+                          patch.feePercent ?? pricingDraft.midtransFeePercent ?? 0,
+                      })
+                    }
+                  />
+                  <p className="text-[10px] text-zinc-500">
+                    Persentase dihitung dari harga dasar sebelum diskon &amp; potongan saldo.
+                  </p>
+                </div>
+
+                <label className="block space-y-1">
+                  <span className="text-zinc-500">Catatan Umum Transfer Manual / QRIS</span>
+                  <input
+                    type="text"
+                    value={pricingDraft.manualQrisNote}
+                    onChange={(e) =>
+                      setPricingDraft({ ...pricingDraft, manualQrisNote: e.target.value })
+                    }
+                    placeholder="Contoh: Sertakan nama/kode pesanan pada berita transfer..."
+                    className="h-9 w-full rounded-lg border border-zinc-200 bg-white px-3 dark:border-zinc-700 dark:bg-zinc-950"
+                  />
+                </label>
+              </div>
+            </div>
+
+            {/* Multi-Bank Transfer Manual & QRIS Transfer Manual */}
+            <div className="grid grid-cols-1 gap-6 border-t border-zinc-200 pt-6 text-xs lg:grid-cols-12 dark:border-zinc-800">
+              {/* Daftar Bank Transfer Manual */}
+              <div className="space-y-3 lg:col-span-7">
+                <div className="flex flex-wrap items-center justify-between gap-2">
+                  <div>
+                    <h2 className="flex items-center gap-1.5 text-sm font-bold">
+                      <Building2 className="h-4 w-4 text-indigo-600 dark:text-indigo-400" />
+                      <span>
+                        Daftar Bank Transfer Manual ({draftManualBanks.length}/{MAX_MANUAL_BANKS})
+                      </span>
+                    </h2>
+                    <p className="mt-0.5 text-[11px] text-zinc-500 dark:text-zinc-400">
+                      Tambahkan beberapa rekening bank dan atur biaya transaksi (tetap, persen, atau
+                      gabungan) per bank.
+                    </p>
+                  </div>
+                  <button
+                    type="button"
+                    onClick={handleAddManualBank}
+                    disabled={draftManualBanks.length >= MAX_MANUAL_BANKS}
+                    className="inline-flex h-8 items-center gap-1 rounded-lg bg-indigo-600 px-3 text-xs font-semibold text-white hover:bg-indigo-700 disabled:opacity-50"
+                  >
+                    <Plus className="h-3.5 w-3.5" />
+                    <span>Tambah Bank</span>
+                  </button>
+                </div>
+
+                {draftManualBanks.length === 0 ? (
+                  <div className="rounded-xl border border-dashed border-zinc-300 p-5 text-center text-zinc-500 dark:border-zinc-700">
+                    Belum ada rekening bank manual. Klik <strong>Tambah Bank</strong> di atas.
+                  </div>
+                ) : (
+                  <div className="space-y-3">
+                    {draftManualBanks.map((bank, idx) => (
+                      <div
+                        key={bank.id}
+                        className={`space-y-3 rounded-xl border p-3.5 ${
+                          bank.enabled
+                            ? 'border-zinc-200 bg-zinc-50/70 dark:border-zinc-800 dark:bg-zinc-950/60'
+                            : 'border-zinc-200/70 bg-zinc-100/60 opacity-70 dark:border-zinc-800/70 dark:bg-zinc-900/40'
+                        }`}
+                      >
+                        <div className="flex flex-wrap items-center justify-between gap-2">
+                          <div className="flex items-center gap-2">
+                            <span className="font-bold text-zinc-800 dark:text-zinc-100">
+                              Bank #{idx + 1}
+                            </span>
+                            <span className="rounded-full bg-indigo-100 px-2 py-0.5 text-[10px] font-bold text-indigo-700 dark:bg-indigo-900/40 dark:text-indigo-300">
+                              Biaya: {formatFeeRuleBadge(bank.feeType, bank.feeFixedIdr, bank.feePercent)}
+                            </span>
+                          </div>
+                          <div className="flex items-center gap-2">
+                            <label className="inline-flex cursor-pointer items-center gap-1.5 text-[11px] font-medium">
+                              <input
+                                type="checkbox"
+                                checked={bank.enabled}
+                                onChange={(e) =>
+                                  handleUpdateManualBank(bank.id, { enabled: e.target.checked })
+                                }
+                                className="h-3.5 w-3.5 accent-indigo-600"
+                              />
+                              <span>Aktif</span>
+                            </label>
+                            <button
+                              type="button"
+                              onClick={() => handleDeleteManualBank(bank.id)}
+                              className="inline-flex h-7 items-center gap-1 rounded-md border border-red-200 px-2 text-[11px] font-semibold text-red-600 hover:bg-red-50 dark:border-red-900/50 dark:hover:bg-red-950/30"
+                            >
+                              <Trash2 className="h-3 w-3" />
+                              <span>Hapus</span>
+                            </button>
+                          </div>
+                        </div>
+
+                        <div className="grid grid-cols-1 gap-2.5 sm:grid-cols-3">
+                          <label className="block space-y-1">
+                            <span className="text-[11px] text-zinc-500">Nama Bank</span>
+                            <input
+                              type="text"
+                              value={bank.bankName}
+                              onChange={(e) =>
+                                handleUpdateManualBank(bank.id, { bankName: e.target.value })
+                              }
+                              placeholder="Bank BCA / Mandiri / BRI"
+                              className="h-8 w-full rounded-lg border border-zinc-200 bg-white px-2.5 text-xs dark:border-zinc-700 dark:bg-zinc-900"
+                            />
+                          </label>
+                          <label className="block space-y-1">
+                            <span className="text-[11px] text-zinc-500">Nomor Rekening</span>
+                            <input
+                              type="text"
+                              value={bank.accountNumber}
+                              onChange={(e) =>
+                                handleUpdateManualBank(bank.id, { accountNumber: e.target.value })
+                              }
+                              placeholder="1234567890"
+                              className="h-8 w-full rounded-lg border border-zinc-200 bg-white px-2.5 font-mono text-xs dark:border-zinc-700 dark:bg-zinc-900"
+                            />
+                          </label>
+                          <label className="block space-y-1">
+                            <span className="text-[11px] text-zinc-500">Atas Nama</span>
+                            <input
+                              type="text"
+                              value={bank.accountHolder}
+                              onChange={(e) =>
+                                handleUpdateManualBank(bank.id, { accountHolder: e.target.value })
+                              }
+                              placeholder="Nama pemilik rekening"
+                              className="h-8 w-full rounded-lg border border-zinc-200 bg-white px-2.5 text-xs dark:border-zinc-700 dark:bg-zinc-900"
+                            />
+                          </label>
+                        </div>
+
+                        <FeeRuleEditor
+                          feeType={bank.feeType}
+                          feeFixedIdr={bank.feeFixedIdr}
+                          feePercent={bank.feePercent}
+                          onChange={(patch) => handleUpdateManualBank(bank.id, patch)}
+                        />
+                      </div>
+                    ))}
+                  </div>
+                )}
+              </div>
+
+              {/* QRIS Transfer Manual */}
+              <div className="space-y-3 lg:col-span-5">
+                <div className="flex items-center justify-between gap-2">
+                  <div>
+                    <h2 className="flex items-center gap-1.5 text-sm font-bold">
+                      <QrCode className="h-4 w-4 text-indigo-600 dark:text-indigo-400" />
+                      <span>QRIS Transfer Manual</span>
+                    </h2>
+                    <p className="mt-0.5 text-[11px] text-zinc-500 dark:text-zinc-400">
+                      Pengguna dapat langsung scan gambar QRIS ini saat checkout Transfer Manual.
+                    </p>
+                  </div>
+                </div>
+
+                <div className="space-y-3 rounded-xl border border-zinc-200 bg-zinc-50/70 p-3.5 dark:border-zinc-800 dark:bg-zinc-950/60">
+                  <label className="flex items-center justify-between rounded-lg border border-zinc-200 bg-white px-3 py-2 dark:border-zinc-700 dark:bg-zinc-900">
+                    <span className="font-semibold">Aktifkan opsi QRIS Transfer Manual</span>
+                    <input
+                      type="checkbox"
+                      checked={Boolean(pricingDraft.manualQrisEnabled)}
+                      onChange={(e) =>
+                        setPricingDraft({ ...pricingDraft, manualQrisEnabled: e.target.checked })
+                      }
+                      className="h-4 w-4 accent-indigo-600"
+                    />
+                  </label>
+
+                  <label className="block space-y-1">
+                    <span className="text-[11px] text-zinc-500">Label / Nama Merchant QRIS</span>
+                    <input
+                      type="text"
+                      value={pricingDraft.manualQrisLabel ?? ''}
+                      onChange={(e) =>
+                        setPricingDraft({ ...pricingDraft, manualQrisLabel: e.target.value })
+                      }
+                      placeholder="QRIS Resmi myCertiCraft"
+                      className="h-8 w-full rounded-lg border border-zinc-200 bg-white px-2.5 text-xs dark:border-zinc-700 dark:bg-zinc-900"
+                    />
+                  </label>
+
+                  <input
+                    ref={qrisFileInputRef}
+                    type="file"
+                    accept="image/jpeg,image/png,image/webp"
+                    onChange={handleUploadAdminQris}
+                    className="hidden"
+                  />
+
+                  <div className="space-y-2">
+                    <div className="flex items-center justify-between">
+                      <span className="text-[11px] font-medium text-zinc-600 dark:text-zinc-300">
+                        Gambar QRIS Admin
+                      </span>
+                      <div className="flex items-center gap-1.5">
+                        <button
+                          type="button"
+                          disabled={uploadingQris}
+                          onClick={() => qrisFileInputRef.current?.click()}
+                          className="inline-flex h-7 items-center gap-1 rounded-md border border-indigo-200 bg-indigo-50 px-2.5 text-[11px] font-semibold text-indigo-700 hover:bg-indigo-100 disabled:opacity-50 dark:border-indigo-800 dark:bg-indigo-950/40 dark:text-indigo-300"
+                        >
+                          {uploadingQris ? (
+                            <Loader2 className="h-3 w-3 animate-spin" />
+                          ) : (
+                            <Upload className="h-3 w-3" />
+                          )}
+                          <span>
+                            {pricingDraft.manualQrisImageDataUrl ? 'Ganti QRIS' : 'Unggah QRIS'}
+                          </span>
+                        </button>
+                        {pricingDraft.manualQrisImageDataUrl && (
+                          <button
+                            type="button"
+                            onClick={() =>
+                              setPricingDraft({ ...pricingDraft, manualQrisImageDataUrl: '' })
+                            }
+                            className="inline-flex h-7 items-center gap-1 rounded-md border border-red-200 px-2 text-[11px] font-semibold text-red-600 hover:bg-red-50 dark:border-red-900/50"
+                          >
+                            <Trash2 className="h-3 w-3" />
+                            <span>Hapus</span>
+                          </button>
+                        )}
+                      </div>
+                    </div>
+
+                    {pricingDraft.manualQrisImageDataUrl ? (
+                      <div className="flex justify-center rounded-xl border border-zinc-200 bg-white p-3">
+                        <img
+                          src={pricingDraft.manualQrisImageDataUrl}
+                          alt="Preview QRIS Admin"
+                          className="max-h-48 object-contain"
+                        />
+                      </div>
+                    ) : (
+                      <button
+                        type="button"
+                        onClick={() => qrisFileInputRef.current?.click()}
+                        className="flex w-full flex-col items-center justify-center gap-1 rounded-xl border-2 border-dashed border-zinc-300 bg-white p-5 text-center text-zinc-500 hover:border-indigo-400 dark:border-zinc-700 dark:bg-zinc-900"
+                      >
+                        <QrCode className="h-6 w-6 text-indigo-500" />
+                        <span className="text-xs font-semibold text-zinc-700 dark:text-zinc-200">
+                          Klik untuk unggah gambar QRIS (PNG / JPG / WebP)
+                        </span>
+                      </button>
+                    )}
+                  </div>
+
+                  <div className="space-y-2 border-t border-zinc-200 pt-3 dark:border-zinc-800">
+                    <div className="flex items-center justify-between gap-2">
+                      <span className="font-semibold text-zinc-800 dark:text-zinc-200">
+                        Biaya Transaksi QRIS
+                      </span>
+                      <span className="rounded-full bg-indigo-100 px-2 py-0.5 text-[10px] font-bold text-indigo-700 dark:bg-indigo-900/40 dark:text-indigo-300">
+                        {formatFeeRuleBadge(
+                          pricingDraft.manualQrisFeeType ?? 'fixed',
+                          pricingDraft.manualQrisFeeFixedIdr ?? 0,
+                          pricingDraft.manualQrisFeePercent ?? 0
+                        )}
+                      </span>
+                    </div>
+                    <FeeRuleEditor
+                      feeType={pricingDraft.manualQrisFeeType ?? 'fixed'}
+                      feeFixedIdr={pricingDraft.manualQrisFeeFixedIdr ?? 0}
+                      feePercent={pricingDraft.manualQrisFeePercent ?? 0}
+                      onChange={(patch) =>
+                        setPricingDraft({
+                          ...pricingDraft,
+                          manualQrisFeeType:
+                            patch.feeType ?? pricingDraft.manualQrisFeeType ?? 'fixed',
+                          manualQrisFeeFixedIdr:
+                            patch.feeFixedIdr ?? pricingDraft.manualQrisFeeFixedIdr ?? 0,
+                          manualQrisFeePercent:
+                            patch.feePercent ?? pricingDraft.manualQrisFeePercent ?? 0,
+                        })
+                      }
+                    />
+                    <p className="rounded-lg bg-amber-50 p-2 text-[10px] leading-relaxed text-amber-800 dark:bg-amber-950/30 dark:text-amber-300">
+                      <strong>Aturan Ambang QRIS:</strong> Biaya transaksi QRIS otomatis{' '}
+                      <strong>hanya diterapkan</strong> apabila total akhir pembayaran{' '}
+                      <strong>setelah biaya transaksi QRIS</strong> lebih dari{' '}
+                      <strong>Rp 499.999</strong> (mulai Rp 500.000). Jika ≤ Rp 499.999, biaya
+                      QRIS otomatis Rp 0.
+                    </p>
+                  </div>
+                </div>
               </div>
             </div>
 
@@ -2072,6 +2500,86 @@ export function AdminPage({ onNavigate }: AdminPageProps) {
           />
         </div>
       </Modal>
+
+      <PaymentProofLightboxModal
+        order={proofLightboxOrder}
+        onClose={() => setProofLightboxOrder(null)}
+        busy={Boolean(busyId)}
+        onApprove={async (order) => {
+          await handleApproveOrder(order);
+          setProofLightboxOrder(null);
+        }}
+        onReject={async (order) => {
+          await handleRejectOrder(order);
+          setProofLightboxOrder(null);
+        }}
+      />
+    </div>
+  );
+}
+
+function FeeRuleEditor({
+  feeType,
+  feeFixedIdr,
+  feePercent,
+  onChange,
+}: {
+  feeType: TransactionFeeType;
+  feeFixedIdr: number;
+  feePercent: number;
+  onChange: (patch: {
+    feeType?: TransactionFeeType;
+    feeFixedIdr?: number;
+    feePercent?: number;
+  }) => void;
+}) {
+  return (
+    <div className="grid grid-cols-1 gap-2 sm:grid-cols-3">
+      <label className="block space-y-1">
+        <span className="text-[11px] text-zinc-500">Tipe Biaya Transaksi</span>
+        <select
+          value={feeType}
+          onChange={(e) => onChange({ feeType: e.target.value as TransactionFeeType })}
+          className="h-8 w-full rounded-lg border border-zinc-200 bg-white px-2 text-xs dark:border-zinc-700 dark:bg-zinc-900"
+        >
+          <option value="fixed">Nominal Tetap (Rp)</option>
+          <option value="percent">Persentase (%)</option>
+          <option value="combined">Gabungan (% + Rp)</option>
+        </select>
+      </label>
+
+      {(feeType === 'fixed' || feeType === 'combined') && (
+        <label className="block space-y-1">
+          <span className="text-[11px] text-zinc-500">Biaya Tetap (Rp)</span>
+          <input
+            type="number"
+            min={0}
+            step={500}
+            value={feeFixedIdr}
+            onChange={(e) => onChange({ feeFixedIdr: Math.max(0, Math.round(Number(e.target.value) || 0)) })}
+            className="h-8 w-full rounded-lg border border-zinc-200 bg-white px-2.5 font-mono text-xs tabular-nums dark:border-zinc-700 dark:bg-zinc-900"
+          />
+        </label>
+      )}
+
+      {(feeType === 'percent' || feeType === 'combined') && (
+        <label className="block space-y-1">
+          <span className="text-[11px] text-zinc-500">Persentase (%)</span>
+          <input
+            type="number"
+            min={0}
+            max={50}
+            step={0.1}
+            value={feePercent}
+            onChange={(e) =>
+              onChange({
+                feePercent: Math.max(0, Math.min(50, Number(e.target.value) || 0)),
+              })
+            }
+            className="h-8 w-full rounded-lg border border-zinc-200 bg-white px-2.5 font-mono text-xs tabular-nums dark:border-zinc-700 dark:bg-zinc-900"
+          />
+        </label>
+      )}
     </div>
   );
 }

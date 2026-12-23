@@ -19,14 +19,16 @@ import { AppFooter } from '@/src/components/layout/AppFooter';
 import { Modal } from '@/src/components/ui/Modal';
 import { useAccountStore } from '@/src/store/useAccountStore';
 import { useUiStore } from '@/src/store/useThemeStore';
-import type { CouponRecord } from '@/src/types/cloud';
+import type { CouponRecord, ManualPaymentChannelSelection } from '@/src/types/cloud';
 import {
   calculateAddonCheckout,
   calculateBgAddonCheckout,
   calculateSubscriptionCheckout,
+  formatFeeRuleBadge,
   formatIdr,
   formatMb,
   generateUniquePaymentCode,
+  getActiveManualBanks,
   getBasePlanPrice,
   getBgQuotaStatus,
   getOriginalPlanPrice,
@@ -40,6 +42,28 @@ import {
   submitStorageAddonOrder,
   submitSubscriptionOrder,
 } from '@/src/lib/cloud/cloud-service';
+import {
+  ManualPaymentPanel,
+  ManualTransferExactConfirmModal,
+} from '@/src/components/billing/ManualPaymentPanel';
+import { resolvePrintCalculatorEntitlements } from '@/src/lib/print-calculator/entitlements';
+
+type ComparisonCategoryId = 'all' | 'studio' | 'team_dist' | 'print_pos' | 'gallery_billing';
+
+interface ComparisonRow {
+  label: string;
+  free: boolean | string;
+  pro: boolean | string;
+  inst: boolean | string;
+}
+
+interface ComparisonCategoryGroup {
+  id: Exclude<ComparisonCategoryId, 'all'>;
+  title: string;
+  shortLabel: string;
+  description: string;
+  rows: ComparisonRow[];
+}
 
 interface PricingPageProps {
   onNavigate: (path: string) => void;
@@ -65,6 +89,7 @@ export function PricingPage({ onNavigate }: PricingPageProps) {
   const { toast } = useUiStore();
 
   const [cycle, setCycle] = useState<'monthly' | 'yearly'>('monthly');
+  const [comparisonCategory, setComparisonCategory] = useState<ComparisonCategoryId>('all');
   const [midtransReady, setMidtransReady] = useState(false);
 
   // Voucher state
@@ -80,6 +105,7 @@ export function PricingPage({ onNavigate }: PricingPageProps) {
   const [applyingReferral, setApplyingReferral] = useState(false);
   const [useWalletSub, setUseWalletSub] = useState(true);
   const [payMethodSub, setPayMethodSub] = useState<'midtrans' | 'manual_transfer'>('midtrans');
+  const [manualChannelSub, setManualChannelSub] = useState<ManualPaymentChannelSelection | null>(null);
   const [manualRefSub, setManualRefSub] = useState('');
   const [subUniqueCode, setSubUniqueCode] = useState<number>(0);
   const [submittingSub, setSubmittingSub] = useState(false);
@@ -89,6 +115,7 @@ export function PricingPage({ onNavigate }: PricingPageProps) {
   const [addonModalOpen, setAddonModalOpen] = useState(false);
   const [useWalletAddon, setUseWalletAddon] = useState(true);
   const [payMethodAddon, setPayMethodAddon] = useState<'midtrans' | 'manual_transfer'>('midtrans');
+  const [manualChannelAddon, setManualChannelAddon] = useState<ManualPaymentChannelSelection | null>(null);
   const [manualRefAddon, setManualRefAddon] = useState('');
   const [addonUniqueCode, setAddonUniqueCode] = useState<number>(0);
   const [submittingAddon, setSubmittingAddon] = useState(false);
@@ -98,9 +125,26 @@ export function PricingPage({ onNavigate }: PricingPageProps) {
   const [bgAddonModalOpen, setBgAddonModalOpen] = useState(false);
   const [useWalletBgAddon, setUseWalletBgAddon] = useState(true);
   const [payMethodBgAddon, setPayMethodBgAddon] = useState<'midtrans' | 'manual_transfer'>('midtrans');
+  const [manualChannelBgAddon, setManualChannelBgAddon] = useState<ManualPaymentChannelSelection | null>(null);
   const [manualRefBgAddon, setManualRefBgAddon] = useState('');
   const [bgAddonUniqueCode, setBgAddonUniqueCode] = useState<number>(0);
   const [submittingBgAddon, setSubmittingBgAddon] = useState(false);
+
+  // Popup konfirmasi wajib transfer sama persis (muncul setelah klik Buat Pesanan)
+  const [exactConfirmKind, setExactConfirmKind] = useState<'sub' | 'addon' | 'bg_addon' | null>(null);
+
+  const resolveManualChannelLabel = (sel: ManualPaymentChannelSelection | null): string => {
+    if (!sel) return 'Transfer Manual';
+    if (sel.type === 'qris') return pricing.manualQrisLabel?.trim() || 'QRIS Transfer Manual';
+    const bank = getActiveManualBanks(pricing).find((b) => b.id === sel.bankId);
+    return bank ? bank.bankName : 'Transfer Bank Manual';
+  };
+
+  const midtransFeeBadge = formatFeeRuleBadge(
+    pricing.midtransFeeType ?? 'fixed',
+    pricing.midtransFeeFixedIdr ?? 0,
+    pricing.midtransFeePercent ?? 0
+  );
 
   useEffect(() => {
     fetchMidtransGatewayStatus().then((s) => {
@@ -142,6 +186,8 @@ export function PricingPage({ onNavigate }: PricingPageProps) {
       walletBalanceIdr: wallet?.balanceIdr ?? 0,
       useWallet: useWalletSub,
       uniqueCodeIdr: subUniqueCode,
+      paymentMethod: payMethodSub,
+      manualChannel: manualChannelSub,
     });
   }, [
     checkoutTier,
@@ -153,6 +199,8 @@ export function PricingPage({ onNavigate }: PricingPageProps) {
     wallet?.balanceIdr,
     useWalletSub,
     subUniqueCode,
+    payMethodSub,
+    manualChannelSub,
   ]);
 
   const addonCalc = useMemo(
@@ -163,8 +211,18 @@ export function PricingPage({ onNavigate }: PricingPageProps) {
         walletBalanceIdr: wallet?.balanceIdr ?? 0,
         useWallet: useWalletAddon,
         uniqueCodeIdr: addonUniqueCode,
+        paymentMethod: payMethodAddon,
+        manualChannel: manualChannelAddon,
       }),
-    [addonMb, pricing, wallet?.balanceIdr, useWalletAddon, addonUniqueCode]
+    [
+      addonMb,
+      pricing,
+      wallet?.balanceIdr,
+      useWalletAddon,
+      addonUniqueCode,
+      payMethodAddon,
+      manualChannelAddon,
+    ]
   );
 
   const addonWalletUsed = addonCalc.walletUsedIdr;
@@ -186,8 +244,18 @@ export function PricingPage({ onNavigate }: PricingPageProps) {
         walletBalanceIdr: wallet?.balanceIdr ?? 0,
         useWallet: useWalletBgAddon,
         uniqueCodeIdr: bgAddonUniqueCode,
+        paymentMethod: payMethodBgAddon,
+        manualChannel: manualChannelBgAddon,
       }),
-    [effectiveBgAddonQty, pricing, wallet?.balanceIdr, useWalletBgAddon, bgAddonUniqueCode]
+    [
+      effectiveBgAddonQty,
+      pricing,
+      wallet?.balanceIdr,
+      useWalletBgAddon,
+      bgAddonUniqueCode,
+      payMethodBgAddon,
+      manualChannelBgAddon,
+    ]
   );
 
   const bgAddonWalletUsed = bgAddonCalc.walletUsedIdr;
@@ -227,6 +295,8 @@ export function PricingPage({ onNavigate }: PricingPageProps) {
     setCouponInput('');
     setReferralInput(state.pendingReferralCode || '');
     setManualRefSub('');
+    setManualChannelSub(null);
+    setExactConfirmKind(null);
     setUseWalletSub((state.wallet?.balanceIdr ?? 0) > 0);
     setSubUniqueCode(generateUniquePaymentCode());
     setCheckoutTier(tier);
@@ -305,10 +375,12 @@ export function PricingPage({ onNavigate }: PricingPageProps) {
         coupon: appliedCoupon,
         useWallet: useWalletSub,
         preferredGateway: payMethodSub,
+        manualChannel: manualChannelSub,
         manualReference: manualRefSub,
         uniqueCodeIdr: subUniqueCode,
       });
 
+      setExactConfirmKind(null);
       setCheckoutTier(null);
       await refreshAccount();
 
@@ -316,13 +388,15 @@ export function PricingPage({ onNavigate }: PricingPageProps) {
         toast('Pembayaran lunas dengan Saldo Akun! Paket Anda langsung aktif.', 'success');
       } else if (res.midtransNotice) {
         toast(res.midtransNotice, 'info');
-      } else {
-        const codeNote =
-          (res.order.uniqueCodeIdr ?? 0) > 0
-            ? ` Total bayar tepat ${formatIdr(res.order.finalPayableIdr)} (termasuk kode unik ${formatIdr(res.order.uniqueCodeIdr ?? 0)}).`
-            : '';
+      } else if (res.order.method === 'manual_transfer') {
         toast(
-          `Pesanan ${res.order.id} tercatat.${codeNote} Admin akan memverifikasi dan mengaktifkan paket Anda.`,
+          `Pesanan ${res.order.id} dibuat! Silakan lakukan transfer tepat ${formatIdr(res.order.finalPayableIdr)} dan unggah bukti di Riwayat.`,
+          'success'
+        );
+        onNavigate(`/dompet?payOrder=${encodeURIComponent(res.order.id)}`);
+      } else {
+        toast(
+          `Pesanan ${res.order.id} tercatat. Paket akan aktif segera setelah pembayaran terkonfirmasi.`,
           'success'
         );
       }
@@ -331,6 +405,18 @@ export function PricingPage({ onNavigate }: PricingPageProps) {
     } finally {
       setSubmittingSub(false);
     }
+  };
+
+  const handleSubPrimaryClick = () => {
+    if (subBreakdown && subBreakdown.finalPayableIdr > 0 && payMethodSub === 'manual_transfer') {
+      if (!manualChannelSub) {
+        toast('Pilih bank atau QRIS tujuan transfer manual terlebih dahulu.', 'info');
+        return;
+      }
+      setExactConfirmKind('sub');
+      return;
+    }
+    void handleConfirmSubOrder();
   };
 
   const handleRedeemVoucher = async (e: React.FormEvent) => {
@@ -370,10 +456,12 @@ export function PricingPage({ onNavigate }: PricingPageProps) {
         wallet,
         useWallet: useWalletAddon,
         preferredGateway: payMethodAddon,
+        manualChannel: manualChannelAddon,
         manualReference: manualRefAddon,
         uniqueCodeIdr: addonUniqueCode,
       });
 
+      setExactConfirmKind(null);
       setAddonModalOpen(false);
       await refreshAccount();
 
@@ -384,13 +472,15 @@ export function PricingPage({ onNavigate }: PricingPageProps) {
         );
       } else if (res.midtransNotice) {
         toast(res.midtransNotice, 'info');
-      } else {
-        const codeNote =
-          (res.order.uniqueCodeIdr ?? 0) > 0
-            ? ` Total bayar tepat ${formatIdr(res.order.finalPayableIdr)} (termasuk kode unik ${formatIdr(res.order.uniqueCodeIdr ?? 0)}).`
-            : '';
+      } else if (res.order.method === 'manual_transfer') {
         toast(
-          `Pesanan Add-On ${res.order.id} tercatat.${codeNote} Kuota akan bertambah segera setelah konfirmasi.`,
+          `Pesanan Add-On ${res.order.id} dibuat! Silakan lakukan transfer tepat ${formatIdr(res.order.finalPayableIdr)} dan unggah bukti di Riwayat.`,
+          'success'
+        );
+        onNavigate(`/dompet?payOrder=${encodeURIComponent(res.order.id)}`);
+      } else {
+        toast(
+          `Pesanan Add-On ${res.order.id} tercatat. Kuota akan bertambah segera setelah konfirmasi.`,
           'success'
         );
       }
@@ -399,6 +489,18 @@ export function PricingPage({ onNavigate }: PricingPageProps) {
     } finally {
       setSubmittingAddon(false);
     }
+  };
+
+  const handleAddonPrimaryClick = () => {
+    if (addonFinalPayable > 0 && payMethodAddon === 'manual_transfer') {
+      if (!manualChannelAddon) {
+        toast('Pilih bank atau QRIS tujuan transfer manual terlebih dahulu.', 'info');
+        return;
+      }
+      setExactConfirmKind('addon');
+      return;
+    }
+    void handleConfirmAddonOrder();
   };
 
   const handleConfirmBgAddonOrder = async () => {
@@ -422,10 +524,12 @@ export function PricingPage({ onNavigate }: PricingPageProps) {
         wallet,
         useWallet: useWalletBgAddon,
         preferredGateway: payMethodBgAddon,
+        manualChannel: manualChannelBgAddon,
         manualReference: manualRefBgAddon,
         uniqueCodeIdr: bgAddonUniqueCode,
       });
 
+      setExactConfirmKind(null);
       setBgAddonModalOpen(false);
       await refreshAccount();
 
@@ -436,13 +540,15 @@ export function PricingPage({ onNavigate }: PricingPageProps) {
         );
       } else if (res.midtransNotice) {
         toast(res.midtransNotice, 'info');
-      } else {
-        const codeNote =
-          (res.order.uniqueCodeIdr ?? 0) > 0
-            ? ` Total bayar tepat ${formatIdr(res.order.finalPayableIdr)} (termasuk kode unik ${formatIdr(res.order.uniqueCodeIdr ?? 0)}).`
-            : '';
+      } else if (res.order.method === 'manual_transfer') {
         toast(
-          `Pesanan Add-On Hapus Background ${res.order.id} tercatat.${codeNote} Kuota akan bertambah segera setelah konfirmasi.`,
+          `Pesanan Add-On Hapus Background ${res.order.id} dibuat! Silakan lakukan transfer tepat ${formatIdr(res.order.finalPayableIdr)} dan unggah bukti di Riwayat.`,
+          'success'
+        );
+        onNavigate(`/dompet?payOrder=${encodeURIComponent(res.order.id)}`);
+      } else {
+        toast(
+          `Pesanan Add-On Hapus Background ${res.order.id} tercatat. Kuota akan bertambah segera setelah konfirmasi.`,
           'success'
         );
       }
@@ -454,6 +560,18 @@ export function PricingPage({ onNavigate }: PricingPageProps) {
     } finally {
       setSubmittingBgAddon(false);
     }
+  };
+
+  const handleBgAddonPrimaryClick = () => {
+    if (bgAddonFinalPayable > 0 && payMethodBgAddon === 'manual_transfer') {
+      if (!manualChannelBgAddon) {
+        toast('Pilih bank atau QRIS tujuan transfer manual terlebih dahulu.', 'info');
+        return;
+      }
+      setExactConfirmKind('bg_addon');
+      return;
+    }
+    void handleConfirmBgAddonOrder();
   };
 
   const proPrice = getBasePlanPrice('pro', cycle, pricing);
@@ -475,62 +593,267 @@ export function PricingPage({ onNavigate }: PricingPageProps) {
   const proRenewPct = getRenewalDiscountPct('pro', cycle, pricing);
   const instRenewPct = getRenewalDiscountPct('institution', cycle, pricing);
 
-  const comparisonRows = [
-    {
-      label: 'Resolusi Ekspor PDF & PNG',
-      free: '300 DPI Penuh (Tanpa Watermark)',
-      pro: '300 DPI Penuh (Tanpa Watermark)',
-      inst: '300 DPI Penuh (Tanpa Watermark)',
-    },
-    {
-      label: 'Unduhan Satuan',
-      free: 'Maks. 2 kali / hari',
-      pro: 'Tanpa Batas',
-      inst: 'Tanpa Batas',
-    },
-    {
-      label: 'Ekspor Massal (Excel → PDF Duplex & ZIP)',
-      free: false,
-      pro: true,
-      inst: true,
-    },
-    {
-      label: 'Kuota Penyimpanan Cloud',
-      free: formatMb(pricing.freeCloudStorageMb),
-      pro: `${formatMb(pricing.proCloudStorageMb)} (+Add-On Permanen)`,
-      inst: `${formatMb(pricing.instCloudStorageMb)} (+Add-On Permanen)`,
-    },
-    {
-      label: 'Sinkronisasi Template Cloud',
-      free: 'Sesuai kuota 5 MB',
-      pro: `Hingga ${pricing.proMaxCloudTemplates} template`,
-      inst: 'Tanpa batas jumlah template',
-    },
-    {
-      label: 'Penerbitan QR Verifikasi & Portal Peserta',
-      free: false,
-      pro: `${pricing.proMonthlyCertQuota.toLocaleString('id-ID')} sertifikat / bulan`,
-      inst: `${pricing.instMonthlyCertQuota.toLocaleString('id-ID')} sertifikat / bulan`,
-    },
-    {
-      label: 'Hapus Background AI & Ganti Warna Pas Foto',
-      free: false,
-      pro: `${pricing.proDailyBgQuota ?? 5}/hari · ${pricing.proMonthlyBgQuota ?? 100}/bln (+Add-On)`,
-      inst: `${pricing.instDailyBgQuota ?? 12}/hari · ${pricing.instMonthlyBgQuota ?? 250}/bln (+Add-On)`,
-    },
-    {
-      label: 'Branding Instansi (Logo & Nama di Halaman Verifikasi)',
-      free: false,
-      pro: false,
-      inst: true,
-    },
-    {
-      label: 'Diskon Perpanjangan Otomatis',
-      free: '—',
-      pro: `${pricing.proRenewalMonthlyPct}% (Bln) / ${pricing.proRenewalYearlyPct}% (Thn)`,
-      inst: `${pricing.instRenewalMonthlyPct}% (Bln) / ${pricing.instRenewalYearlyPct}% (Thn)`,
-    },
-  ];
+  const freePrint = useMemo(() => resolvePrintCalculatorEntitlements('free'), []);
+  const proPrint = useMemo(() => resolvePrintCalculatorEntitlements('pro'), []);
+
+  const comparisonGroups: ComparisonCategoryGroup[] = useMemo(
+    () => [
+      {
+        id: 'studio',
+        title: 'Studio Sertifikat, Kalender, Pas Foto AI & Cloud',
+        shortLabel: 'Sertifikat & Studio',
+        description:
+          'Desain sertifikat 300 DPI, generator kalender, layout pasfoto AI lokal, Brand Kit, dan penyimpanan Cloud.',
+        rows: [
+          {
+            label: 'Resolusi Ekspor PDF & PNG',
+            free: '300 DPI Penuh (Tanpa Watermark)',
+            pro: '300 DPI Penuh (Tanpa Watermark)',
+            inst: '300 DPI Penuh (Tanpa Watermark)',
+          },
+          {
+            label: 'Unduhan Satuan & Mode PWA Offline',
+            free: 'Maks. 2 unduhan / hari',
+            pro: 'Tanpa Batas',
+            inst: 'Tanpa Batas',
+          },
+          {
+            label: 'Ekspor Massal (Excel → PDF Duplex & ZIP)',
+            free: false,
+            pro: true,
+            inst: true,
+          },
+          {
+            label: 'Generator Kalender & Layout Pas Foto (Login Google)',
+            free: true,
+            pro: true,
+            inst: true,
+          },
+          {
+            label: 'AI Hapus Background & Ganti Warna Pas Foto (Lokal Browser)',
+            free: false,
+            pro: `${pricing.proDailyBgQuota ?? 5}/hari · ${pricing.proMonthlyBgQuota ?? 100}/bln (+Add-On)`,
+            inst: `${pricing.instDailyBgQuota ?? 12}/hari · ${pricing.instMonthlyBgQuota ?? 250}/bln (+Add-On)`,
+          },
+          {
+            label: 'Alat Percetakan Pro (Bleed 3 mm, Crop Marks, Imposisi N-up)',
+            free: false,
+            pro: false,
+            inst: true,
+          },
+          {
+            label: 'Multi-Halaman per Template Sertifikat',
+            free: 'Hingga 2 halaman',
+            pro: 'Hingga 2 halaman',
+            inst: 'Bebas hingga 12 halaman',
+          },
+          {
+            label: 'Brand Kit, Latar Belakang Kustom & Riwayat Versi Cloud',
+            free: false,
+            pro: true,
+            inst: true,
+          },
+          {
+            label: 'Kuota Penyimpanan Cloud & Jumlah Template Cloud',
+            free: `${formatMb(pricing.freeCloudStorageMb)} (sesuai kuota)`,
+            pro: `${formatMb(pricing.proCloudStorageMb)} · maks. ${pricing.proMaxCloudTemplates} template (+Add-On)`,
+            inst: `${formatMb(pricing.instCloudStorageMb)} · tanpa batas template (+Add-On)`,
+          },
+        ],
+      },
+      {
+        id: 'team_dist',
+        title: 'Verifikasi QR, Ruang Tim & Distribusi Massal',
+        shortLabel: 'Verifikasi, Tim & Distribusi',
+        description:
+          'Penerbitan kode keaslian QR, portal peserta mandiri, kolaborasi tim instansi, serta integrasi pengiriman.',
+        rows: [
+          {
+            label: 'Penerbitan QR Verifikasi & Portal Peserta Mandiri',
+            free: false,
+            pro: `${pricing.proMonthlyCertQuota.toLocaleString('id-ID')} sertifikat / bulan`,
+            inst: `${pricing.instMonthlyCertQuota.toLocaleString('id-ID')} sertifikat / bulan`,
+          },
+          {
+            label: 'Riwayat Terbit, Koreksi Data, Cetak Ulang & Cabut Sertifikat',
+            free: false,
+            pro: true,
+            inst: true,
+          },
+          {
+            label: 'Branding Instansi (Logo & Nama di Halaman Verifikasi & Portal)',
+            free: false,
+            pro: false,
+            inst: true,
+          },
+          {
+            label: 'Custom Domain Verifikasi & Portal (DNS & HTTPS)',
+            free: false,
+            pro: false,
+            inst: true,
+          },
+          {
+            label: 'Ruang Kerja Tim (RBAC 5 Peran, Persetujuan Batch & Log Audit)',
+            free: false,
+            pro: false,
+            inst: true,
+          },
+          {
+            label: 'Integrasi Google Sheets (Impor) & Google Drive (Arsip PDF)',
+            free: false,
+            pro: true,
+            inst: true,
+          },
+          {
+            label: 'Kirim Massal PDF Sertifikat via Gmail',
+            free: false,
+            pro: false,
+            inst: true,
+          },
+          {
+            label: 'Gateway BYOK WhatsApp & Email (Enkripsi AES-256-GCM)',
+            free: false,
+            pro: 'Gateway Akun Pribadi',
+            inst: 'Akun Pribadi + Gateway Ruang Tim',
+          },
+        ],
+      },
+      {
+        id: 'print_pos',
+        title: 'Kalkulator Cetak & Kasir Percetakan (POS)',
+        shortLabel: 'Kalkulator Cetak & POS',
+        description:
+          'Analisis warna PDF/gambar lokal, meja kasir percetakan, daftar pelanggan, laporan keuangan, dan mode UI adaptif.',
+        rows: [
+          {
+            label: 'Mode Tampilan UI Adaptif (Meja Kasir & Tab)',
+            free: 'Mode Sederhana',
+            pro: 'Mode Sederhana & Mode Lengkap',
+            inst: 'Sederhana, Lengkap & Mode Kustom (30+ fitur · Cloud & PIN)',
+          },
+          {
+            label: 'Antrean Multi-File per Transaksi Keranjang',
+            free: `Maks. ${freePrint.maxCartFiles ?? 2} file / transaksi`,
+            pro: 'Tanpa Batas',
+            inst: 'Tanpa Batas',
+          },
+          {
+            label: 'Konversi Otomatis DOCX & PPTX ke PDF via Google Drive',
+            free: `${freePrint.officeConversionDailyLimit ?? 2}/hari (maks. ${freePrint.officeConversionMonthlyLimit ?? 50}/bln)`,
+            pro: 'Tanpa Batas',
+            inst: 'Tanpa Batas',
+          },
+          {
+            label: 'Smart Split PDF (Pisah BW vs Warna) & Preflight Kertas Campuran',
+            free: false,
+            pro: true,
+            inst: true,
+          },
+          {
+            label: 'Preset 1-Klik Kustom & Terapkan Pengaturan ke Semua File',
+            free: 'Preset bawaan saja',
+            pro: true,
+            inst: true,
+          },
+          {
+            label: 'Multi-Profil Daftar Harga (Umum, Mahasiswa, Reseller, Instansi)',
+            free: `${freePrint.maxPriceProfiles ?? 1} profil harga`,
+            pro: `Hingga ${proPrint.maxPriceProfiles ?? 3} profil harga`,
+            inst: 'Tanpa Batas + Auto-Switch CRM',
+          },
+          {
+            label: 'Branding Toko (Logo, QRIS, Rekening) & Struk Thermal 58/80mm',
+            free: 'Nota A4 standar (footer aplikasi)',
+            pro: true,
+            inst: true,
+          },
+          {
+            label: 'Pelacakan DP/Lunas, Metode Bayar & Biaya Express Otomatis',
+            free: false,
+            pro: true,
+            inst: true,
+          },
+          {
+            label: 'Arsip Riwayat Transaksi Cloud & Order Ulang 1-Klik',
+            free: `Maks. ${freePrint.maxSavedQuotes ?? 15} transaksi (tanpa order ulang)`,
+            pro: `Hingga ${proPrint.maxSavedQuotes ?? 300} transaksi + Order Ulang`,
+            inst: 'Tanpa Batas + Order Ulang',
+          },
+          {
+            label: 'Daftar Pelanggan (CRM), Autocomplete & Auto-Switch Tarif',
+            free: false,
+            pro: `Hingga ${proPrint.maxCustomers ?? 50} pelanggan (Autocomplete)`,
+            inst: 'Tanpa Batas + Auto-Switch Profil Harga',
+          },
+          {
+            label: 'SPK Operator (Tanpa Harga) & Pajak PPN 11% Otomatis',
+            free: false,
+            pro: false,
+            inst: true,
+          },
+          {
+            label: 'Mode Pemilik Ber-PIN (SHA-256), Matriks HPP & Margin Live',
+            free: false,
+            pro: false,
+            inst: true,
+          },
+          {
+            label: 'Laporan Keuangan (Omzet, Piutang, Laba Bersih & Ekspor Excel/CSV)',
+            free: false,
+            pro: 'Ringkasan Omzet & Piutang saja',
+            inst: 'Penuh (Omzet, HPP, Laba Bersih & Ekspor Excel/CSV)',
+          },
+        ],
+      },
+      {
+        id: 'gallery_billing',
+        title: 'Galeri Template Publik, Komisi Kreator & Diskon',
+        shortLabel: 'Galeri, Komisi & Diskon',
+        description:
+          'Akses template komunitas, monetisasi karya kreator, pencairan komisi, dan keuntungan perpanjangan.',
+        rows: [
+          {
+            label: 'Menggunakan Template Publik di /galeri',
+            free: 'Template Gratis & Beli Premium',
+            pro: 'Template Gratis & Beli Premium',
+            inst: 'Template Gratis & Beli Premium',
+          },
+          {
+            label: 'Publikasi Karya, Komisi Kreator & Pencairan ke Bank/E-Wallet',
+            free: false,
+            pro: `Bagi hasil ${pricing.paidTemplateCreatorSharePct}% + Insentif Gratis`,
+            inst: `Bagi hasil ${pricing.paidTemplateCreatorSharePct}% + Insentif Gratis`,
+          },
+          {
+            label: 'Program Referral (Komisi Saldo Akun)',
+            free: `${pricing.referralCommissionPct}% per konversi`,
+            pro: `${pricing.referralCommissionPct}% per konversi`,
+            inst: `${pricing.referralCommissionPct}% per konversi`,
+          },
+          {
+            label: 'Diskon Perpanjangan Otomatis (Bisa Digabung Kupon)',
+            free: '—',
+            pro: `${pricing.proRenewalMonthlyPct}% (Bln) / ${pricing.proRenewalYearlyPct}% (Thn)`,
+            inst: `${pricing.instRenewalMonthlyPct}% (Bln) / ${pricing.instRenewalYearlyPct}% (Thn)`,
+          },
+        ],
+      },
+    ],
+    [pricing, freePrint, proPrint]
+  );
+
+  const totalComparisonFeatures = useMemo(
+    () => comparisonGroups.reduce((acc, grp) => acc + grp.rows.length, 0),
+    [comparisonGroups]
+  );
+
+  const visibleComparisonGroups = useMemo(
+    () =>
+      comparisonCategory === 'all'
+        ? comparisonGroups
+        : comparisonGroups.filter((grp) => grp.id === comparisonCategory),
+    [comparisonCategory, comparisonGroups]
+  );
 
   return (
     <div className="min-h-screen bg-[#F6F6F4] text-zinc-900 dark:bg-[#0D1015] dark:text-zinc-100">
@@ -544,9 +867,9 @@ export function PricingPage({ onNavigate }: PricingPageProps) {
               Paket Langganan &amp; Add-On Cloud myCertiCraft
             </h1>
             <p className="mt-2 text-sm leading-relaxed text-zinc-600 dark:text-zinc-400">
-              Mulai gratis dengan cetak 300 DPI tanpa watermark, atau aktifkan Pro dan
-              Instansi/Percetakan untuk ekspor massal, QR Verifikasi, Portal Peserta, dan
-              Penyimpanan Cloud yang dapat diperluas permanen.
+              Satu langganan untuk seluruh ekosistem myCertiCraft: Studio Sertifikat 300 DPI,
+              Generator Kalender, Layout Pas Foto AI, serta Kalkulator Cetak &amp; Kasir Percetakan
+              (POS) lengkap dengan QR Verifikasi, Ruang Tim, dan Cloud permanen.
             </p>
           </div>
 
@@ -652,7 +975,7 @@ export function PricingPage({ onNavigate }: PricingPageProps) {
             <div>
               <div className="text-sm font-semibold text-zinc-900 dark:text-zinc-100">Gratis</div>
               <p className="mt-1 text-xs text-zinc-500 dark:text-zinc-400">
-                Ideal untuk mencoba desain &amp; cetak satuan resolusi 300 DPI.
+                Ideal untuk mencoba desain 300 DPI, Kalender, Pas Foto, dan Kalkulator Cetak ringkas.
               </p>
               <div className="mt-5 flex items-baseline gap-1">
                 <span className="font-mono text-3xl font-bold tracking-tight tabular-nums">
@@ -664,30 +987,49 @@ export function PricingPage({ onNavigate }: PricingPageProps) {
               <ul className="mt-6 space-y-2.5 text-xs text-zinc-700 dark:text-zinc-300">
                 <li className="flex items-start gap-2">
                   <Check className="mt-0.5 h-4 w-4 shrink-0 text-emerald-600 dark:text-emerald-400" />
-                  <span>Ekspor PDF &amp; PNG 300 DPI penuh tanpa watermark</span>
+                  <span>Ekspor PDF &amp; PNG 300 DPI penuh tanpa watermark (maks. 2 unduhan/hari)</span>
                 </li>
                 <li className="flex items-start gap-2">
                   <Check className="mt-0.5 h-4 w-4 shrink-0 text-emerald-600 dark:text-emerald-400" />
-                  <span>Maksimal 2 unduhan satuan per hari (Tamu &amp; Akun Gratis)</span>
+                  <span>
+                    Akses <strong>Generator Kalender</strong> &amp; <strong>Layout Pas Foto</strong>{' '}
+                    (login Google) + pakai template publik <code>/galeri</code>
+                  </span>
+                </li>
+                <li className="flex items-start gap-2">
+                  <Check className="mt-0.5 h-4 w-4 shrink-0 text-emerald-600 dark:text-emerald-400" />
+                  <span>
+                    <strong>Kalkulator Cetak (Mode Sederhana)</strong>: maks.{' '}
+                    {freePrint.maxCartFiles ?? 2} file/transaksi, {freePrint.maxPriceProfiles ?? 1}{' '}
+                    profil harga &amp; {freePrint.maxSavedQuotes ?? 15} arsip Cloud
+                  </span>
+                </li>
+                <li className="flex items-start gap-2">
+                  <Check className="mt-0.5 h-4 w-4 shrink-0 text-emerald-600 dark:text-emerald-400" />
+                  <span>
+                    Konversi DOCX/PPTX via Google Drive{' '}
+                    <strong>
+                      {freePrint.officeConversionDailyLimit ?? 2}/hari (maks.{' '}
+                      {freePrint.officeConversionMonthlyLimit ?? 50}/bln)
+                    </strong>
+                  </span>
                 </li>
                 <li className="flex items-start gap-2">
                   <Check className="mt-0.5 h-4 w-4 shrink-0 text-emerald-600 dark:text-emerald-400" />
                   <span>
                     Penyimpanan Cloud {formatMb(pricing.freeCloudStorageMb)} + penyimpanan lokal
-                    browser
+                    browser &amp; mode PWA offline
                   </span>
                 </li>
                 <li className="flex items-start gap-2 text-zinc-400 dark:text-zinc-500">
                   <X className="mt-0.5 h-4 w-4 shrink-0" />
-                  <span>Ekspor massal (Excel/batch) terkunci</span>
+                  <span>Ekspor massal Excel, QR Verifikasi, Portal &amp; AI Hapus BG terkunci</span>
                 </li>
                 <li className="flex items-start gap-2 text-zinc-400 dark:text-zinc-500">
                   <X className="mt-0.5 h-4 w-4 shrink-0" />
-                  <span>QR Verifikasi &amp; Portal Peserta tidak tersedia</span>
-                </li>
-                <li className="flex items-start gap-2 text-zinc-400 dark:text-zinc-500">
-                  <X className="mt-0.5 h-4 w-4 shrink-0" />
-                  <span>Hapus Background AI &amp; Ganti Warna Latar Pas Foto terkunci</span>
+                  <span>
+                    Mode Lengkap, Branding Toko, Struk Thermal, CRM &amp; Laporan Keuangan terkunci
+                  </span>
                 </li>
               </ul>
             </div>
@@ -714,7 +1056,7 @@ export function PricingPage({ onNavigate }: PricingPageProps) {
                 </span>
               </div>
               <p className="mt-1 text-xs text-zinc-500 dark:text-zinc-400">
-                Untuk panitia acara, guru, desainer lepas, &amp; penyelenggara seminar.
+                Untuk panitia acara, guru, desainer lepas, &amp; usaha fotokopi/cetak harian.
               </p>
 
               <div className="mt-5">
@@ -761,38 +1103,61 @@ export function PricingPage({ onNavigate }: PricingPageProps) {
               <ul className="mt-5 space-y-2.5 text-xs text-zinc-700 dark:text-zinc-300">
                 <li className="flex items-start gap-2">
                   <Check className="mt-0.5 h-4 w-4 shrink-0 text-emerald-600 dark:text-emerald-400" />
-                  <span>Unduhan satuan &amp; ekspor massal Excel tanpa batas (300 DPI)</span>
-                </li>
-                <li className="flex items-start gap-2">
-                  <Check className="mt-0.5 h-4 w-4 shrink-0 text-emerald-600 dark:text-emerald-400" />
                   <span>
-                    Penyimpanan Cloud {formatMb(pricing.proCloudStorageMb)} (hingga{' '}
-                    {pricing.proMaxCloudTemplates} template) + bisa beli Add-On Permanen
+                    Unduhan satuan &amp; <strong>ekspor massal Excel tanpa batas</strong> (300 DPI)
+                    + Brand Kit &amp; Riwayat Versi
                   </span>
                 </li>
                 <li className="flex items-start gap-2">
                   <Check className="mt-0.5 h-4 w-4 shrink-0 text-emerald-600 dark:text-emerald-400" />
                   <span>
-                    QR Verifikasi &amp; Portal Peserta mandiri ({pricing.proMonthlyCertQuota}{' '}
-                    sertifikat/bln)
+                    Cloud <strong>{formatMb(pricing.proCloudStorageMb)}</strong> (hingga{' '}
+                    {pricing.proMaxCloudTemplates} template) + Add-On Cloud &amp; Hapus BG Permanen
                   </span>
                 </li>
                 <li className="flex items-start gap-2">
                   <Check className="mt-0.5 h-4 w-4 shrink-0 text-emerald-600 dark:text-emerald-400" />
-                  <span>Riwayat terbit, koreksi nama/nomor, cetak ulang &amp; cabut sertifikat</span>
+                  <span>
+                    <strong>QR Verifikasi &amp; Portal Peserta</strong> (
+                    {pricing.proMonthlyCertQuota.toLocaleString('id-ID')} sertifikat/bln) + koreksi
+                    &amp; cetak ulang
+                  </span>
                 </li>
                 <li className="flex items-start gap-2">
                   <Check className="mt-0.5 h-4 w-4 shrink-0 text-emerald-600 dark:text-emerald-400" />
                   <span>
-                    <strong>Hapus Background AI Pas Foto</strong> ({pricing.proDailyBgQuota ?? 5}
+                    <strong>AI Hapus Background Pas Foto</strong> ({pricing.proDailyBgQuota ?? 5}
                     /hari · {pricing.proMonthlyBgQuota ?? 100}/bln) + ganti warna latar instan
                   </span>
                 </li>
                 <li className="flex items-start gap-2">
                   <Check className="mt-0.5 h-4 w-4 shrink-0 text-emerald-600 dark:text-emerald-400" />
                   <span>
-                    Impor <strong>Google Sheets</strong>, arsip <strong>Google Drive</strong> &amp;
-                    publikasi karya Galeri Publik berbayar/komisi
+                    <strong>Kalkulator Cetak Mode Lengkap</strong>: file &amp; konversi DOCX/PPTX
+                    tanpa batas, Smart Split PDF &amp; Preflight
+                  </span>
+                </li>
+                <li className="flex items-start gap-2">
+                  <Check className="mt-0.5 h-4 w-4 shrink-0 text-emerald-600 dark:text-emerald-400" />
+                  <span>
+                    <strong>{proPrint.maxPriceProfiles ?? 3} Profil Harga</strong>,{' '}
+                    <strong>Branding Toko (Logo &amp; QRIS)</strong>, Struk Thermal 58/80mm,
+                    DP/Lunas &amp; Biaya Express
+                  </span>
+                </li>
+                <li className="flex items-start gap-2">
+                  <Check className="mt-0.5 h-4 w-4 shrink-0 text-emerald-600 dark:text-emerald-400" />
+                  <span>
+                    <strong>{proPrint.maxSavedQuotes ?? 300} Arsip Transaksi</strong>, Order Ulang,{' '}
+                    <strong>CRM {proPrint.maxCustomers ?? 50} Pelanggan</strong> &amp; Laporan
+                    Ringkasan Omzet
+                  </span>
+                </li>
+                <li className="flex items-start gap-2">
+                  <Check className="mt-0.5 h-4 w-4 shrink-0 text-emerald-600 dark:text-emerald-400" />
+                  <span>
+                    <strong>Google Sheets, Drive</strong>, <strong>Gateway BYOK WA/Email</strong>{' '}
+                    &amp; publikasi karya Galeri Publik
                   </span>
                 </li>
               </ul>
@@ -815,7 +1180,7 @@ export function PricingPage({ onNavigate }: PricingPageProps) {
                 <span>Instansi / Percetakan</span>
               </div>
               <p className="mt-1 text-xs text-zinc-500 dark:text-zinc-400">
-                Untuk kampus, sekolah, lembaga pelatihan, perusahaan, &amp; percetakan volume tinggi.
+                Untuk kampus, sekolah, lembaga pelatihan, perusahaan, &amp; percetakan skala usaha.
               </p>
 
               <div className="mt-5">
@@ -862,40 +1227,58 @@ export function PricingPage({ onNavigate }: PricingPageProps) {
               <ul className="mt-5 space-y-2.5 text-xs text-zinc-700 dark:text-zinc-300">
                 <li className="flex items-start gap-2">
                   <Check className="mt-0.5 h-4 w-4 shrink-0 text-emerald-600 dark:text-emerald-400" />
-                  <span>Semua fitur Pro tanpa batas ekspor massal 300 DPI</span>
-                </li>
-                <li className="flex items-start gap-2">
-                  <Check className="mt-0.5 h-4 w-4 shrink-0 text-emerald-600 dark:text-emerald-400" />
                   <span>
-                    Penyimpanan Cloud {formatMb(pricing.instCloudStorageMb)} + template Cloud tanpa
-                    batas + Add-On Permanen
+                    Semua fitur Pro + <strong>Cloud {formatMb(pricing.instCloudStorageMb)}</strong>{' '}
+                    &amp; template Cloud tanpa batas
                   </span>
                 </li>
                 <li className="flex items-start gap-2">
                   <Check className="mt-0.5 h-4 w-4 shrink-0 text-emerald-600 dark:text-emerald-400" />
                   <span>
-                    {pricing.instMonthlyCertQuota.toLocaleString('id-ID')} sertifikat QR &amp;
-                    Portal Peserta / bulan
+                    <strong>{pricing.instMonthlyCertQuota.toLocaleString('id-ID')} QR/bln</strong>,
+                    Branding Logo Instansi &amp; <strong>Custom Domain Verifikasi</strong>
                   </span>
                 </li>
                 <li className="flex items-start gap-2">
                   <Check className="mt-0.5 h-4 w-4 shrink-0 text-emerald-600 dark:text-emerald-400" />
                   <span>
-                    <strong>Branding Instansi</strong>, Alat Percetakan (Bleed 3 mm, Crop Marks,
-                    N-up) &amp; multi-halaman hingga 12 hal
+                    <strong>Alat Percetakan Pro</strong> (Bleed 3 mm, Crop Marks, N-up) &amp;
+                    multi-halaman hingga 12 halaman
                   </span>
                 </li>
                 <li className="flex items-start gap-2">
                   <Check className="mt-0.5 h-4 w-4 shrink-0 text-emerald-600 dark:text-emerald-400" />
                   <span>
-                    <strong>Hapus Background AI Pas Foto</strong> ({pricing.instDailyBgQuota ?? 12}
-                    /hari · {pricing.instMonthlyBgQuota ?? 250}/bln) + ganti warna latar instan
+                    <strong>Ruang Tim (RBAC 5 Peran)</strong>, Persetujuan Batch, Log Audit,
+                    Gateway Tim &amp; <strong>Gmail Massal</strong>
                   </span>
                 </li>
                 <li className="flex items-start gap-2">
                   <Check className="mt-0.5 h-4 w-4 shrink-0 text-emerald-600 dark:text-emerald-400" />
                   <span>
-                    Ekosistem penuh <strong>Google Sheets, Drive &amp; Kirim Massal Gmail PDF</strong>
+                    <strong>AI Hapus Background Pas Foto</strong> ({pricing.instDailyBgQuota ?? 12}
+                    /hari · {pricing.instMonthlyBgQuota ?? 250}/bln) + Add-On Permanen
+                  </span>
+                </li>
+                <li className="flex items-start gap-2">
+                  <Check className="mt-0.5 h-4 w-4 shrink-0 text-emerald-600 dark:text-emerald-400" />
+                  <span>
+                    <strong>POS Percetakan Tanpa Batas</strong>: Profil Harga, Riwayat Cloud &amp;{' '}
+                    <strong>CRM + Auto-Switch Tarif</strong>
+                  </span>
+                </li>
+                <li className="flex items-start gap-2">
+                  <Check className="mt-0.5 h-4 w-4 shrink-0 text-emerald-600 dark:text-emerald-400" />
+                  <span>
+                    <strong>SPK Operator</strong>, <strong>Pajak PPN 11%</strong>,{' '}
+                    <strong>PIN Pemilik (SHA-256)</strong>, HPP/Laba &amp; Ekspor Excel/CSV
+                  </span>
+                </li>
+                <li className="flex items-start gap-2">
+                  <Check className="mt-0.5 h-4 w-4 shrink-0 text-emerald-600 dark:text-emerald-400" />
+                  <span>
+                    <strong>Mode Tampilan Kustom</strong> (pilih 30+ tombol/fitur sendiri, sinkron
+                    Cloud &amp; opsi kunci PIN)
                   </span>
                 </li>
               </ul>
@@ -1037,6 +1420,8 @@ export function PricingPage({ onNavigate }: PricingPageProps) {
                   disabled={!paidActive}
                   onClick={() => {
                     setManualRefAddon('');
+                    setManualChannelAddon(null);
+                    setExactConfirmKind(null);
                     setUseWalletAddon((wallet?.balanceIdr ?? 0) > 0);
                     setAddonUniqueCode(generateUniquePaymentCode());
                     setAddonModalOpen(true);
@@ -1196,6 +1581,8 @@ export function PricingPage({ onNavigate }: PricingPageProps) {
                 disabled={!paidActive || bgStatus.maxPurchasableAddon <= 0}
                 onClick={() => {
                   setManualRefBgAddon('');
+                  setManualChannelBgAddon(null);
+                  setExactConfirmKind(null);
                   setUseWalletBgAddon((wallet?.balanceIdr ?? 0) > 0);
                   setBgAddonUniqueCode(generateUniquePaymentCode());
                   setBgAddonModalOpen(true);
@@ -1212,45 +1599,129 @@ export function PricingPage({ onNavigate }: PricingPageProps) {
           </div>
         </section>
 
-        {/* Feature Comparison Table */}
+        {/* Feature Comparison Table (Categorized + Filter Tabs) */}
         <section className="mt-10">
-          <h2 className="text-lg font-bold tracking-tight">Perbandingan Lengkap Fitur</h2>
+          <div className="flex flex-col gap-3 sm:flex-row sm:items-end sm:justify-between">
+            <div>
+              <h2 className="text-lg font-bold tracking-tight">Perbandingan Lengkap Fitur</h2>
+              <p className="mt-1 text-xs text-zinc-500 dark:text-zinc-400">
+                Rincian hak akses dan kuota terbaru di seluruh modul myCertiCraft (
+                {totalComparisonFeatures} fitur tersinkronisasi).
+              </p>
+            </div>
+          </div>
+
+          {/* Module Category Filter Tabs */}
+          <div
+            role="tablist"
+            aria-label="Filter kategori perbandingan fitur"
+            className="mt-4 flex flex-wrap gap-2"
+          >
+            <button
+              type="button"
+              role="tab"
+              aria-selected={comparisonCategory === 'all'}
+              onClick={() => setComparisonCategory('all')}
+              className={`inline-flex h-9 items-center gap-1.5 rounded-lg px-3.5 text-xs font-semibold transition-colors ${
+                comparisonCategory === 'all'
+                  ? 'bg-indigo-600 text-white'
+                  : 'border border-zinc-200 bg-white text-zinc-700 hover:bg-zinc-50 dark:border-zinc-800 dark:bg-zinc-900 dark:text-zinc-300 dark:hover:bg-zinc-800'
+              }`}
+            >
+              <span>Semua Fitur</span>
+              <span
+                className={`font-mono text-[10px] tabular-nums ${
+                  comparisonCategory === 'all'
+                    ? 'text-indigo-100'
+                    : 'text-zinc-400 dark:text-zinc-500'
+                }`}
+              >
+                ({totalComparisonFeatures})
+              </span>
+            </button>
+            {comparisonGroups.map((grp) => {
+              const active = comparisonCategory === grp.id;
+              return (
+                <button
+                  key={grp.id}
+                  type="button"
+                  role="tab"
+                  aria-selected={active}
+                  onClick={() => setComparisonCategory(grp.id)}
+                  className={`inline-flex h-9 items-center gap-1.5 rounded-lg px-3.5 text-xs font-semibold transition-colors ${
+                    active
+                      ? 'bg-indigo-600 text-white'
+                      : 'border border-zinc-200 bg-white text-zinc-700 hover:bg-zinc-50 dark:border-zinc-800 dark:bg-zinc-900 dark:text-zinc-300 dark:hover:bg-zinc-800'
+                  }`}
+                >
+                  <span>{grp.shortLabel}</span>
+                  <span
+                    className={`font-mono text-[10px] tabular-nums ${
+                      active ? 'text-indigo-100' : 'text-zinc-400 dark:text-zinc-500'
+                    }`}
+                  >
+                    ({grp.rows.length})
+                  </span>
+                </button>
+              );
+            })}
+          </div>
+
           <div className="mt-4 overflow-x-auto rounded-xl border border-zinc-200 bg-white dark:border-zinc-800 dark:bg-zinc-900">
-            <table className="w-full min-w-[640px] border-collapse text-left text-xs">
+            <table className="w-full min-w-[700px] border-collapse text-left text-xs">
               <thead>
                 <tr className="border-b border-zinc-200 bg-zinc-50 dark:border-zinc-800 dark:bg-zinc-950">
-                  <th className="px-4 py-3 font-semibold text-zinc-700 dark:text-zinc-300">
+                  <th className="w-[38%] px-4 py-3 font-semibold text-zinc-700 dark:text-zinc-300">
                     Fitur
                   </th>
-                  <th className="px-4 py-3 font-semibold text-zinc-700 dark:text-zinc-300">
+                  <th className="w-[20%] px-4 py-3 font-semibold text-zinc-700 dark:text-zinc-300">
                     Gratis
                   </th>
-                  <th className="px-4 py-3 font-semibold text-indigo-600 dark:text-indigo-400">
+                  <th className="w-[21%] px-4 py-3 font-semibold text-indigo-600 dark:text-indigo-400">
                     Pro (Individu)
                   </th>
-                  <th className="px-4 py-3 font-semibold text-zinc-900 dark:text-zinc-100">
+                  <th className="w-[21%] px-4 py-3 font-semibold text-zinc-900 dark:text-zinc-100">
                     Instansi / Percetakan
                   </th>
                 </tr>
               </thead>
               <tbody className="divide-y divide-zinc-200 dark:divide-zinc-800">
-                {comparisonRows.map((row) => (
-                  <tr key={row.label}>
-                    <td className="px-4 py-3 font-medium text-zinc-800 dark:text-zinc-200">
-                      {row.label}
-                    </td>
-                    {[row.free, row.pro, row.inst].map((val, idx) => (
-                      <td key={idx} className="px-4 py-3 text-zinc-600 dark:text-zinc-300">
-                        {val === true ? (
-                          <Check className="h-4 w-4 text-emerald-600 dark:text-emerald-400" />
-                        ) : val === false ? (
-                          <X className="h-4 w-4 text-zinc-300 dark:text-zinc-700" />
-                        ) : (
-                          val
-                        )}
+                {visibleComparisonGroups.map((grp) => (
+                  <React.Fragment key={grp.id}>
+                    <tr className="bg-zinc-50/90 dark:bg-zinc-950/70">
+                      <td colSpan={4} className="px-4 py-2.5">
+                        <div className="flex flex-wrap items-baseline justify-between gap-2">
+                          <span className="text-[11px] font-bold tracking-wide text-indigo-700 uppercase dark:text-indigo-300">
+                            {grp.title}
+                          </span>
+                          <span className="text-[11px] text-zinc-500 dark:text-zinc-400">
+                            {grp.description}
+                          </span>
+                        </div>
                       </td>
+                    </tr>
+                    {grp.rows.map((row) => (
+                      <tr
+                        key={`${grp.id}-${row.label}`}
+                        className="transition-colors hover:bg-zinc-50/60 dark:hover:bg-zinc-800/30"
+                      >
+                        <td className="px-4 py-3 font-medium text-zinc-800 dark:text-zinc-200">
+                          {row.label}
+                        </td>
+                        {[row.free, row.pro, row.inst].map((val, idx) => (
+                          <td key={idx} className="px-4 py-3 text-zinc-600 dark:text-zinc-300">
+                            {val === true ? (
+                              <Check className="h-4 w-4 text-emerald-600 dark:text-emerald-400" />
+                            ) : val === false ? (
+                              <X className="h-4 w-4 text-zinc-300 dark:text-zinc-700" />
+                            ) : (
+                              val
+                            )}
+                          </td>
+                        ))}
+                      </tr>
                     ))}
-                  </tr>
+                  </React.Fragment>
                 ))}
               </tbody>
             </table>
@@ -1262,7 +1733,7 @@ export function PricingPage({ onNavigate }: PricingPageProps) {
 
       {/* Modal Checkout Langganan */}
       <Modal
-        open={Boolean(checkoutTier && subBreakdown)}
+        open={Boolean(checkoutTier && subBreakdown && exactConfirmKind !== 'sub')}
         onClose={() => setCheckoutTier(null)}
         title={`Checkout Paket ${checkoutTier === 'institution' ? 'Instansi / Percetakan' : 'Pro (Individu)'}`}
         subtitle={`Siklus ${cycle === 'yearly' ? 'Tahunan (365 hari)' : 'Bulanan (30 hari)'} · Diskon perpanjangan & kupon promo dapat digabung hingga ${pricing.maxCombinedDiscountPct}%.`}
@@ -1278,8 +1749,16 @@ export function PricingPage({ onNavigate }: PricingPageProps) {
             </button>
             <button
               type="button"
-              disabled={submittingSub}
-              onClick={handleConfirmSubOrder}
+              disabled={
+                submittingSub ||
+                Boolean(
+                  subBreakdown &&
+                    subBreakdown.finalPayableIdr > 0 &&
+                    payMethodSub === 'manual_transfer' &&
+                    !manualChannelSub
+                )
+              }
+              onClick={handleSubPrimaryClick}
               className="inline-flex h-9 items-center gap-1.5 rounded-lg bg-indigo-600 px-4 text-xs font-semibold text-white hover:bg-indigo-700 disabled:opacity-50"
             >
               {submittingSub && <Loader2 className="h-3.5 w-3.5 animate-spin" />}
@@ -1288,7 +1767,9 @@ export function PricingPage({ onNavigate }: PricingPageProps) {
                   ? 'Bayar Lunas dengan Saldo'
                   : payMethodSub === 'midtrans'
                     ? 'Bayar via Midtrans'
-                    : 'Buat Pesanan Manual'}
+                    : !manualChannelSub
+                      ? 'Pilih Tujuan Transfer Dulu'
+                      : 'Buat Pesanan'}
               </span>
             </button>
           </>
@@ -1412,9 +1893,25 @@ export function PricingPage({ onNavigate }: PricingPageProps) {
                   </span>
                 </div>
               )}
+              {subBreakdown.transactionFeeIdr > 0 && (
+                <div className="flex justify-between text-zinc-700 dark:text-zinc-300">
+                  <span>
+                    Biaya Transaksi ({subBreakdown.transactionFeeRuleLabel})
+                  </span>
+                  <span className="font-mono tabular-nums">
+                    +{formatIdr(subBreakdown.transactionFeeIdr)}
+                  </span>
+                </div>
+              )}
+              {subBreakdown.qrisWaivedUnderThreshold && (
+                <div className="flex justify-between text-emerald-700 dark:text-emerald-400">
+                  <span>Biaya Transaksi QRIS</span>
+                  <span className="font-semibold">Gratis (≤ Rp 499.999)</span>
+                </div>
+              )}
               {subBreakdown.uniqueCodeIdr > 0 && (
                 <div className="flex justify-between text-amber-700 dark:text-amber-400">
-                  <span>Kode Unik Pembayaran</span>
+                  <span>Kode Unik Pembayaran (Kembali ke Saldo)</span>
                   <span className="font-mono tabular-nums">
                     +{formatIdr(subBreakdown.uniqueCodeIdr)}
                   </span>
@@ -1428,7 +1925,7 @@ export function PricingPage({ onNavigate }: PricingPageProps) {
               </div>
               {subBreakdown.uniqueCodeIdr > 0 && (
                 <p className="text-[11px] text-zinc-500 dark:text-zinc-400">
-                  Nominal mencakup kode unik 3–4 digit agar transaksi lebih mudah diverifikasi.
+                  Kode unik (Rp 100 – Rp 1.999) otomatis kembali ke Saldo Akun Anda (kredit non-tunai) setelah pembayaran disetujui.
                 </p>
               )}
             </div>
@@ -1449,11 +1946,12 @@ export function PricingPage({ onNavigate }: PricingPageProps) {
                         : 'border-zinc-200 dark:border-zinc-800'
                     }`}
                   >
-                    <CreditCard className="h-4 w-4 text-indigo-600 dark:text-indigo-400" />
-                    <div>
+                    <CreditCard className="h-4 w-4 shrink-0 text-indigo-600 dark:text-indigo-400" />
+                    <div className="min-w-0">
                       <div className="font-semibold">Midtrans</div>
-                      <div className="text-[10px] text-zinc-500">
+                      <div className="text-[10px] text-zinc-500 truncate">
                         {midtransReady ? 'QRIS, VA, E-Wallet' : 'Siap Konfigurasi'}
+                        {midtransFeeBadge !== 'Gratis' ? ` · ${midtransFeeBadge}` : ''}
                       </div>
                     </div>
                   </button>
@@ -1466,30 +1964,27 @@ export function PricingPage({ onNavigate }: PricingPageProps) {
                         : 'border-zinc-200 dark:border-zinc-800'
                     }`}
                   >
-                    <Sparkles className="h-4 w-4 text-emerald-600 dark:text-emerald-400" />
-                    <div>
+                    <Sparkles className="h-4 w-4 shrink-0 text-emerald-600 dark:text-emerald-400" />
+                    <div className="min-w-0">
                       <div className="font-semibold">Transfer Manual</div>
-                      <div className="text-[10px] text-zinc-500">Verifikasi Admin</div>
+                      <div className="text-[10px] text-zinc-500 truncate">Bank / QRIS</div>
                     </div>
                   </button>
                 </div>
 
                 {payMethodSub === 'manual_transfer' && (
-                  <div className="space-y-2 rounded-lg border border-zinc-200 bg-zinc-50 p-3 text-[11px] dark:border-zinc-800 dark:bg-zinc-950">
-                    <div>
-                      <strong>{pricing.manualBankName}</strong> ·{' '}
-                      <span className="font-mono">{pricing.manualBankAccount}</span> (a.n.{' '}
-                      {pricing.manualBankHolder})
-                    </div>
-                    <p className="text-zinc-500">{pricing.manualQrisNote}</p>
-                    <input
-                      type="text"
-                      value={manualRefSub}
-                      onChange={(e) => setManualRefSub(e.target.value)}
-                      placeholder="Nama pengirim / nomor referensi transfer (opsional)"
-                      className="h-8 w-full rounded-md border border-zinc-200 bg-white px-2.5 text-xs dark:border-zinc-700 dark:bg-zinc-900"
-                    />
-                  </div>
+                  <ManualPaymentPanel
+                    pricing={pricing}
+                    selectedChannel={manualChannelSub}
+                    onSelectChannel={setManualChannelSub}
+                    finalPayableIdr={subBreakdown.finalPayableIdr}
+                    transactionFeeIdr={subBreakdown.transactionFeeIdr}
+                    transactionFeeRuleLabel={subBreakdown.transactionFeeRuleLabel}
+                    qrisWaivedUnderThreshold={subBreakdown.qrisWaivedUnderThreshold}
+                    manualReference={manualRefSub}
+                    onManualReferenceChange={setManualRefSub}
+                    referencePlaceholder="Nama pengirim / nomor referensi transfer (opsional)"
+                  />
                 )}
               </div>
             )}
@@ -1499,7 +1994,7 @@ export function PricingPage({ onNavigate }: PricingPageProps) {
 
       {/* Modal Checkout Add-On Kuota Cloud */}
       <Modal
-        open={addonModalOpen}
+        open={addonModalOpen && exactConfirmKind !== 'addon'}
         onClose={() => setAddonModalOpen(false)}
         title={`Beli Add-On Cloud +${formatMb(addonCalc.addonMb)}`}
         subtitle="Sekali bayar, berlaku permanen selama paket Pro atau Instansi Anda aktif."
@@ -1515,8 +2010,11 @@ export function PricingPage({ onNavigate }: PricingPageProps) {
             </button>
             <button
               type="button"
-              disabled={submittingAddon}
-              onClick={handleConfirmAddonOrder}
+              disabled={
+                submittingAddon ||
+                (addonFinalPayable > 0 && payMethodAddon === 'manual_transfer' && !manualChannelAddon)
+              }
+              onClick={handleAddonPrimaryClick}
               className="inline-flex h-9 items-center gap-1.5 rounded-lg bg-indigo-600 px-4 text-xs font-semibold text-white hover:bg-indigo-700 disabled:opacity-50"
             >
               {submittingAddon && <Loader2 className="h-3.5 w-3.5 animate-spin" />}
@@ -1525,7 +2023,9 @@ export function PricingPage({ onNavigate }: PricingPageProps) {
                   ? 'Bayar Lunas dengan Saldo'
                   : payMethodAddon === 'midtrans'
                     ? 'Bayar via Midtrans'
-                    : 'Buat Pesanan Add-On'}
+                    : !manualChannelAddon
+                      ? 'Pilih Tujuan Transfer Dulu'
+                      : 'Buat Pesanan'}
               </span>
             </button>
           </>
@@ -1569,9 +2069,23 @@ export function PricingPage({ onNavigate }: PricingPageProps) {
                 <span className="font-mono tabular-nums">-{formatIdr(addonWalletUsed)}</span>
               </div>
             )}
+            {addonCalc.transactionFeeIdr > 0 && (
+              <div className="flex justify-between text-zinc-700 dark:text-zinc-300">
+                <span>Biaya Transaksi ({addonCalc.transactionFeeRuleLabel})</span>
+                <span className="font-mono tabular-nums">
+                  +{formatIdr(addonCalc.transactionFeeIdr)}
+                </span>
+              </div>
+            )}
+            {addonCalc.qrisWaivedUnderThreshold && (
+              <div className="flex justify-between text-emerald-700 dark:text-emerald-400">
+                <span>Biaya Transaksi QRIS</span>
+                <span className="font-semibold">Gratis (≤ Rp 499.999)</span>
+              </div>
+            )}
             {addonCalc.uniqueCodeIdr > 0 && (
               <div className="flex justify-between text-amber-700 dark:text-amber-400">
-                <span>Kode Unik Pembayaran</span>
+                <span>Kode Unik Pembayaran (Kembali ke Saldo)</span>
                 <span className="font-mono tabular-nums">
                   +{formatIdr(addonCalc.uniqueCodeIdr)}
                 </span>
@@ -1583,7 +2097,7 @@ export function PricingPage({ onNavigate }: PricingPageProps) {
             </div>
             {addonCalc.uniqueCodeIdr > 0 && (
               <p className="text-[11px] text-zinc-500 dark:text-zinc-400">
-                Nominal mencakup kode unik 3–4 digit agar transaksi lebih mudah diverifikasi.
+                Kode unik (Rp 100 – Rp 1.999) otomatis kembali ke Saldo Akun Anda (kredit non-tunai) setelah pembayaran disetujui.
               </p>
             )}
           </div>
@@ -1600,7 +2114,12 @@ export function PricingPage({ onNavigate }: PricingPageProps) {
                       : 'border-zinc-200 dark:border-zinc-800'
                   }`}
                 >
-                  Midtrans (QRIS / VA)
+                  <div>Midtrans (QRIS / VA)</div>
+                  {midtransFeeBadge !== 'Gratis' && (
+                    <div className="text-[10px] font-normal text-zinc-500">
+                      Biaya: {midtransFeeBadge}
+                    </div>
+                  )}
                 </button>
                 <button
                   type="button"
@@ -1611,24 +2130,23 @@ export function PricingPage({ onNavigate }: PricingPageProps) {
                       : 'border-zinc-200 dark:border-zinc-800'
                   }`}
                 >
-                  Transfer Manual
+                  <div>Transfer Manual</div>
+                  <div className="text-[10px] font-normal text-zinc-500">Bank / QRIS</div>
                 </button>
               </div>
               {payMethodAddon === 'manual_transfer' && (
-                <div className="space-y-2 rounded-lg border border-zinc-200 bg-zinc-50 p-3 text-[11px] dark:border-zinc-800 dark:bg-zinc-950">
-                  <div>
-                    <strong>{pricing.manualBankName}</strong> ·{' '}
-                    <span className="font-mono">{pricing.manualBankAccount}</span> (a.n.{' '}
-                    {pricing.manualBankHolder})
-                  </div>
-                  <input
-                    type="text"
-                    value={manualRefAddon}
-                    onChange={(e) => setManualRefAddon(e.target.value)}
-                    placeholder="Nama pengirim / referensi transfer (opsional)"
-                    className="h-8 w-full rounded-md border border-zinc-200 bg-white px-2.5 text-xs dark:border-zinc-700 dark:bg-zinc-900"
-                  />
-                </div>
+                <ManualPaymentPanel
+                  pricing={pricing}
+                  selectedChannel={manualChannelAddon}
+                  onSelectChannel={setManualChannelAddon}
+                  finalPayableIdr={addonFinalPayable}
+                  transactionFeeIdr={addonCalc.transactionFeeIdr}
+                  transactionFeeRuleLabel={addonCalc.transactionFeeRuleLabel}
+                  qrisWaivedUnderThreshold={addonCalc.qrisWaivedUnderThreshold}
+                  manualReference={manualRefAddon}
+                  onManualReferenceChange={setManualRefAddon}
+                  referencePlaceholder="Nama pengirim / referensi transfer (opsional)"
+                />
               )}
             </div>
           )}
@@ -1637,7 +2155,7 @@ export function PricingPage({ onNavigate }: PricingPageProps) {
 
       {/* Modal Checkout Add-On Kuota Hapus Background */}
       <Modal
-        open={bgAddonModalOpen}
+        open={bgAddonModalOpen && exactConfirmKind !== 'bg_addon'}
         onClose={() => setBgAddonModalOpen(false)}
         title={`Beli Add-On Hapus Background +${bgAddonCalc.addonBgQuota} Kuota`}
         subtitle="Permanen (tidak hangus ganti bulan), bebas batas harian, dan otomatis terpakai saat kuota paket habis."
@@ -1653,8 +2171,11 @@ export function PricingPage({ onNavigate }: PricingPageProps) {
             </button>
             <button
               type="button"
-              disabled={submittingBgAddon}
-              onClick={handleConfirmBgAddonOrder}
+              disabled={
+                submittingBgAddon ||
+                (bgAddonFinalPayable > 0 && payMethodBgAddon === 'manual_transfer' && !manualChannelBgAddon)
+              }
+              onClick={handleBgAddonPrimaryClick}
               className="inline-flex h-9 items-center gap-1.5 rounded-lg bg-indigo-600 px-4 text-xs font-semibold text-white hover:bg-indigo-700 disabled:opacity-50"
             >
               {submittingBgAddon && <Loader2 className="h-3.5 w-3.5 animate-spin" />}
@@ -1663,7 +2184,9 @@ export function PricingPage({ onNavigate }: PricingPageProps) {
                   ? 'Bayar Lunas dengan Saldo'
                   : payMethodBgAddon === 'midtrans'
                     ? 'Bayar via Midtrans'
-                    : 'Buat Pesanan Add-On'}
+                    : !manualChannelBgAddon
+                      ? 'Pilih Tujuan Transfer Dulu'
+                      : 'Buat Pesanan'}
               </span>
             </button>
           </>
@@ -1715,9 +2238,23 @@ export function PricingPage({ onNavigate }: PricingPageProps) {
                 <span className="font-mono tabular-nums">-{formatIdr(bgAddonWalletUsed)}</span>
               </div>
             )}
+            {bgAddonCalc.transactionFeeIdr > 0 && (
+              <div className="flex justify-between text-zinc-700 dark:text-zinc-300">
+                <span>Biaya Transaksi ({bgAddonCalc.transactionFeeRuleLabel})</span>
+                <span className="font-mono tabular-nums">
+                  +{formatIdr(bgAddonCalc.transactionFeeIdr)}
+                </span>
+              </div>
+            )}
+            {bgAddonCalc.qrisWaivedUnderThreshold && (
+              <div className="flex justify-between text-emerald-700 dark:text-emerald-400">
+                <span>Biaya Transaksi QRIS</span>
+                <span className="font-semibold">Gratis (≤ Rp 499.999)</span>
+              </div>
+            )}
             {bgAddonCalc.uniqueCodeIdr > 0 && (
               <div className="flex justify-between text-amber-700 dark:text-amber-400">
-                <span>Kode Unik Pembayaran</span>
+                <span>Kode Unik Pembayaran (Kembali ke Saldo)</span>
                 <span className="font-mono tabular-nums">
                   +{formatIdr(bgAddonCalc.uniqueCodeIdr)}
                 </span>
@@ -1729,7 +2266,7 @@ export function PricingPage({ onNavigate }: PricingPageProps) {
             </div>
             {bgAddonCalc.uniqueCodeIdr > 0 && (
               <p className="text-[11px] text-zinc-500 dark:text-zinc-400">
-                Nominal mencakup kode unik 3–4 digit agar transaksi lebih mudah diverifikasi.
+                Kode unik (Rp 100 – Rp 1.999) otomatis kembali ke Saldo Akun Anda (kredit non-tunai) setelah pembayaran disetujui.
               </p>
             )}
           </div>
@@ -1746,7 +2283,12 @@ export function PricingPage({ onNavigate }: PricingPageProps) {
                       : 'border-zinc-200 dark:border-zinc-800'
                   }`}
                 >
-                  Midtrans (QRIS / VA)
+                  <div>Midtrans (QRIS / VA)</div>
+                  {midtransFeeBadge !== 'Gratis' && (
+                    <div className="text-[10px] font-normal text-zinc-500">
+                      Biaya: {midtransFeeBadge}
+                    </div>
+                  )}
                 </button>
                 <button
                   type="button"
@@ -1757,29 +2299,79 @@ export function PricingPage({ onNavigate }: PricingPageProps) {
                       : 'border-zinc-200 dark:border-zinc-800'
                   }`}
                 >
-                  Transfer Manual
+                  <div>Transfer Manual</div>
+                  <div className="text-[10px] font-normal text-zinc-500">Bank / QRIS</div>
                 </button>
               </div>
               {payMethodBgAddon === 'manual_transfer' && (
-                <div className="space-y-2 rounded-lg border border-zinc-200 bg-zinc-50 p-3 text-[11px] dark:border-zinc-800 dark:bg-zinc-950">
-                  <div>
-                    <strong>{pricing.manualBankName}</strong> ·{' '}
-                    <span className="font-mono">{pricing.manualBankAccount}</span> (a.n.{' '}
-                    {pricing.manualBankHolder})
-                  </div>
-                  <input
-                    type="text"
-                    value={manualRefBgAddon}
-                    onChange={(e) => setManualRefBgAddon(e.target.value)}
-                    placeholder="Nama pengirim / referensi transfer (opsional)"
-                    className="h-8 w-full rounded-md border border-zinc-200 bg-white px-2.5 text-xs dark:border-zinc-700 dark:bg-zinc-900"
-                  />
-                </div>
+                <ManualPaymentPanel
+                  pricing={pricing}
+                  selectedChannel={manualChannelBgAddon}
+                  onSelectChannel={setManualChannelBgAddon}
+                  finalPayableIdr={bgAddonFinalPayable}
+                  transactionFeeIdr={bgAddonCalc.transactionFeeIdr}
+                  transactionFeeRuleLabel={bgAddonCalc.transactionFeeRuleLabel}
+                  qrisWaivedUnderThreshold={bgAddonCalc.qrisWaivedUnderThreshold}
+                  manualReference={manualRefBgAddon}
+                  onManualReferenceChange={setManualRefBgAddon}
+                  referencePlaceholder="Nama pengirim / referensi transfer (opsional)"
+                />
               )}
             </div>
           )}
         </div>
       </Modal>
+
+      {/* Popup Konfirmasi Profesional: Wajib Transfer Sama Persis Hingga Digit Terakhir */}
+      <ManualTransferExactConfirmModal
+        open={
+          (exactConfirmKind === 'sub' && Boolean(checkoutTier && subBreakdown)) ||
+          (exactConfirmKind === 'addon' && addonModalOpen) ||
+          (exactConfirmKind === 'bg_addon' && bgAddonModalOpen)
+        }
+        itemLabel={
+          exactConfirmKind === 'sub'
+            ? `Paket ${checkoutTier === 'institution' ? 'Instansi / Percetakan' : 'Pro'} (${cycle === 'yearly' ? 'Tahunan' : 'Bulanan'})`
+            : exactConfirmKind === 'addon'
+              ? `Add-On Cloud +${formatMb(addonCalc.addonMb)}`
+              : `Add-On Hapus Background +${bgAddonCalc.addonBgQuota} Kuota`
+        }
+        channelLabel={
+          exactConfirmKind === 'sub'
+            ? resolveManualChannelLabel(manualChannelSub)
+            : exactConfirmKind === 'addon'
+              ? resolveManualChannelLabel(manualChannelAddon)
+              : resolveManualChannelLabel(manualChannelBgAddon)
+        }
+        finalPayableIdr={
+          exactConfirmKind === 'sub'
+            ? (subBreakdown?.finalPayableIdr ?? 0)
+            : exactConfirmKind === 'addon'
+              ? addonFinalPayable
+              : bgAddonFinalPayable
+        }
+        transactionFeeIdr={
+          exactConfirmKind === 'sub'
+            ? (subBreakdown?.transactionFeeIdr ?? 0)
+            : exactConfirmKind === 'addon'
+              ? addonCalc.transactionFeeIdr
+              : bgAddonCalc.transactionFeeIdr
+        }
+        uniqueCodeIdr={
+          exactConfirmKind === 'sub'
+            ? (subBreakdown?.uniqueCodeIdr ?? 0)
+            : exactConfirmKind === 'addon'
+              ? addonCalc.uniqueCodeIdr
+              : bgAddonCalc.uniqueCodeIdr
+        }
+        submitting={submittingSub || submittingAddon || submittingBgAddon}
+        onCancel={() => setExactConfirmKind(null)}
+        onConfirm={() => {
+          if (exactConfirmKind === 'sub') void handleConfirmSubOrder();
+          else if (exactConfirmKind === 'addon') void handleConfirmAddonOrder();
+          else if (exactConfirmKind === 'bg_addon') void handleConfirmBgAddonOrder();
+        }}
+      />
 
       {!user && (
         <div className="fixed right-4 bottom-4 z-20 sm:hidden">

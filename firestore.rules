@@ -56,7 +56,9 @@ service cloud.firestore {
         'proRenewalMonthlyPct', 'proRenewalYearlyPct', 'instRenewalMonthlyPct', 'instRenewalYearlyPct',
         'maxCombinedDiscountPct', 'referralNewUserDiscountPct', 'referralCommissionPct',
         'manualBankName', 'manualBankAccount', 'manualBankHolder', 'manualQrisNote',
-        'midtransEnabled',
+        'manualBanks', 'manualQrisEnabled', 'manualQrisLabel', 'manualQrisImageDataUrl',
+        'manualQrisFeeType', 'manualQrisFeeFixedIdr', 'manualQrisFeePercent',
+        'midtransEnabled', 'midtransFeeType', 'midtransFeeFixedIdr', 'midtransFeePercent',
         'freeTemplateCommissionIdr', 'freeTemplateMonthlyCapIdr',
         'paidTemplateCreatorSharePct', 'paidTemplateMinPriceIdr', 'paidTemplateMaxPriceIdr',
         'minCreatorPayoutIdr',
@@ -80,7 +82,17 @@ service cloud.firestore {
       (!('manualBankAccount' in data) || (data.manualBankAccount is string && data.manualBankAccount.size() <= 80)) &&
       (!('manualBankHolder' in data) || (data.manualBankHolder is string && data.manualBankHolder.size() <= 120)) &&
       (!('manualQrisNote' in data) || (data.manualQrisNote is string && data.manualQrisNote.size() <= 300)) &&
+      (!('manualBanks' in data) || (data.manualBanks is list && data.manualBanks.size() <= 15 && (data.manualBanks.size() == 0 || data.manualBanks[0] is map))) &&
+      (!('manualQrisEnabled' in data) || data.manualQrisEnabled is bool) &&
+      (!('manualQrisLabel' in data) || (data.manualQrisLabel is string && data.manualQrisLabel.size() <= 120)) &&
+      (!('manualQrisImageDataUrl' in data) || (data.manualQrisImageDataUrl is string && (data.manualQrisImageDataUrl == '' || (data.manualQrisImageDataUrl.size() >= 24 && data.manualQrisImageDataUrl.size() <= 450000 && data.manualQrisImageDataUrl[0:11] == 'data:image/')))) &&
+      (!('manualQrisFeeType' in data) || data.manualQrisFeeType in ['fixed', 'percent', 'combined']) &&
+      (!('manualQrisFeeFixedIdr' in data) || (data.manualQrisFeeFixedIdr is number && data.manualQrisFeeFixedIdr >= 0 && data.manualQrisFeeFixedIdr <= 1000000)) &&
+      (!('manualQrisFeePercent' in data) || (data.manualQrisFeePercent is number && data.manualQrisFeePercent >= 0 && data.manualQrisFeePercent <= 50)) &&
       (!('midtransEnabled' in data) || data.midtransEnabled is bool) &&
+      (!('midtransFeeType' in data) || data.midtransFeeType in ['fixed', 'percent', 'combined']) &&
+      (!('midtransFeeFixedIdr' in data) || (data.midtransFeeFixedIdr is number && data.midtransFeeFixedIdr >= 0 && data.midtransFeeFixedIdr <= 1000000)) &&
+      (!('midtransFeePercent' in data) || (data.midtransFeePercent is number && data.midtransFeePercent >= 0 && data.midtransFeePercent <= 50)) &&
       (!('freeTemplateCommissionIdr' in data) || (data.freeTemplateCommissionIdr is number && data.freeTemplateCommissionIdr >= 0 && data.freeTemplateCommissionIdr <= 50000)) &&
       (!('freeTemplateMonthlyCapIdr' in data) || (data.freeTemplateMonthlyCapIdr is number && data.freeTemplateMonthlyCapIdr >= 0 && data.freeTemplateMonthlyCapIdr <= 50000000)) &&
       (!('paidTemplateCreatorSharePct' in data) || (data.paidTemplateCreatorSharePct is number && data.paidTemplateCreatorSharePct >= 10 && data.paidTemplateCreatorSharePct <= 95)) &&
@@ -206,11 +218,12 @@ service cloud.firestore {
 
     function isValidWallet(data) {
       return data.keys().hasAll(['uid', 'balanceIdr', 'totalEarnedReferralIdr', 'totalTopupIdr', 'totalSpentIdr', 'updatedAt']) &&
-        data.keys().hasOnly(['uid', 'balanceIdr', 'totalEarnedReferralIdr', 'totalEarnedCreatorIdr', 'lastCommissionTemplateId', 'totalTopupIdr', 'totalSpentIdr', 'updatedAt']) &&
+        data.keys().hasOnly(['uid', 'balanceIdr', 'totalEarnedReferralIdr', 'totalEarnedCreatorIdr', 'totalReturnedUniqueCodeIdr', 'lastCommissionTemplateId', 'totalTopupIdr', 'totalSpentIdr', 'updatedAt']) &&
         isValidId(data.uid) &&
         data.balanceIdr is number && data.balanceIdr >= 0 &&
         data.totalEarnedReferralIdr is number && data.totalEarnedReferralIdr >= 0 &&
         (!('totalEarnedCreatorIdr' in data) || (data.totalEarnedCreatorIdr is number && data.totalEarnedCreatorIdr >= 0)) &&
+        (!('totalReturnedUniqueCodeIdr' in data) || (data.totalReturnedUniqueCodeIdr is number && data.totalReturnedUniqueCodeIdr >= 0)) &&
         (!('lastCommissionTemplateId' in data) || isValidId(data.lastCommissionTemplateId)) &&
         data.totalTopupIdr is number && data.totalTopupIdr >= 0 &&
         data.totalSpentIdr is number && data.totalSpentIdr >= 0 &&
@@ -224,7 +237,7 @@ service cloud.firestore {
         isValidId(data.uid) &&
         data.type in [
           'topup', 'referral_commission', 'creator_commission',
-          'creator_payout', 'creator_payout_refund',
+          'creator_payout', 'creator_payout_refund', 'unique_code_refund',
           'template_purchase', 'subscription_payment', 'addon_payment', 'admin_adjustment'
         ] &&
         data.amountIdr is number &&
@@ -273,8 +286,11 @@ service cloud.firestore {
         'id', 'uid', 'userEmail', 'userName', 'kind', 'targetTier', 'billingCycle',
         'addonMb', 'addonBgQuota', 'publicTemplateId', 'publicTemplateTitle', 'creatorUid',
         'baseAmountIdr', 'autoDiscountPct', 'couponCode',
-        'couponDiscountIdr', 'totalDiscountIdr', 'walletUsedIdr', 'uniqueCodeIdr', 'finalPayableIdr',
-        'method', 'status', 'paymentReference', 'adminNote',
+        'couponDiscountIdr', 'totalDiscountIdr', 'walletUsedIdr', 'uniqueCodeIdr',
+        'transactionFeeIdr', 'finalPayableIdr',
+        'method', 'manualChannelType', 'manualBankId', 'manualBankLabel',
+        'paymentProofDataUrl', 'paymentProofFileName', 'paymentProofUploadedAt',
+        'status', 'paymentReference', 'adminNote',
         'midtransTransactionStatus', 'midtransPaymentType', 'midtransVerifiedAt',
         'createdAt', 'updatedAt'
       ]) &&
@@ -298,8 +314,15 @@ service cloud.firestore {
       (!('totalDiscountIdr' in data) || (data.totalDiscountIdr is number && data.totalDiscountIdr >= 0)) &&
       data.walletUsedIdr is number && data.walletUsedIdr >= 0 &&
       (!('uniqueCodeIdr' in data) || (data.uniqueCodeIdr is number && data.uniqueCodeIdr >= 0 && data.uniqueCodeIdr <= 9999)) &&
+      (!('transactionFeeIdr' in data) || (data.transactionFeeIdr is number && data.transactionFeeIdr >= 0 && data.transactionFeeIdr <= 5000000)) &&
       data.finalPayableIdr is number && data.finalPayableIdr >= 0 &&
       data.method in ['midtrans', 'manual_transfer', 'wallet'] &&
+      (!('manualChannelType' in data) || data.manualChannelType in ['bank', 'qris']) &&
+      (!('manualBankId' in data) || (data.manualBankId is string && data.manualBankId.size() <= 80)) &&
+      (!('manualBankLabel' in data) || (data.manualBankLabel is string && data.manualBankLabel.size() <= 200)) &&
+      (!('paymentProofDataUrl' in data) || (data.paymentProofDataUrl is string && data.paymentProofDataUrl.size() >= 24 && data.paymentProofDataUrl.size() <= 550000 && data.paymentProofDataUrl[0:11] == 'data:image/')) &&
+      (!('paymentProofFileName' in data) || (data.paymentProofFileName is string && data.paymentProofFileName.size() <= 160)) &&
+      (!('paymentProofUploadedAt' in data) || isValidIso(data.paymentProofUploadedAt)) &&
       data.status in ['pending', 'approved', 'rejected'] &&
       (!('paymentReference' in data) || (data.paymentReference is string && data.paymentReference.size() <= 200)) &&
       (!('adminNote' in data) || (data.adminNote is string && data.adminNote.size() <= 300)) &&
@@ -308,6 +331,12 @@ service cloud.firestore {
       (!('midtransVerifiedAt' in data) || isValidIso(data.midtransVerifiedAt)) &&
       isValidIso(data.createdAt) &&
       isValidIso(data.updatedAt);
+    }
+
+    function isValidNewPaymentUniqueCode(data) {
+      return !('uniqueCodeIdr' in data) ||
+        data.uniqueCodeIdr == 0 ||
+        (data.uniqueCodeIdr is number && data.uniqueCodeIdr >= 100 && data.uniqueCodeIdr <= 1999);
     }
 
     function isValidReferralRecord(data) {
@@ -940,6 +969,235 @@ service cloud.firestore {
         payload.template.isRemixLocked == true;
     }
 
+    function isValidPrintPriceProfile(data) {
+      return data.keys().hasAll([
+        'id', 'ownerId', 'name', 'description', 'isDefault',
+        'shopName', 'shopPhone', 'shopAddress', 'shopFooterNote',
+        'minOrderIdr', 'roundingStepIdr', 'roundingMode', 'wholesaleScope',
+        'paperTypes', 'printQualityOptions', 'nupOptions',
+        'coverOptions', 'finishingOptions', 'cuttingOptions', 'editServiceOptions',
+        'wholesaleTiers', 'colorSettings', 'createdAt', 'updatedAt'
+      ]) &&
+      data.keys().hasOnly([
+        'id', 'ownerId', 'name', 'description', 'isDefault',
+        'shopName', 'shopPhone', 'shopAddress', 'shopFooterNote',
+        'minOrderIdr', 'roundingStepIdr', 'roundingMode', 'wholesaleScope',
+        'paperTypes', 'printQualityOptions', 'nupOptions',
+        'coverOptions', 'finishingOptions', 'cuttingOptions', 'editServiceOptions',
+        'wholesaleTiers', 'colorSettings', 'createdAt', 'updatedAt'
+      ]) &&
+      isValidId(data.id) &&
+      isValidId(data.ownerId) &&
+      data.name is string && data.name.size() >= 1 && data.name.size() <= 80 &&
+      data.description is string && data.description.size() <= 240 &&
+      data.isDefault is bool &&
+      data.shopName is string && data.shopName.size() <= 120 &&
+      data.shopPhone is string && data.shopPhone.size() <= 40 &&
+      data.shopAddress is string && data.shopAddress.size() <= 240 &&
+      data.shopFooterNote is string && data.shopFooterNote.size() <= 300 &&
+      data.minOrderIdr is number && data.minOrderIdr >= 0 && data.minOrderIdr <= 100000000 &&
+      data.roundingStepIdr in [0, 500, 1000] &&
+      data.roundingMode in ['ceil', 'nearest'] &&
+      data.wholesaleScope in ['cart_total', 'per_file'] &&
+      data.paperTypes is list && data.paperTypes.size() <= 25 && (data.paperTypes.size() == 0 || data.paperTypes[0] is map) &&
+      data.printQualityOptions is list && data.printQualityOptions.size() <= 6 && (data.printQualityOptions.size() == 0 || data.printQualityOptions[0] is map) &&
+      data.nupOptions is list && data.nupOptions.size() <= 6 && (data.nupOptions.size() == 0 || data.nupOptions[0] is map) &&
+      data.coverOptions is list && data.coverOptions.size() <= 20 && (data.coverOptions.size() == 0 || data.coverOptions[0] is map) &&
+      data.finishingOptions is list && data.finishingOptions.size() <= 30 && (data.finishingOptions.size() == 0 || data.finishingOptions[0] is map) &&
+      data.cuttingOptions is list && data.cuttingOptions.size() <= 20 && (data.cuttingOptions.size() == 0 || data.cuttingOptions[0] is map) &&
+      data.editServiceOptions is list && data.editServiceOptions.size() <= 20 && (data.editServiceOptions.size() == 0 || data.editServiceOptions[0] is map) &&
+      data.wholesaleTiers is list && data.wholesaleTiers.size() <= 10 && (data.wholesaleTiers.size() == 0 || data.wholesaleTiers[0] is map) &&
+      data.colorSettings is map &&
+      data.colorSettings.keys().hasAll(['noiseThresholdPct', 'lowMaxPct', 'midMaxPct', 'rgbTolerance']) &&
+      data.colorSettings.keys().hasOnly(['noiseThresholdPct', 'lowMaxPct', 'midMaxPct', 'rgbTolerance']) &&
+      data.colorSettings.noiseThresholdPct is number && data.colorSettings.noiseThresholdPct >= 0 && data.colorSettings.noiseThresholdPct <= 5 &&
+      data.colorSettings.lowMaxPct is number && data.colorSettings.lowMaxPct >= 5 && data.colorSettings.lowMaxPct <= 80 &&
+      data.colorSettings.midMaxPct is number && data.colorSettings.midMaxPct >= 10 && data.colorSettings.midMaxPct <= 95 &&
+      data.colorSettings.rgbTolerance is number && data.colorSettings.rgbTolerance >= 4 && data.colorSettings.rgbTolerance <= 80 &&
+      isValidIso(data.createdAt) &&
+      isValidIso(data.updatedAt);
+    }
+
+    function isValidPrintQuoteRecord(data) {
+      return data.keys().hasAll([
+        'id', 'ownerId', 'quoteNumber', 'profileId', 'profileName',
+        'shopName', 'shopPhone', 'shopAddress', 'shopFooterNote',
+        'customerName', 'customerPhone', 'notes', 'status',
+        'items', 'orderExtras', 'totalSheets',
+        'printSubtotalIdr', 'servicesSubtotalIdr', 'orderExtrasSubtotalIdr',
+        'wholesaleDiscountPct', 'wholesaleDiscountIdr', 'minOrderAdjustmentIdr',
+        'roundingStepIdr', 'roundingAdjustmentIdr', 'grandTotalIdr',
+        'createdAt', 'updatedAt'
+      ]) &&
+      data.keys().hasOnly([
+        'id', 'ownerId', 'quoteNumber', 'profileId', 'profileName',
+        'shopName', 'shopPhone', 'shopAddress', 'shopFooterNote',
+        'customerName', 'customerPhone', 'notes', 'status',
+        'items', 'orderExtras', 'totalSheets',
+        'printSubtotalIdr', 'servicesSubtotalIdr', 'orderExtrasSubtotalIdr',
+        'wholesaleDiscountPct', 'wholesaleDiscountIdr', 'minOrderAdjustmentIdr',
+        'roundingStepIdr', 'roundingAdjustmentIdr', 'grandTotalIdr',
+        'customerId', 'customerType',
+        'expressEnabled', 'expressLabel', 'expressFeeIdr',
+        'manualDiscountType', 'manualDiscountValue', 'manualDiscountIdr', 'manualDiscountNote',
+        'ppnEnabled', 'ppnRatePct', 'ppnAmountIdr',
+        'paymentStatus', 'paymentMethod', 'paidAmountIdr', 'remainingBalanceIdr', 'estimatedFinishAt',
+        'estimatedCogsIdr', 'estimatedProfitIdr',
+        'createdAt', 'updatedAt'
+      ]) &&
+      isValidId(data.id) &&
+      isValidId(data.ownerId) &&
+      data.quoteNumber is string && data.quoteNumber.size() >= 3 && data.quoteNumber.size() <= 40 &&
+      isValidId(data.profileId) &&
+      data.profileName is string && data.profileName.size() >= 1 && data.profileName.size() <= 80 &&
+      data.shopName is string && data.shopName.size() <= 120 &&
+      data.shopPhone is string && data.shopPhone.size() <= 40 &&
+      data.shopAddress is string && data.shopAddress.size() <= 240 &&
+      data.shopFooterNote is string && data.shopFooterNote.size() <= 300 &&
+      data.customerName is string && data.customerName.size() <= 120 &&
+      data.customerPhone is string && data.customerPhone.size() <= 40 &&
+      data.notes is string && data.notes.size() <= 400 &&
+      data.status in ['quoted', 'processing', 'completed', 'cancelled'] &&
+      data.items is list && data.items.size() <= 30 && (data.items.size() == 0 || data.items[0] is map) &&
+      data.orderExtras is list && data.orderExtras.size() <= 20 && (data.orderExtras.size() == 0 || data.orderExtras[0] is map) &&
+      data.totalSheets is number && data.totalSheets >= 0 && data.totalSheets <= 1000000 &&
+      data.printSubtotalIdr is number && data.printSubtotalIdr >= 0 &&
+      data.servicesSubtotalIdr is number && data.servicesSubtotalIdr >= 0 &&
+      data.orderExtrasSubtotalIdr is number && data.orderExtrasSubtotalIdr >= 0 &&
+      data.wholesaleDiscountPct is number && data.wholesaleDiscountPct >= 0 && data.wholesaleDiscountPct <= 90 &&
+      data.wholesaleDiscountIdr is number && data.wholesaleDiscountIdr >= 0 &&
+      data.minOrderAdjustmentIdr is number && data.minOrderAdjustmentIdr >= 0 &&
+      data.roundingStepIdr in [0, 500, 1000] &&
+      data.roundingAdjustmentIdr is number && data.roundingAdjustmentIdr >= -10000 && data.roundingAdjustmentIdr <= 10000 &&
+      data.grandTotalIdr is number && data.grandTotalIdr >= 0 &&
+      (!('customerId' in data) || (data.customerId is string && data.customerId.size() <= 128)) &&
+      (!('customerType' in data) || data.customerType in ['umum', 'mahasiswa', 'reseller', 'instansi']) &&
+      (!('expressEnabled' in data) || data.expressEnabled is bool) &&
+      (!('expressLabel' in data) || (data.expressLabel is string && data.expressLabel.size() <= 80)) &&
+      (!('expressFeeIdr' in data) || (data.expressFeeIdr is number && data.expressFeeIdr >= 0)) &&
+      (!('manualDiscountType' in data) || data.manualDiscountType in ['none', 'fixed', 'percent']) &&
+      (!('manualDiscountValue' in data) || (data.manualDiscountValue is number && data.manualDiscountValue >= 0)) &&
+      (!('manualDiscountIdr' in data) || (data.manualDiscountIdr is number && data.manualDiscountIdr >= 0)) &&
+      (!('manualDiscountNote' in data) || (data.manualDiscountNote is string && data.manualDiscountNote.size() <= 160)) &&
+      (!('ppnEnabled' in data) || data.ppnEnabled is bool) &&
+      (!('ppnRatePct' in data) || (data.ppnRatePct is number && data.ppnRatePct >= 0 && data.ppnRatePct <= 30)) &&
+      (!('ppnAmountIdr' in data) || (data.ppnAmountIdr is number && data.ppnAmountIdr >= 0)) &&
+      (!('paymentStatus' in data) || data.paymentStatus in ['unpaid', 'dp', 'paid']) &&
+      (!('paymentMethod' in data) || data.paymentMethod in ['cash', 'qris', 'transfer']) &&
+      (!('paidAmountIdr' in data) || (data.paidAmountIdr is number && data.paidAmountIdr >= 0)) &&
+      (!('remainingBalanceIdr' in data) || (data.remainingBalanceIdr is number && data.remainingBalanceIdr >= 0)) &&
+      (!('estimatedFinishAt' in data) || (data.estimatedFinishAt is string && data.estimatedFinishAt.size() <= 64)) &&
+      (!('estimatedCogsIdr' in data) || (data.estimatedCogsIdr is number && data.estimatedCogsIdr >= 0)) &&
+      (!('estimatedProfitIdr' in data) || (data.estimatedProfitIdr is number && data.estimatedProfitIdr >= -1000000000)) &&
+      isValidIso(data.createdAt) &&
+      isValidIso(data.updatedAt);
+    }
+
+    function isValidPrintShopConfig(data) {
+      return data.keys().hasAll([
+        'id', 'ownerId', 'shopBankName', 'shopBankAccount', 'shopBankHolder',
+        'defaultThermalWidthMm', 'expressFeeType', 'expressFeeValue', 'expressLabel',
+        'ppnRatePct', 'ownerPinHash', 'ownerPinSalt', 'cogsConfig', 'packagePresets',
+        'createdAt', 'updatedAt'
+      ]) &&
+      data.keys().hasOnly([
+        'id', 'ownerId', 'shopLogoDataUrl', 'shopQrisDataUrl',
+        'shopBankName', 'shopBankAccount', 'shopBankHolder',
+        'defaultThermalWidthMm', 'expressFeeType', 'expressFeeValue', 'expressLabel',
+        'ppnRatePct', 'ownerPinHash', 'ownerPinSalt', 'cogsConfig', 'packagePresets',
+        'uiModeConfig', 'createdAt', 'updatedAt'
+      ]) &&
+      isValidId(data.id) &&
+      isValidId(data.ownerId) &&
+      (!('shopLogoDataUrl' in data) || (
+        data.shopLogoDataUrl is string &&
+        data.shopLogoDataUrl.size() <= 160000 &&
+        (data.shopLogoDataUrl == '' || data.shopLogoDataUrl.matches('^data:image/(png|jpeg|webp);base64,.*$'))
+      )) &&
+      (!('shopQrisDataUrl' in data) || (
+        data.shopQrisDataUrl is string &&
+        data.shopQrisDataUrl.size() <= 160000 &&
+        (data.shopQrisDataUrl == '' || data.shopQrisDataUrl.matches('^data:image/(png|jpeg|webp);base64,.*$'))
+      )) &&
+      data.shopBankName is string && data.shopBankName.size() <= 80 &&
+      data.shopBankAccount is string && data.shopBankAccount.size() <= 60 &&
+      data.shopBankHolder is string && data.shopBankHolder.size() <= 120 &&
+      data.defaultThermalWidthMm in [58, 80] &&
+      data.expressFeeType in ['percent', 'fixed'] &&
+      data.expressFeeValue is number && data.expressFeeValue >= 0 && data.expressFeeValue <= 10000000 &&
+      data.expressLabel is string && data.expressLabel.size() <= 80 &&
+      data.ppnRatePct is number && data.ppnRatePct >= 0 && data.ppnRatePct <= 30 &&
+      data.ownerPinHash is string && data.ownerPinHash.size() <= 128 &&
+      data.ownerPinSalt is string && data.ownerPinSalt.size() <= 64 &&
+      data.cogsConfig is map &&
+      data.cogsConfig.keys().hasAll([
+        'paperCostPerSheetIdr', 'inkCostBwIdr', 'inkCostLowIdr',
+        'inkCostMidIdr', 'inkCostHighIdr', 'serviceCostRatioPct'
+      ]) &&
+      data.cogsConfig.keys().hasOnly([
+        'paperCostPerSheetIdr', 'inkCostBwIdr', 'inkCostLowIdr',
+        'inkCostMidIdr', 'inkCostHighIdr', 'serviceCostRatioPct'
+      ]) &&
+      data.cogsConfig.paperCostPerSheetIdr is number && data.cogsConfig.paperCostPerSheetIdr >= 0 && data.cogsConfig.paperCostPerSheetIdr <= 500000 &&
+      data.cogsConfig.inkCostBwIdr is number && data.cogsConfig.inkCostBwIdr >= 0 && data.cogsConfig.inkCostBwIdr <= 500000 &&
+      data.cogsConfig.inkCostLowIdr is number && data.cogsConfig.inkCostLowIdr >= 0 && data.cogsConfig.inkCostLowIdr <= 500000 &&
+      data.cogsConfig.inkCostMidIdr is number && data.cogsConfig.inkCostMidIdr >= 0 && data.cogsConfig.inkCostMidIdr <= 500000 &&
+      data.cogsConfig.inkCostHighIdr is number && data.cogsConfig.inkCostHighIdr >= 0 && data.cogsConfig.inkCostHighIdr <= 500000 &&
+      data.cogsConfig.serviceCostRatioPct is number && data.cogsConfig.serviceCostRatioPct >= 0 && data.cogsConfig.serviceCostRatioPct <= 100 &&
+      data.packagePresets is list && data.packagePresets.size() <= 16 && (data.packagePresets.size() == 0 || data.packagePresets[0] is map) &&
+      (!('uiModeConfig' in data) || (
+        data.uiModeConfig is map &&
+        data.uiModeConfig.keys().hasAll(['mode', 'lockUiModeWithPin', 'customVisibility']) &&
+        data.uiModeConfig.keys().hasOnly(['mode', 'lockUiModeWithPin', 'customVisibility']) &&
+        data.uiModeConfig.mode in ['simple', 'full', 'custom'] &&
+        data.uiModeConfig.lockUiModeWithPin is bool &&
+        data.uiModeConfig.customVisibility is map &&
+        data.uiModeConfig.customVisibility.size() <= 40
+      )) &&
+      isValidIso(data.createdAt) &&
+      isValidIso(data.updatedAt);
+    }
+
+    function isValidPrintCustomer(data) {
+      return data.keys().hasAll([
+        'id', 'ownerId', 'name', 'phone', 'customerType',
+        'defaultProfileId', 'notes', 'totalOrders', 'totalSpentIdr',
+        'lastOrderAt', 'createdAt', 'updatedAt'
+      ]) &&
+      data.keys().hasOnly([
+        'id', 'ownerId', 'name', 'phone', 'customerType',
+        'defaultProfileId', 'notes', 'totalOrders', 'totalSpentIdr',
+        'lastOrderAt', 'createdAt', 'updatedAt'
+      ]) &&
+      isValidId(data.id) &&
+      isValidId(data.ownerId) &&
+      data.name is string && data.name.size() >= 1 && data.name.size() <= 120 &&
+      data.phone is string && data.phone.size() <= 40 &&
+      data.customerType in ['umum', 'mahasiswa', 'reseller', 'instansi'] &&
+      data.defaultProfileId is string && data.defaultProfileId.size() <= 128 &&
+      data.notes is string && data.notes.size() <= 300 &&
+      data.totalOrders is number && data.totalOrders >= 0 && data.totalOrders <= 1000000 &&
+      data.totalSpentIdr is number && data.totalSpentIdr >= 0 && data.totalSpentIdr <= 100000000000 &&
+      data.lastOrderAt is string && data.lastOrderAt.size() <= 64 &&
+      isValidIso(data.createdAt) &&
+      isValidIso(data.updatedAt);
+    }
+
+    function isValidPrintConversionUsage(data) {
+      return data.keys().hasAll([
+        'uid', 'dateKey', 'dailyCount', 'monthKey', 'monthlyCount', 'updatedAt'
+      ]) &&
+      data.keys().hasOnly([
+        'uid', 'dateKey', 'dailyCount', 'monthKey', 'monthlyCount', 'updatedAt'
+      ]) &&
+      isValidId(data.uid) &&
+      data.dateKey is string && data.dateKey.size() == 10 && data.dateKey.matches('^[0-9]{4}-[0-9]{2}-[0-9]{2}$') &&
+      data.dailyCount is number && data.dailyCount >= 0 && data.dailyCount <= 1000 &&
+      data.monthKey is string && data.monthKey.size() == 7 && data.monthKey.matches('^[0-9]{4}-[0-9]{2}$') &&
+      data.monthlyCount is number && data.monthlyCount >= 0 && data.monthlyCount <= 10000 &&
+      isValidIso(data.updatedAt);
+    }
+
     // --- Collection Rules ---
 
     match /appConfig/{docId} {
@@ -1169,6 +1427,7 @@ service cloud.firestore {
           isVerifiedOwner(uid) &&
           incoming().balanceIdr == 0 &&
           incoming().totalEarnedReferralIdr == 0 &&
+          (!('totalReturnedUniqueCodeIdr' in incoming()) || incoming().totalReturnedUniqueCodeIdr == 0) &&
           incoming().totalTopupIdr == 0 &&
           incoming().totalSpentIdr == 0
         )
@@ -1302,8 +1561,13 @@ service cloud.firestore {
       allow get: if isSignedIn() && isValidId(reqId) && (resource.data.uid == request.auth.uid || isAdmin());
       allow list: if isSignedIn() && (resource.data.uid == request.auth.uid || isAdmin());
       allow create: if isVerifiedUser() && isValidId(reqId) && isValidPaymentRequest(incoming()) &&
+        isValidNewPaymentUniqueCode(incoming()) &&
         incoming().id == reqId &&
         incoming().uid == request.auth.uid &&
+        (
+          incoming().method != 'manual_transfer' ||
+          ('manualChannelType' in incoming() && incoming().manualChannelType in ['bank', 'qris'])
+        ) &&
         (
           incoming().status == 'pending' ||
           (
@@ -1315,13 +1579,30 @@ service cloud.firestore {
           )
         );
       allow update: if isValidId(reqId) && isValidPaymentRequest(incoming()) && incoming().uid == existing().uid && (
-        isAdmin() ||
+        (
+          isAdmin() &&
+          (
+            existing().method != 'manual_transfer' ||
+            incoming().status != 'approved' ||
+            ('paymentProofDataUrl' in incoming() && incoming().paymentProofDataUrl is string && incoming().paymentProofDataUrl.size() >= 24)
+          )
+        ) ||
         (
           isVerifiedOwner(existing().uid) &&
           existing().method == 'midtrans' &&
           existing().status == 'pending' &&
           incoming().status == existing().status &&
           incoming().diff(existing()).affectedKeys().hasOnly(['midtransTransactionStatus', 'midtransPaymentType', 'midtransVerifiedAt', 'updatedAt'])
+        ) ||
+        (
+          isVerifiedOwner(existing().uid) &&
+          existing().method == 'manual_transfer' &&
+          existing().status == 'pending' &&
+          incoming().status == existing().status &&
+          'paymentProofDataUrl' in incoming() &&
+          incoming().paymentProofDataUrl is string &&
+          incoming().paymentProofDataUrl.size() >= 24 &&
+          incoming().diff(existing()).affectedKeys().hasOnly(['paymentProofDataUrl', 'paymentProofFileName', 'paymentProofUploadedAt', 'paymentReference', 'updatedAt'])
         )
       );
       allow delete: if isAdmin() && isValidId(reqId);
@@ -1394,6 +1675,95 @@ service cloud.firestore {
         incoming().diff(existing()).affectedKeys().hasOnly(['name', 'updatedAt']) &&
         (isVerifiedOwner(uid) || isAdmin());
       allow delete: if isValidId(bgId) && (isVerifiedOwner(uid) || isAdmin());
+    }
+
+    match /users/{uid}/printPriceProfiles/{profileId} {
+      allow get: if isSignedIn() && isValidId(profileId) && (request.auth.uid == uid || isAdmin());
+      allow list: if isSignedIn() && (request.auth.uid == uid || isAdmin());
+      allow create: if isValidId(profileId) && isValidPrintPriceProfile(incoming()) &&
+        incoming().id == profileId &&
+        incoming().ownerId == uid &&
+        (isVerifiedOwner(uid) || isAdmin());
+      allow update: if isValidId(profileId) && isValidPrintPriceProfile(incoming()) &&
+        incoming().id == existing().id &&
+        incoming().ownerId == existing().ownerId &&
+        incoming().createdAt == existing().createdAt &&
+        (isVerifiedOwner(uid) || isAdmin());
+      allow delete: if isValidId(profileId) && (isVerifiedOwner(uid) || isAdmin());
+    }
+
+    match /users/{uid}/printQuotes/{quoteId} {
+      allow get: if isSignedIn() && isValidId(quoteId) && (request.auth.uid == uid || isAdmin());
+      allow list: if isSignedIn() && (request.auth.uid == uid || isAdmin());
+      allow create: if isValidId(quoteId) && isValidPrintQuoteRecord(incoming()) &&
+        incoming().id == quoteId &&
+        incoming().ownerId == uid &&
+        (isVerifiedOwner(uid) || isAdmin());
+      allow update: if isValidId(quoteId) && isValidPrintQuoteRecord(incoming()) &&
+        incoming().id == existing().id &&
+        incoming().ownerId == existing().ownerId &&
+        incoming().createdAt == existing().createdAt &&
+        incoming().diff(existing()).affectedKeys().hasOnly([
+          'status', 'paymentStatus', 'paymentMethod', 'paidAmountIdr',
+          'remainingBalanceIdr', 'estimatedFinishAt', 'notes', 'updatedAt'
+        ]) &&
+        (isVerifiedOwner(uid) || isAdmin());
+      allow delete: if isValidId(quoteId) && (isVerifiedOwner(uid) || isAdmin());
+    }
+
+    match /users/{uid}/printShopConfig/{configId} {
+      allow get: if isSignedIn() && isValidId(configId) && (request.auth.uid == uid || isAdmin());
+      allow list: if isSignedIn() && (request.auth.uid == uid || isAdmin());
+      allow create: if isValidId(configId) && isValidPrintShopConfig(incoming()) &&
+        incoming().id == configId &&
+        incoming().ownerId == uid &&
+        (isVerifiedOwner(uid) || isAdmin());
+      allow update: if isValidId(configId) && isValidPrintShopConfig(incoming()) &&
+        incoming().id == existing().id &&
+        incoming().ownerId == existing().ownerId &&
+        incoming().createdAt == existing().createdAt &&
+        (isVerifiedOwner(uid) || isAdmin());
+      allow delete: if isValidId(configId) && (isVerifiedOwner(uid) || isAdmin());
+    }
+
+    match /users/{uid}/printCustomers/{customerId} {
+      allow get: if isSignedIn() && isValidId(customerId) && (request.auth.uid == uid || isAdmin());
+      allow list: if isSignedIn() && (request.auth.uid == uid || isAdmin());
+      allow create: if isValidId(customerId) && isValidPrintCustomer(incoming()) &&
+        incoming().id == customerId &&
+        incoming().ownerId == uid &&
+        (isVerifiedOwner(uid) || isAdmin());
+      allow update: if isValidId(customerId) && isValidPrintCustomer(incoming()) &&
+        incoming().id == existing().id &&
+        incoming().ownerId == existing().ownerId &&
+        incoming().createdAt == existing().createdAt &&
+        (isVerifiedOwner(uid) || isAdmin());
+      allow delete: if isValidId(customerId) && (isVerifiedOwner(uid) || isAdmin());
+    }
+
+    match /users/{uid}/printUsage/{usageId} {
+      allow get: if isSignedIn() && isValidId(usageId) && (request.auth.uid == uid || isAdmin());
+      allow list: if isSignedIn() && (request.auth.uid == uid || isAdmin());
+      allow create: if isValidId(usageId) &&
+        usageId == 'office_conversion' &&
+        isValidPrintConversionUsage(incoming()) &&
+        incoming().uid == uid &&
+        (isVerifiedOwner(uid) || isAdmin());
+      allow update: if isValidId(usageId) &&
+        usageId == 'office_conversion' &&
+        isValidPrintConversionUsage(incoming()) &&
+        incoming().uid == existing().uid &&
+        (
+          isAdmin() ||
+          (
+            isVerifiedOwner(uid) &&
+            incoming().dateKey >= existing().dateKey &&
+            incoming().monthKey >= existing().monthKey &&
+            (incoming().dateKey != existing().dateKey || incoming().dailyCount >= existing().dailyCount) &&
+            (incoming().monthKey != existing().monthKey || incoming().monthlyCount >= existing().monthlyCount)
+          )
+        );
+      allow delete: if isValidId(usageId) && isAdmin();
     }
 
     match /issuanceBatches/{batchId} {

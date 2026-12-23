@@ -300,6 +300,224 @@ export async function uploadPdfToDriveFolder(params: {
   };
 }
 
+export interface DriveDocxConversionResult {
+  pdfBlob: Blob;
+  pdfFileName: string;
+  driveTempFileId: string;
+  driveTempFileName: string;
+}
+
+const DOCX_TEMP_FOLDER_NAME = 'Konversi DOCX — myCertiCraft';
+let cachedDocxFolderId: string | null = null;
+
+async function getOrCreateDocxConversionFolder(
+  accessToken: string,
+  signal?: AbortSignal
+): Promise<string> {
+  if (cachedDocxFolderId) {
+    // Verify cached folder still exists and is not trashed
+    const checkRes = await fetch(
+      `https://www.googleapis.com/drive/v3/files/${encodeURIComponent(
+        cachedDocxFolderId
+      )}?fields=id,trashed`,
+      {
+        headers: { Authorization: `Bearer ${accessToken}` },
+        signal,
+      }
+    );
+    if (checkRes.ok) {
+      const info = (await checkRes.json()) as { id?: string; trashed?: boolean };
+      if (info.id && !info.trashed) {
+        return info.id;
+      }
+    } else if (checkRes.status === 401) {
+      await assertGoogleApiOk(checkRes, 'Google Drive (Cek Folder Konversi)');
+    }
+    cachedDocxFolderId = null;
+  }
+
+  const query = encodeURIComponent(
+    `mimeType='application/vnd.google-apps.folder' and name='${DOCX_TEMP_FOLDER_NAME.replace(
+      /'/g,
+      "\\'"
+    )}' and trashed=false`
+  );
+  const listRes = await fetch(
+    `https://www.googleapis.com/drive/v3/files?q=${query}&fields=files(id,name)&pageSize=1`,
+    {
+      headers: { Authorization: `Bearer ${accessToken}` },
+      signal,
+    }
+  );
+  await assertGoogleApiOk(listRes, 'Google Drive (Cari Folder Konversi)');
+  const listData = (await listRes.json()) as {
+    files?: Array<{ id: string; name: string }>;
+  };
+
+  if (listData.files?.[0]?.id) {
+    cachedDocxFolderId = listData.files[0].id;
+    return cachedDocxFolderId;
+  }
+
+  const created = await createDriveFolder(accessToken, DOCX_TEMP_FOLDER_NAME);
+  cachedDocxFolderId = created.id;
+  return created.id;
+}
+
+/**
+ * Mengonversi file .DOCX atau .PPTX ke .PDF secara otomatis melalui Google Drive API (izin minimal drive.file):
+ * 1. Mengunggah DOCX -> Google Docs atau PPTX -> Google Slides di folder aplikasi
+ * 2. Mengekspor dokumen tersebut menjadi PDF presisi siap pindai & siap cetak
+ * File sementara dicatat ID-nya agar dapat dibersihkan pengguna dengan konfirmasi eksplisit.
+ */
+export async function convertOfficeFileToPdfViaGoogleDrive(params: {
+  accessToken: string;
+  file: File;
+  kind: 'docx' | 'pptx';
+  signal?: AbortSignal;
+  onStage?: (stage: string) => void;
+}): Promise<DriveDocxConversionResult> {
+  const { accessToken, file, kind, signal, onStage } = params;
+  const labelUpper = kind.toUpperCase();
+
+  if (typeof navigator !== 'undefined' && navigator.onLine === false) {
+    throw new Error(
+      `Perangkat sedang offline. Konversi ${labelUpper} ke PDF memerlukan koneksi internet ke Google Drive. Silakan unggah file dalam format .PDF.`
+    );
+  }
+
+  onStage?.('Menyiapkan folder konversi Google Drive...');
+  const folderId = await getOrCreateDocxConversionFolder(accessToken, signal);
+
+  const extRegex = kind === 'pptx' ? /\.pptx$/i : /\.docx$/i;
+  const baseName = file.name.replace(extRegex, '').trim() || 'Dokumen';
+  const tempDocName = `[Temp] ${baseName}`.slice(0, 140);
+  const pdfFileName = `${baseName}.pdf`;
+
+  const targetGoogleMime =
+    kind === 'pptx'
+      ? 'application/vnd.google-apps.presentation'
+      : 'application/vnd.google-apps.document';
+  const sourceUploadMime =
+    kind === 'pptx'
+      ? 'application/vnd.openxmlformats-officedocument.presentationml.presentation'
+      : 'application/vnd.openxmlformats-officedocument.wordprocessingml.document';
+
+  onStage?.(`Mengunggah "${file.name}" (${labelUpper}) ke Google Drive untuk konversi...`);
+
+  const boundary = `mc_${kind}_${Date.now().toString(36)}_${Math.random().toString(36).slice(2, 8)}`;
+  const metadata = {
+    name: tempDocName,
+    mimeType: targetGoogleMime,
+    parents: [folderId],
+  };
+
+  const fileBytes = new Uint8Array(await file.arrayBuffer());
+  const headerPart = new TextEncoder().encode(
+    `--${boundary}\r\nContent-Type: application/json; charset=UTF-8\r\n\r\n${JSON.stringify(
+      metadata
+    )}\r\n--${boundary}\r\nContent-Type: ${sourceUploadMime}\r\n\r\n`
+  );
+  const footerPart = new TextEncoder().encode(`\r\n--${boundary}--`);
+
+  const multipartBody = new Uint8Array(
+    headerPart.length + fileBytes.length + footerPart.length
+  );
+  multipartBody.set(headerPart, 0);
+  multipartBody.set(fileBytes, headerPart.length);
+  multipartBody.set(footerPart, headerPart.length + fileBytes.length);
+
+  const uploadRes = await fetch(
+    'https://www.googleapis.com/upload/drive/v3/files?uploadType=multipart&fields=id,name',
+    {
+      method: 'POST',
+      headers: {
+        Authorization: `Bearer ${accessToken}`,
+        'Content-Type': `multipart/related; boundary=${boundary}`,
+      },
+      body: multipartBody,
+      signal,
+    }
+  );
+  await assertGoogleApiOk(uploadRes, `Google Drive (Konversi ${file.name})`);
+
+  const uploaded = (await uploadRes.json()) as { id: string; name?: string };
+  if (!uploaded?.id) {
+    throw new Error('Google Drive tidak mengembalikan ID file hasil konversi.');
+  }
+
+  onStage?.(`Mengekspor "${pdfFileName}" dari Google Drive...`);
+  const exportRes = await fetch(
+    `https://www.googleapis.com/drive/v3/files/${encodeURIComponent(
+      uploaded.id
+    )}/export?mimeType=application/pdf`,
+    {
+      headers: {
+        Authorization: `Bearer ${accessToken}`,
+      },
+      signal,
+    }
+  );
+  await assertGoogleApiOk(exportRes, `Google Drive (Ekspor PDF ${file.name})`);
+
+  const pdfBlob = await exportRes.blob();
+  if (!pdfBlob || pdfBlob.size === 0) {
+    throw new Error(
+      `Hasil ekspor PDF untuk "${file.name}" kosong. Pastikan dokumen ${labelUpper} valid lalu coba lagi atau unggah file .PDF.`
+    );
+  }
+
+  return {
+    pdfBlob,
+    pdfFileName,
+    driveTempFileId: uploaded.id,
+    driveTempFileName: uploaded.name || tempDocName,
+  };
+}
+
+export async function convertDocxToPdfViaGoogleDrive(params: {
+  accessToken: string;
+  file: File;
+  signal?: AbortSignal;
+  onStage?: (stage: string) => void;
+}): Promise<DriveDocxConversionResult> {
+  return convertOfficeFileToPdfViaGoogleDrive({ ...params, kind: 'docx' });
+}
+
+/**
+ * Menghapus file sementara hasil konversi DOCX dari Google Drive.
+ * WAJIB hanya dipanggil setelah pengguna menyetujui dialog konfirmasi eksplisit di UI.
+ */
+export async function deleteDriveTempFiles(
+  accessToken: string,
+  fileIds: string[]
+): Promise<{ deletedIds: string[]; failedIds: string[] }> {
+  const deletedIds: string[] = [];
+  const failedIds: string[] = [];
+
+  for (const id of fileIds) {
+    const res = await fetch(
+      `https://www.googleapis.com/drive/v3/files/${encodeURIComponent(id)}`,
+      {
+        method: 'DELETE',
+        headers: {
+          Authorization: `Bearer ${accessToken}`,
+        },
+      }
+    );
+
+    if (res.ok || res.status === 404) {
+      deletedIds.push(id);
+    } else if (res.status === 401) {
+      await assertGoogleApiOk(res, 'Google Drive (Hapus File Sementara)');
+    } else {
+      failedIds.push(id);
+    }
+  }
+
+  return { deletedIds, failedIds };
+}
+
 export function normalizeIndonesianWhatsAppNumber(rawPhone?: string): string {
   if (!rawPhone) return '';
   let digits = rawPhone.replace(/\D+/g, '');
