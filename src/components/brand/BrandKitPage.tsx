@@ -179,16 +179,16 @@ export function BrandKitPage({ onNavigate }: BrandKitPageProps) {
   };
 
   return (
-    <div className="flex min-h-screen flex-col bg-[#F6F6F4] text-zinc-900 dark:bg-[#0D1015] dark:text-zinc-100">
+    <div className="studio-page flex min-h-screen flex-col">
       <AppHeader currentPath="/brand-kit" onNavigate={onNavigate} />
 
-      <main className="mx-auto w-full max-w-6xl flex-1 px-4 py-8 sm:px-6 lg:px-8">
-        <div className="flex flex-col gap-3 border-b border-zinc-200 pb-5 sm:flex-row sm:items-end sm:justify-between dark:border-zinc-800">
-          <div>
-            <h1 className="text-2xl font-bold tracking-tight sm:text-3xl">
+      <main className="mx-auto w-full max-w-6xl flex-1 px-4 py-10 sm:px-6 sm:py-12 lg:px-8">
+        <div className="flex flex-col gap-5 border-b border-zinc-200/85 pb-8 sm:flex-row sm:items-end sm:justify-between dark:border-zinc-800/85">
+          <div className="max-w-2xl">
+            <h1 className="text-2xl font-bold tracking-[-0.025em] text-zinc-900 sm:text-[1.875rem] sm:leading-tight dark:text-zinc-50">
               Brand Kit Instansi &amp; Organisasi
             </h1>
-            <p className="mt-1 text-sm text-zinc-600 dark:text-zinc-400">
+            <p className="mt-2.5 text-sm leading-relaxed text-zinc-600 sm:text-[15px] dark:text-zinc-400">
               Simpan logo resmi, stempel, tanda tangan transparan, palet warna, dan pasangan font
               agar dapat disisipkan dalam 1 klik saat mendesain sertifikat.
             </p>
@@ -198,7 +198,7 @@ export function BrandKitPage({ onNavigate }: BrandKitPageProps) {
               type="button"
               disabled={saving}
               onClick={() => void handleSave()}
-              className="inline-flex h-10 shrink-0 items-center justify-center gap-2 rounded-lg bg-indigo-600 px-4 text-xs font-semibold text-white hover:bg-indigo-700 disabled:opacity-50"
+              className="inline-flex h-10 shrink-0 items-center justify-center gap-2 rounded-xl bg-indigo-600 px-5 text-[13px] font-semibold text-white transition-colors hover:bg-indigo-700 disabled:opacity-50"
             >
               {saving ? <Loader2 className="h-4 w-4 animate-spin" /> : <Save className="h-4 w-4" />}
               <span>{saving ? 'Menyimpan...' : 'Simpan Brand Kit'}</span>
@@ -207,50 +207,56 @@ export function BrandKitPage({ onNavigate }: BrandKitPageProps) {
         </div>
 
         {!user ? (
-          <div className="mt-8 flex flex-col items-center justify-center rounded-xl border border-dashed border-zinc-300 bg-white px-6 py-16 text-center dark:border-zinc-800 dark:bg-zinc-900">
-            <Palette className="h-9 w-9 text-indigo-600" />
-            <h2 className="mt-3 text-base font-semibold">Masuk untuk Mengelola Brand Kit</h2>
-            <p className="mt-1 max-w-md text-xs text-zinc-500">
+          <div className="mt-10 flex flex-col items-center justify-center rounded-2xl border border-dashed border-zinc-300 bg-white/80 px-6 py-20 text-center dark:border-zinc-800 dark:bg-[#131720]/60">
+            <Palette className="h-10 w-10 text-indigo-600 dark:text-indigo-400" />
+            <h2 className="mt-4 text-base font-semibold text-zinc-900 dark:text-zinc-100">
+              Masuk untuk Mengelola Brand Kit
+            </h2>
+            <p className="mt-1.5 max-w-md text-sm leading-relaxed text-zinc-500 dark:text-zinc-400">
               Brand Kit tersedia untuk akun paket Pro &amp; Instansi agar seluruh aset identitas
               organisasi Anda selalu konsisten di setiap sertifikat.
             </p>
             <button
               type="button"
               onClick={() => void signInWithGoogle()}
-              className="mt-5 inline-flex h-10 items-center gap-2 rounded-lg bg-indigo-600 px-5 text-xs font-semibold text-white hover:bg-indigo-700"
+              className="mt-6 inline-flex h-10 items-center gap-2 rounded-xl bg-indigo-600 px-5 text-[13px] font-semibold text-white transition-colors hover:bg-indigo-700"
             >
               <LogIn className="h-4 w-4" />
               <span>Masuk dengan Google</span>
             </button>
           </div>
         ) : !paidActive ? (
-          <div className="mt-8 flex flex-col items-center justify-center rounded-xl border border-indigo-200 bg-white px-6 py-14 text-center dark:border-indigo-900/60 dark:bg-zinc-900">
-            <Crown className="h-9 w-9 text-indigo-600 dark:text-indigo-400" />
-            <h2 className="mt-3 text-lg font-bold">Brand Kit Tersedia di Paket Pro &amp; Instansi</h2>
-            <p className="mt-1.5 max-w-md text-xs leading-relaxed text-zinc-600 dark:text-zinc-400">
+          <div className="studio-surface mt-10 flex flex-col items-center justify-center rounded-2xl border-indigo-200/80 px-6 py-16 text-center dark:border-indigo-900/60">
+            <Crown className="h-10 w-10 text-indigo-600 dark:text-indigo-400" />
+            <h2 className="mt-4 text-lg font-bold text-zinc-900 dark:text-zinc-50">
+              Brand Kit Tersedia di Paket Pro &amp; Instansi
+            </h2>
+            <p className="mt-2 max-w-md text-sm leading-relaxed text-zinc-600 dark:text-zinc-400">
               Simpan logo, stempel, tanda tangan transparan otomatis, warna resmi, dan font pilihan
               agar tidak perlu mengunggah ulang di setiap acara.
             </p>
             <button
               type="button"
               onClick={() => onNavigate('/paket')}
-              className="mt-5 h-10 rounded-lg bg-indigo-600 px-5 text-xs font-semibold text-white hover:bg-indigo-700"
+              className="mt-6 h-10 rounded-xl bg-indigo-600 px-5 text-[13px] font-semibold text-white transition-colors hover:bg-indigo-700"
             >
               Lihat Paket Pro &amp; Instansi
             </button>
           </div>
         ) : loading ? (
-          <div className="mt-10 flex justify-center py-12">
+          <div className="mt-12 flex justify-center py-12">
             <Loader2 className="h-7 w-7 animate-spin text-indigo-600" />
           </div>
         ) : (
-          <div className="mt-6 grid grid-cols-1 gap-6 lg:grid-cols-12">
+          <div className="mt-8 grid grid-cols-1 gap-6 lg:grid-cols-12">
             {/* Left: Colors & Typography */}
-            <section className="space-y-5 lg:col-span-5">
-              <div className="rounded-xl border border-zinc-200 bg-white p-5 dark:border-zinc-800 dark:bg-zinc-900">
-                <h2 className="text-sm font-semibold">Identitas &amp; Palet Warna Resmi</h2>
-                <div className="mt-4 space-y-4 text-xs">
-                  <label className="block space-y-1">
+            <section className="space-y-6 lg:col-span-5">
+              <div className="studio-surface rounded-2xl p-6">
+                <h2 className="text-[15px] font-bold tracking-[-0.01em] text-zinc-900 dark:text-zinc-50">
+                  Identitas &amp; Palet Warna Resmi
+                </h2>
+                <div className="mt-5 space-y-4 text-[13px]">
+                  <label className="block space-y-1.5">
                     <span className="font-medium text-zinc-700 dark:text-zinc-300">
                       Nama Instansi / Organisasi
                     </span>
@@ -259,11 +265,11 @@ export function BrandKitPage({ onNavigate }: BrandKitPageProps) {
                       value={orgName}
                       onChange={(e) => setOrgName(e.target.value)}
                       placeholder="Contoh: Universitas Nusantara / PT Kreasi Digital"
-                      className="h-9 w-full rounded-lg border border-zinc-200 bg-white px-3 dark:border-zinc-700 dark:bg-zinc-950"
+                      className="h-10 w-full rounded-xl border border-zinc-200/90 bg-white px-3.5 text-sm focus:border-indigo-500 focus:outline-none dark:border-zinc-700 dark:bg-zinc-950"
                     />
                   </label>
 
-                  <div className="grid grid-cols-3 gap-2.5">
+                  <div className="grid grid-cols-3 gap-3">
                     {(
                       [
                         ['Warna Utama', primaryColor, setPrimaryColor],
@@ -271,32 +277,32 @@ export function BrandKitPage({ onNavigate }: BrandKitPageProps) {
                         ['Warna Aksen', accentColor, setAccentColor],
                       ] as const
                     ).map(([label, val, setter]) => (
-                      <label key={label} className="block space-y-1">
-                        <span className="text-[11px] font-medium text-zinc-600 dark:text-zinc-400">
+                      <label key={label} className="block space-y-1.5">
+                        <span className="text-xs font-medium text-zinc-600 dark:text-zinc-400">
                           {label}
                         </span>
-                        <div className="flex items-center gap-1.5 rounded-lg border border-zinc-200 p-1.5 dark:border-zinc-700">
+                        <div className="flex h-10 items-center gap-2 rounded-xl border border-zinc-200/90 px-2 dark:border-zinc-700">
                           <input
                             type="color"
                             value={val}
                             onChange={(e) => setter(e.target.value)}
                             className="h-6 w-7 cursor-pointer rounded border-0 bg-transparent p-0"
                           />
-                          <span className="font-mono text-[11px] uppercase">{val}</span>
+                          <span className="font-mono text-xs uppercase">{val}</span>
                         </div>
                       </label>
                     ))}
                   </div>
 
-                  <div className="grid grid-cols-1 gap-3 sm:grid-cols-2">
-                    <label className="block space-y-1">
+                  <div className="grid grid-cols-1 gap-3.5 sm:grid-cols-2">
+                    <label className="block space-y-1.5">
                       <span className="font-medium text-zinc-700 dark:text-zinc-300">
                         Font Judul (Heading)
                       </span>
                       <select
                         value={headingFont}
                         onChange={(e) => setHeadingFont(e.target.value)}
-                        className="h-9 w-full rounded-lg border border-zinc-200 bg-white px-2.5 text-xs dark:border-zinc-700 dark:bg-zinc-950"
+                        className="h-10 w-full rounded-xl border border-zinc-200/90 bg-white px-3 text-[13px] focus:border-indigo-500 focus:outline-none dark:border-zinc-700 dark:bg-zinc-950"
                       >
                         {FONT_OPTIONS.map((f) => (
                           <option key={f} value={f}>
@@ -305,14 +311,14 @@ export function BrandKitPage({ onNavigate }: BrandKitPageProps) {
                         ))}
                       </select>
                     </label>
-                    <label className="block space-y-1">
+                    <label className="block space-y-1.5">
                       <span className="font-medium text-zinc-700 dark:text-zinc-300">
                         Font Isi (Body)
                       </span>
                       <select
                         value={bodyFont}
                         onChange={(e) => setBodyFont(e.target.value)}
-                        className="h-9 w-full rounded-lg border border-zinc-200 bg-white px-2.5 text-xs dark:border-zinc-700 dark:bg-zinc-950"
+                        className="h-10 w-full rounded-xl border border-zinc-200/90 bg-white px-3 text-[13px] focus:border-indigo-500 focus:outline-none dark:border-zinc-700 dark:bg-zinc-950"
                       >
                         {FONT_OPTIONS.map((f) => (
                           <option key={f} value={f}>
@@ -326,9 +332,11 @@ export function BrandKitPage({ onNavigate }: BrandKitPageProps) {
               </div>
 
               {/* Upload Asset Box */}
-              <div className="rounded-xl border border-zinc-200 bg-white p-5 dark:border-zinc-800 dark:bg-zinc-900">
-                <h2 className="text-sm font-semibold">Unggah Aset Visual</h2>
-                <p className="mt-0.5 text-xs text-zinc-500">
+              <div className="studio-surface rounded-2xl p-6">
+                <h2 className="text-[15px] font-bold tracking-[-0.01em] text-zinc-900 dark:text-zinc-50">
+                  Unggah Aset Visual
+                </h2>
+                <p className="mt-1 text-[13px] text-zinc-500">
                   Logo, stempel, atau foto tanda tangan (bisa otomatis hapus latar putih).
                 </p>
 

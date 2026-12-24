@@ -856,17 +856,17 @@ export function PricingPage({ onNavigate }: PricingPageProps) {
   );
 
   return (
-    <div className="min-h-screen bg-[#F6F6F4] text-zinc-900 dark:bg-[#0D1015] dark:text-zinc-100">
+    <div className="studio-page min-h-screen">
       <AppHeader currentPath="/paket" onNavigate={onNavigate} />
 
-      <main className="mx-auto max-w-7xl px-4 py-8 sm:px-6 lg:px-8">
+      <main className="mx-auto max-w-7xl px-4 py-10 sm:px-6 sm:py-12 lg:px-8">
         {/* Header + Cycle Toggle */}
-        <section className="flex flex-col gap-5 border-b border-zinc-200 pb-6 lg:flex-row lg:items-end lg:justify-between dark:border-zinc-800">
+        <section className="flex flex-col gap-6 border-b border-zinc-200/85 pb-8 lg:flex-row lg:items-end lg:justify-between dark:border-zinc-800/85">
           <div className="max-w-2xl">
-            <h1 className="text-2xl font-bold tracking-tight sm:text-3xl [text-wrap:balance]">
+            <h1 className="text-2xl font-bold tracking-[-0.025em] text-zinc-900 sm:text-[1.875rem] sm:leading-tight dark:text-zinc-50">
               Paket Langganan &amp; Add-On Cloud myCertiCraft
             </h1>
-            <p className="mt-2 text-sm leading-relaxed text-zinc-600 dark:text-zinc-400">
+            <p className="mt-2.5 text-sm leading-relaxed text-zinc-600 sm:text-[15px] dark:text-zinc-400">
               Satu langganan untuk seluruh ekosistem myCertiCraft: Studio Sertifikat 300 DPI,
               Generator Kalender, Layout Pas Foto AI, serta Kalkulator Cetak &amp; Kasir Percetakan
               (POS) lengkap dengan QR Verifikasi, Ruang Tim, dan Cloud permanen.
@@ -874,13 +874,13 @@ export function PricingPage({ onNavigate }: PricingPageProps) {
           </div>
 
           {/* Billing Cycle Segmented Control */}
-          <div className="inline-flex h-11 max-w-full self-start items-center rounded-xl border border-zinc-200 bg-white p-1 dark:border-zinc-800 dark:bg-zinc-900">
+          <div className="inline-flex h-11 max-w-full self-start items-center rounded-xl border border-zinc-200/85 bg-zinc-200/50 p-1 dark:border-zinc-800 dark:bg-zinc-900/90">
             <button
               type="button"
               onClick={() => setCycle('monthly')}
-              className={`h-9 rounded-lg px-4 text-xs font-semibold transition-colors ${
+              className={`h-9 rounded-lg px-4 text-[13px] font-semibold transition-all ${
                 cycle === 'monthly'
-                  ? 'bg-indigo-600 text-white'
+                  ? 'bg-indigo-600 text-white shadow-xs'
                   : 'text-zinc-600 hover:text-zinc-900 dark:text-zinc-400 dark:hover:text-zinc-100'
               }`}
             >
@@ -889,15 +889,15 @@ export function PricingPage({ onNavigate }: PricingPageProps) {
             <button
               type="button"
               onClick={() => setCycle('yearly')}
-              className={`inline-flex h-9 items-center gap-1.5 rounded-lg px-4 text-xs font-semibold transition-colors ${
+              className={`inline-flex h-9 items-center gap-1.5 rounded-lg px-4 text-[13px] font-semibold transition-all ${
                 cycle === 'yearly'
-                  ? 'bg-indigo-600 text-white'
+                  ? 'bg-indigo-600 text-white shadow-xs'
                   : 'text-zinc-600 hover:text-zinc-900 dark:text-zinc-400 dark:hover:text-zinc-100'
               }`}
             >
               <span>Tahunan</span>
               <span
-                className={`text-[10px] font-bold ${
+                className={`text-[11px] font-bold ${
                   cycle === 'yearly' ? 'text-indigo-100' : 'text-emerald-600 dark:text-emerald-400'
                 }`}
               >
@@ -909,8 +909,8 @@ export function PricingPage({ onNavigate }: PricingPageProps) {
 
         {/* Active Account Status Bar */}
         {user && (
-          <section className="mt-5 flex flex-wrap items-center justify-between gap-4 rounded-xl border border-zinc-200 bg-white px-5 py-3.5 text-xs dark:border-zinc-800 dark:bg-zinc-900">
-            <div className="flex flex-wrap items-center gap-x-4 gap-y-1">
+          <section className="studio-surface mt-7 flex flex-wrap items-center justify-between gap-4 rounded-2xl px-6 py-4 text-[13px]">
+            <div className="flex flex-wrap items-center gap-x-5 gap-y-1.5">
               <span>
                 Status paket saat ini:{' '}
                 <strong className="font-semibold text-indigo-600 dark:text-indigo-400">
@@ -950,7 +950,7 @@ export function PricingPage({ onNavigate }: PricingPageProps) {
               )}
             </div>
 
-            <div className="flex items-center gap-3">
+            <div className="flex items-center gap-4">
               <span className="text-zinc-500 dark:text-zinc-400">
                 Saldo Akun:{' '}
                 <strong className="font-mono text-zinc-900 tabular-nums dark:text-zinc-100">
@@ -960,7 +960,7 @@ export function PricingPage({ onNavigate }: PricingPageProps) {
               <button
                 type="button"
                 onClick={() => onNavigate('/dompet')}
-                className="font-semibold text-indigo-600 hover:underline dark:text-indigo-400"
+                className="font-semibold text-indigo-600 transition-colors hover:text-indigo-700 hover:underline dark:text-indigo-400"
               >
                 Top-Up / Referral →
               </button>
@@ -969,12 +969,12 @@ export function PricingPage({ onNavigate }: PricingPageProps) {
         )}
 
         {/* 3 Tier Cards */}
-        <section className="mt-6 grid grid-cols-1 gap-5 lg:grid-cols-3">
+        <section className="mt-8 grid grid-cols-1 gap-6 lg:grid-cols-3">
           {/* Gratis */}
-          <div className="flex flex-col justify-between rounded-xl border border-zinc-200 bg-white p-6 dark:border-zinc-800 dark:bg-zinc-900">
+          <div className="studio-surface flex flex-col justify-between rounded-2xl p-6 sm:p-7">
             <div>
-              <div className="text-sm font-semibold text-zinc-900 dark:text-zinc-100">Gratis</div>
-              <p className="mt-1 text-xs text-zinc-500 dark:text-zinc-400">
+              <div className="text-base font-bold text-zinc-900 dark:text-zinc-50">Gratis</div>
+              <p className="mt-1.5 text-[13px] leading-relaxed text-zinc-500 dark:text-zinc-400">
                 Ideal untuk mencoba desain 300 DPI, Kalender, Pas Foto, dan Kalkulator Cetak ringkas.
               </p>
               <div className="mt-5 flex items-baseline gap-1">
@@ -1036,26 +1036,26 @@ export function PricingPage({ onNavigate }: PricingPageProps) {
 
             <button
               type="button"
-              onClick={() => onNavigate('/')}
-              className="mt-6 h-10 w-full rounded-lg border border-zinc-200 bg-zinc-50 text-xs font-semibold text-zinc-800 hover:bg-zinc-100 dark:border-zinc-700 dark:bg-zinc-800 dark:text-zinc-100"
+              onClick={() => onNavigate('/studio')}
+              className="mt-7 h-10 w-full rounded-xl border border-zinc-200/90 bg-zinc-50 text-[13px] font-semibold text-zinc-800 transition-colors hover:bg-zinc-100 dark:border-zinc-700 dark:bg-zinc-800 dark:text-zinc-100 dark:hover:bg-zinc-700"
             >
               {effectiveTier === 'free' ? 'Paket Aktif Saat Ini' : 'Kembali ke Studio'}
             </button>
           </div>
 
           {/* Pro (Individu) */}
-          <div className="relative flex flex-col justify-between rounded-xl border-2 border-indigo-600 bg-white p-6 dark:border-indigo-500 dark:bg-zinc-900">
+          <div className="relative flex flex-col justify-between rounded-2xl border-2 border-indigo-600 bg-white p-6 shadow-[0_14px_34px_-16px_rgba(79,70,229,0.22)] sm:p-7 dark:border-indigo-500 dark:bg-[#131720] dark:shadow-[0_14px_34px_-16px_rgba(79,70,229,0.35)]">
             <div>
               <div className="flex items-center justify-between gap-2">
-                <div className="flex items-center gap-1.5 text-sm font-bold text-zinc-900 dark:text-zinc-100">
+                <div className="flex items-center gap-2 text-base font-bold text-zinc-900 dark:text-zinc-50">
                   <Crown className="h-4 w-4 text-indigo-600 dark:text-indigo-400" />
                   <span>Pro (Individu)</span>
                 </div>
-                <span className="text-[11px] font-semibold text-indigo-600 dark:text-indigo-400">
+                <span className="text-xs font-semibold text-indigo-600 dark:text-indigo-400">
                   Paling Populer
                 </span>
               </div>
-              <p className="mt-1 text-xs text-zinc-500 dark:text-zinc-400">
+              <p className="mt-1.5 text-[13px] leading-relaxed text-zinc-500 dark:text-zinc-400">
                 Untuk panitia acara, guru, desainer lepas, &amp; usaha fotokopi/cetak harian.
               </p>
 
@@ -1166,20 +1166,20 @@ export function PricingPage({ onNavigate }: PricingPageProps) {
             <button
               type="button"
               onClick={() => handleOpenCheckout('pro')}
-              className="mt-6 h-10 w-full rounded-lg bg-indigo-600 text-xs font-semibold text-white transition-colors hover:bg-indigo-700"
+              className="mt-7 h-10 w-full rounded-xl bg-indigo-600 text-[13px] font-semibold text-white transition-colors hover:bg-indigo-700"
             >
               {effectiveTier === 'pro' ? 'Perpanjang Paket Pro' : 'Pilih Paket Pro'}
             </button>
           </div>
 
           {/* Instansi / Percetakan */}
-          <div className="flex flex-col justify-between rounded-xl border border-zinc-200 bg-white p-6 dark:border-zinc-800 dark:bg-zinc-900">
+          <div className="studio-surface flex flex-col justify-between rounded-2xl p-6 sm:p-7">
             <div>
-              <div className="flex items-center gap-1.5 text-sm font-bold text-zinc-900 dark:text-zinc-100">
+              <div className="flex items-center gap-2 text-base font-bold text-zinc-900 dark:text-zinc-50">
                 <Building2 className="h-4 w-4 text-indigo-600 dark:text-indigo-400" />
                 <span>Instansi / Percetakan</span>
               </div>
-              <p className="mt-1 text-xs text-zinc-500 dark:text-zinc-400">
+              <p className="mt-1.5 text-[13px] leading-relaxed text-zinc-500 dark:text-zinc-400">
                 Untuk kampus, sekolah, lembaga pelatihan, perusahaan, &amp; percetakan skala usaha.
               </p>
 
@@ -1287,7 +1287,7 @@ export function PricingPage({ onNavigate }: PricingPageProps) {
             <button
               type="button"
               onClick={() => handleOpenCheckout('institution')}
-              className="mt-6 h-10 w-full rounded-lg bg-zinc-900 text-xs font-semibold text-white transition-colors hover:bg-zinc-800 dark:bg-zinc-100 dark:text-zinc-900 dark:hover:bg-zinc-200"
+              className="mt-7 h-10 w-full rounded-xl bg-zinc-900 text-[13px] font-semibold text-white transition-colors hover:bg-zinc-800 dark:bg-zinc-100 dark:text-zinc-900 dark:hover:bg-zinc-200"
             >
               {effectiveTier === 'institution'
                 ? 'Perpanjang Paket Instansi'
@@ -1297,29 +1297,29 @@ export function PricingPage({ onNavigate }: PricingPageProps) {
         </section>
 
         {/* Activation Voucher + Permanent Cloud Storage Add-On */}
-        <section className="mt-8 grid grid-cols-1 gap-6 lg:grid-cols-12">
+        <section className="mt-10 grid grid-cols-1 gap-6 lg:grid-cols-12">
           {/* Voucher Aktivasi */}
-          <div className="rounded-xl border border-zinc-200 bg-white p-6 lg:col-span-5 dark:border-zinc-800 dark:bg-zinc-900">
-            <div className="flex items-center gap-2 text-sm font-bold">
+          <div className="studio-surface rounded-2xl p-6 sm:p-7 lg:col-span-5">
+            <div className="flex items-center gap-2 text-[15px] font-bold text-zinc-900 dark:text-zinc-50">
               <Ticket className="h-4 w-4 text-indigo-600 dark:text-indigo-400" />
               <span>Punya Kode Voucher Aktivasi?</span>
             </div>
-            <p className="mt-1.5 text-xs leading-relaxed text-zinc-500 dark:text-zinc-400">
+            <p className="mt-2 text-[13px] leading-relaxed text-zinc-500 dark:text-zinc-400">
               Masukkan kode voucher dari Admin atau mitra resmi untuk langsung mengaktifkan paket
               Pro atau Instansi secara instan.
             </p>
-            <form onSubmit={handleRedeemVoucher} className="mt-4 flex gap-2">
+            <form onSubmit={handleRedeemVoucher} className="mt-5 flex gap-2.5">
               <input
                 type="text"
                 value={voucherCode}
                 onChange={(e) => setVoucherCode(e.target.value.toUpperCase())}
                 placeholder="Contoh: PRO-8X2K9M"
-                className="h-10 min-w-0 flex-1 rounded-lg border border-zinc-200 bg-white px-3 font-mono text-xs uppercase focus:border-indigo-500 focus:outline-none dark:border-zinc-700 dark:bg-zinc-950"
+                className="h-10 min-w-0 flex-1 rounded-xl border border-zinc-200/90 bg-white px-3.5 font-mono text-xs uppercase transition-colors focus:border-indigo-500 focus:outline-none dark:border-zinc-700 dark:bg-zinc-950"
               />
               <button
                 type="submit"
                 disabled={redeemingVoucher || !voucherCode.trim()}
-                className="inline-flex h-10 items-center justify-center rounded-lg bg-indigo-600 px-4 text-xs font-semibold text-white hover:bg-indigo-700 disabled:opacity-50"
+                className="inline-flex h-10 items-center justify-center rounded-xl bg-indigo-600 px-5 text-[13px] font-semibold text-white transition-colors hover:bg-indigo-700 disabled:opacity-50"
               >
                 {redeemingVoucher ? <Loader2 className="h-4 w-4 animate-spin" /> : 'Tukar'}
               </button>
@@ -1327,17 +1327,17 @@ export function PricingPage({ onNavigate }: PricingPageProps) {
           </div>
 
           {/* Add-On Kuota Penyimpanan Cloud Permanen (Pro & Instansi) */}
-          <div className="rounded-xl border border-zinc-200 bg-white p-6 lg:col-span-7 dark:border-zinc-800 dark:bg-zinc-900">
+          <div className="studio-surface rounded-2xl p-6 sm:p-7 lg:col-span-7">
             <div className="flex flex-wrap items-center justify-between gap-2">
-              <div className="flex items-center gap-2 text-sm font-bold">
+              <div className="flex items-center gap-2 text-[15px] font-bold text-zinc-900 dark:text-zinc-50">
                 <HardDrive className="h-4 w-4 text-indigo-600 dark:text-indigo-400" />
                 <span>Add-On Kuota Penyimpanan Cloud Permanen</span>
               </div>
-              <span className="text-[11px] font-semibold text-indigo-600 dark:text-indigo-400">
+              <span className="text-xs font-semibold text-indigo-600 dark:text-indigo-400">
                 Khusus Pro &amp; Instansi
               </span>
             </div>
-            <p className="mt-1.5 text-xs leading-relaxed text-zinc-500 dark:text-zinc-400">
+            <p className="mt-2 text-[13px] leading-relaxed text-zinc-500 dark:text-zinc-400">
               Sekali beli berlaku <strong>permanen selama paket Pro atau Instansi aktif</strong>.
               Pilih paket blok cepat hemat atau geser slider bebas kelipatan 1 MB (
               {formatIdr(pricing.addonPricePerMbIdr)}/MB).
@@ -1438,13 +1438,13 @@ export function PricingPage({ onNavigate }: PricingPageProps) {
         </section>
 
         {/* Add-On Kuota Hapus Background Pas Foto (Permanen) */}
-        <section className="mt-6 rounded-xl border border-zinc-200 bg-white p-6 dark:border-zinc-800 dark:bg-zinc-900">
+        <section className="studio-surface mt-6 rounded-2xl p-6 sm:p-7">
           <div className="flex flex-wrap items-center justify-between gap-2">
-            <div className="flex items-center gap-2 text-sm font-bold">
+            <div className="flex items-center gap-2 text-[15px] font-bold text-zinc-900 dark:text-zinc-50">
               <Eraser className="h-4 w-4 text-indigo-600 dark:text-indigo-400" />
               <span>Add-On Kuota Hapus Background Pas Foto (Permanen)</span>
             </div>
-            <div className="flex flex-wrap items-center gap-3 text-[11px]">
+            <div className="flex flex-wrap items-center gap-3 text-xs">
               {paidActive && (
                 <span className="font-mono font-semibold text-zinc-700 tabular-nums dark:text-zinc-300">
                   Saldo Add-On: {bgStatus.addonBalance} / {bgStatus.addonMaxCap} Kuota
@@ -1458,7 +1458,7 @@ export function PricingPage({ onNavigate }: PricingPageProps) {
               </span>
             </div>
           </div>
-          <p className="mt-1.5 text-xs leading-relaxed text-zinc-500 dark:text-zinc-400">
+          <p className="mt-2 text-[13px] leading-relaxed text-zinc-500 dark:text-zinc-400">
             Otomatis terpakai saat kuota harian/bulanan paket Anda habis. Saldo Add-On berlaku{' '}
             <strong>permanen (tidak hangus saat ganti bulan)</strong> dan{' '}
             <strong>bebas batas harian</strong>. Tarif satuan{' '}
@@ -1600,11 +1600,13 @@ export function PricingPage({ onNavigate }: PricingPageProps) {
         </section>
 
         {/* Feature Comparison Table (Categorized + Filter Tabs) */}
-        <section className="mt-10">
+        <section className="mt-12">
           <div className="flex flex-col gap-3 sm:flex-row sm:items-end sm:justify-between">
             <div>
-              <h2 className="text-lg font-bold tracking-tight">Perbandingan Lengkap Fitur</h2>
-              <p className="mt-1 text-xs text-zinc-500 dark:text-zinc-400">
+              <h2 className="text-xl font-bold tracking-[-0.02em] text-zinc-900 dark:text-zinc-50">
+                Perbandingan Lengkap Fitur
+              </h2>
+              <p className="mt-1.5 text-[13px] text-zinc-500 dark:text-zinc-400">
                 Rincian hak akses dan kuota terbaru di seluruh modul myCertiCraft (
                 {totalComparisonFeatures} fitur tersinkronisasi).
               </p>
@@ -1615,22 +1617,22 @@ export function PricingPage({ onNavigate }: PricingPageProps) {
           <div
             role="tablist"
             aria-label="Filter kategori perbandingan fitur"
-            className="mt-4 flex flex-wrap gap-2"
+            className="mt-5 flex flex-wrap gap-2"
           >
             <button
               type="button"
               role="tab"
               aria-selected={comparisonCategory === 'all'}
               onClick={() => setComparisonCategory('all')}
-              className={`inline-flex h-9 items-center gap-1.5 rounded-lg px-3.5 text-xs font-semibold transition-colors ${
+              className={`inline-flex h-9 items-center gap-1.5 rounded-xl px-4 text-[13px] font-semibold transition-colors ${
                 comparisonCategory === 'all'
                   ? 'bg-indigo-600 text-white'
-                  : 'border border-zinc-200 bg-white text-zinc-700 hover:bg-zinc-50 dark:border-zinc-800 dark:bg-zinc-900 dark:text-zinc-300 dark:hover:bg-zinc-800'
+                  : 'border border-zinc-200/90 bg-white text-zinc-700 hover:bg-zinc-50 dark:border-zinc-800 dark:bg-[#131720] dark:text-zinc-300 dark:hover:bg-zinc-800'
               }`}
             >
               <span>Semua Fitur</span>
               <span
-                className={`font-mono text-[10px] tabular-nums ${
+                className={`font-mono text-[11px] tabular-nums ${
                   comparisonCategory === 'all'
                     ? 'text-indigo-100'
                     : 'text-zinc-400 dark:text-zinc-500'
@@ -1648,15 +1650,15 @@ export function PricingPage({ onNavigate }: PricingPageProps) {
                   role="tab"
                   aria-selected={active}
                   onClick={() => setComparisonCategory(grp.id)}
-                  className={`inline-flex h-9 items-center gap-1.5 rounded-lg px-3.5 text-xs font-semibold transition-colors ${
+                  className={`inline-flex h-9 items-center gap-1.5 rounded-xl px-4 text-[13px] font-semibold transition-colors ${
                     active
                       ? 'bg-indigo-600 text-white'
-                      : 'border border-zinc-200 bg-white text-zinc-700 hover:bg-zinc-50 dark:border-zinc-800 dark:bg-zinc-900 dark:text-zinc-300 dark:hover:bg-zinc-800'
+                      : 'border border-zinc-200/90 bg-white text-zinc-700 hover:bg-zinc-50 dark:border-zinc-800 dark:bg-[#131720] dark:text-zinc-300 dark:hover:bg-zinc-800'
                   }`}
                 >
                   <span>{grp.shortLabel}</span>
                   <span
-                    className={`font-mono text-[10px] tabular-nums ${
+                    className={`font-mono text-[11px] tabular-nums ${
                       active ? 'text-indigo-100' : 'text-zinc-400 dark:text-zinc-500'
                     }`}
                   >
@@ -1667,34 +1669,34 @@ export function PricingPage({ onNavigate }: PricingPageProps) {
             })}
           </div>
 
-          <div className="mt-4 overflow-x-auto rounded-xl border border-zinc-200 bg-white dark:border-zinc-800 dark:bg-zinc-900">
-            <table className="w-full min-w-[700px] border-collapse text-left text-xs">
+          <div className="studio-surface mt-5 overflow-x-auto rounded-2xl">
+            <table className="w-full min-w-[700px] border-collapse text-left text-[13px]">
               <thead>
-                <tr className="border-b border-zinc-200 bg-zinc-50 dark:border-zinc-800 dark:bg-zinc-950">
-                  <th className="w-[38%] px-4 py-3 font-semibold text-zinc-700 dark:text-zinc-300">
+                <tr className="border-b border-zinc-200/85 bg-zinc-50/80 dark:border-zinc-800 dark:bg-zinc-900/50">
+                  <th className="w-[38%] px-5 py-3.5 font-semibold text-zinc-700 dark:text-zinc-300">
                     Fitur
                   </th>
-                  <th className="w-[20%] px-4 py-3 font-semibold text-zinc-700 dark:text-zinc-300">
+                  <th className="w-[20%] px-5 py-3.5 font-semibold text-zinc-700 dark:text-zinc-300">
                     Gratis
                   </th>
-                  <th className="w-[21%] px-4 py-3 font-semibold text-indigo-600 dark:text-indigo-400">
+                  <th className="w-[21%] px-5 py-3.5 font-semibold text-indigo-600 dark:text-indigo-400">
                     Pro (Individu)
                   </th>
-                  <th className="w-[21%] px-4 py-3 font-semibold text-zinc-900 dark:text-zinc-100">
+                  <th className="w-[21%] px-5 py-3.5 font-semibold text-zinc-900 dark:text-zinc-100">
                     Instansi / Percetakan
                   </th>
                 </tr>
               </thead>
-              <tbody className="divide-y divide-zinc-200 dark:divide-zinc-800">
+              <tbody className="divide-y divide-zinc-200/80 dark:divide-zinc-800/85">
                 {visibleComparisonGroups.map((grp) => (
                   <React.Fragment key={grp.id}>
-                    <tr className="bg-zinc-50/90 dark:bg-zinc-950/70">
-                      <td colSpan={4} className="px-4 py-2.5">
+                    <tr className="bg-zinc-50/90 dark:bg-zinc-900/40">
+                      <td colSpan={4} className="px-5 py-3">
                         <div className="flex flex-wrap items-baseline justify-between gap-2">
-                          <span className="text-[11px] font-bold tracking-wide text-indigo-700 uppercase dark:text-indigo-300">
+                          <span className="text-[11px] font-bold tracking-wider text-indigo-700 uppercase dark:text-indigo-300">
                             {grp.title}
                           </span>
-                          <span className="text-[11px] text-zinc-500 dark:text-zinc-400">
+                          <span className="text-xs text-zinc-500 dark:text-zinc-400">
                             {grp.description}
                           </span>
                         </div>
@@ -1703,13 +1705,13 @@ export function PricingPage({ onNavigate }: PricingPageProps) {
                     {grp.rows.map((row) => (
                       <tr
                         key={`${grp.id}-${row.label}`}
-                        className="transition-colors hover:bg-zinc-50/60 dark:hover:bg-zinc-800/30"
+                        className="transition-colors hover:bg-zinc-50/70 dark:hover:bg-zinc-800/30"
                       >
-                        <td className="px-4 py-3 font-medium text-zinc-800 dark:text-zinc-200">
+                        <td className="px-5 py-3.5 font-medium text-zinc-800 dark:text-zinc-200">
                           {row.label}
                         </td>
                         {[row.free, row.pro, row.inst].map((val, idx) => (
-                          <td key={idx} className="px-4 py-3 text-zinc-600 dark:text-zinc-300">
+                          <td key={idx} className="px-5 py-3.5 text-zinc-600 dark:text-zinc-300">
                             {val === true ? (
                               <Check className="h-4 w-4 text-emerald-600 dark:text-emerald-400" />
                             ) : val === false ? (

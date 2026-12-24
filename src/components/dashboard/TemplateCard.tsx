@@ -11,6 +11,7 @@ import {
   Globe,
   Lock,
   ImagePlus,
+  Layers,
 } from 'lucide-react';
 import { getTemplateKind, type TemplateRecord } from '@/src/types/template';
 import { renderTemplateThumbnailBlob } from '@/src/lib/export/render-pipeline';
@@ -50,8 +51,10 @@ interface TemplateCardProps {
   onPublishPublic?: (tpl: TemplateRecord) => void;
   isSyncedToCloud?: boolean;
   syncing?: boolean;
+  busy?: boolean;
 }
 
+type ThumbStatus = 'loading' | 'ready' | 'empty' | 'error';
 
 function loadPreviewImage(src: string): Promise<HTMLImageElement | null> {
   return new Promise((resolve) => {
@@ -213,11 +216,13 @@ export function TemplateCard({
   onPublishPublic,
   isSyncedToCloud,
   syncing,
+  busy,
 }: TemplateCardProps) {
   const kind = getTemplateKind(template);
   const isCertificate = kind === 'certificate';
   const [previewPageIdx, setPreviewPageIdx] = useState<number>(0);
   const [thumbUrl, setThumbUrl] = useState<string | null>(null);
+  const [thumbStatus, setThumbStatus] = useState<ThumbStatus>('loading');
   const hasTwoPages = isCertificate && template.pages.length >= 2;
 
   const safePageIdx = hasTwoPages ? Math.min(previewPageIdx, template.pages.length - 1) : 0;
@@ -232,27 +237,60 @@ export function TemplateCard({
     let active = true;
     let createdUrl: string | null = null;
 
+    setThumbUrl(null);
+    setThumbStatus('loading');
+
     if (kind === 'certificate') {
-      renderTemplateThumbnailBlob(template, safePageIdx).then((blob) => {
-        if (!active || !blob) return;
-        createdUrl = URL.createObjectURL(blob);
-        setThumbUrl(createdUrl);
-      });
+      renderTemplateThumbnailBlob(template, safePageIdx)
+        .then((blob) => {
+          if (!active) return;
+          if (!blob) {
+            setThumbStatus('empty');
+            return;
+          }
+          createdUrl = URL.createObjectURL(blob);
+          setThumbUrl(createdUrl);
+          setThumbStatus('ready');
+        })
+        .catch(() => {
+          if (active) {
+            setThumbUrl(null);
+            setThumbStatus('error');
+          }
+        });
     } else if (kind === 'calendar') {
       renderCalendarThumbnailDataUrl(template)
         .then((dataUrl) => {
-          if (active) setThumbUrl(dataUrl);
+          if (!active) return;
+          if (!dataUrl) {
+            setThumbStatus('empty');
+            return;
+          }
+          setThumbUrl(dataUrl);
+          setThumbStatus('ready');
         })
         .catch(() => {
-          if (active) setThumbUrl(null);
+          if (active) {
+            setThumbUrl(null);
+            setThumbStatus('error');
+          }
         });
     } else {
       renderPhotoLayoutThumbnailDataUrl(template)
         .then((dataUrl) => {
-          if (active) setThumbUrl(dataUrl);
+          if (!active) return;
+          if (!dataUrl) {
+            setThumbStatus('empty');
+            return;
+          }
+          setThumbUrl(dataUrl);
+          setThumbStatus('ready');
         })
         .catch(() => {
-          if (active) setThumbUrl(null);
+          if (active) {
+            setThumbUrl(null);
+            setThumbStatus('error');
+          }
         });
     }
 
@@ -330,31 +368,38 @@ export function TemplateCard({
         year: 'numeric',
       }).format(parsedUpdated);
 
+  const isActionDisabled = Boolean(syncing || busy);
+
   return (
-    <article className="group flex flex-col overflow-hidden rounded-xl border border-zinc-200 bg-white transition-colors hover:border-zinc-300 dark:border-zinc-800 dark:bg-zinc-900 dark:hover:border-zinc-700">
-      <div className="studio-canvas-bg relative flex aspect-[16/10] w-full items-center justify-center overflow-hidden border-b border-zinc-200 p-4 dark:border-zinc-800">
+    <article className="studio-surface group flex min-w-0 flex-col overflow-hidden rounded-2xl transition-all duration-200 hover:border-zinc-300 hover:shadow-[0_10px_28px_-14px_rgba(15,23,42,0.14)] dark:hover:border-zinc-700 dark:hover:shadow-[0_12px_30px_-14px_rgba(0,0,0,0.5)]">
+      <div className="studio-canvas-bg relative flex aspect-[16/10] w-full items-center justify-center overflow-hidden border-b border-zinc-200/80 p-5 dark:border-zinc-800/85">
         <button
           type="button"
           onClick={() => onOpen(template.id)}
+          aria-label={`Buka editor untuk ${template.name}`}
           className="flex h-full w-full items-center justify-center focus-visible:outline-2 focus-visible:outline-indigo-600"
         >
           <div
-            className="relative flex max-h-full max-w-full items-center justify-center overflow-hidden rounded border border-black/10 bg-white shadow-sm transition-transform duration-200 group-hover:scale-[1.02]"
+            className="relative flex max-h-full max-w-full items-center justify-center overflow-hidden rounded-md border border-black/10 bg-white shadow-sm transition-transform duration-200 group-hover:scale-[1.025]"
             style={{
               aspectRatio: `${paperDims.widthMm} / ${paperDims.heightMm}`,
               height: paperDims.orientation === 'portrait' ? '100%' : 'auto',
               width: paperDims.orientation === 'landscape' ? '92%' : 'auto',
             }}
           >
-            {thumbUrl ? (
+            {thumbUrl && thumbStatus === 'ready' ? (
               <img
                 src={thumbUrl}
                 alt={
                   isCertificate
-                    ? `Pratinjau ${template.name} Halaman ${previewPageIdx + 1}`
+                    ? `Pratinjau ${template.name} Halaman ${safePageIdx + 1}`
                     : `Pratinjau ${template.name}`
                 }
                 referrerPolicy="no-referrer"
+                onError={() => {
+                  setThumbUrl(null);
+                  setThumbStatus('error');
+                }}
                 className="h-full w-full object-contain"
               />
             ) : fallbackFrameUrl ? (
@@ -369,9 +414,14 @@ export function TemplateCard({
                 <ImagePlus className="h-5 w-5 text-zinc-300" />
                 <span>Belum ada foto</span>
               </div>
-            ) : (
+            ) : thumbStatus === 'loading' ? (
               <div className="flex h-full w-full items-center justify-center bg-zinc-50 text-xs text-zinc-400">
                 Memuat pratinjau...
+              </div>
+            ) : (
+              <div className="flex h-full w-full flex-col items-center justify-center gap-1.5 bg-zinc-50 px-2 text-center text-[11px] text-zinc-400">
+                <Layers className="h-5 w-5 text-zinc-300" />
+                <span>{paperDims.label}</span>
               </div>
             )}
           </div>
@@ -385,29 +435,34 @@ export function TemplateCard({
               e.stopPropagation();
               setPreviewPageIdx((p) => (p === 0 ? 1 : 0));
             }}
-            title={previewPageIdx === 0 ? 'Intip Halaman 2 (Belakang)' : 'Kembali ke Halaman 1'}
-            className="absolute right-2.5 bottom-2.5 inline-flex h-7 items-center gap-1 rounded-md border border-zinc-200/90 bg-white/95 px-2 text-[11px] font-semibold text-zinc-700 shadow-sm backdrop-blur transition-colors hover:border-indigo-500 hover:text-indigo-700 dark:border-zinc-700 dark:bg-zinc-900/95 dark:text-zinc-200"
+            aria-label={
+              safePageIdx === 0
+                ? `Lihat halaman 2 untuk ${template.name}`
+                : `Kembali ke halaman 1 untuk ${template.name}`
+            }
+            title={safePageIdx === 0 ? 'Intip Halaman 2 (Belakang)' : 'Kembali ke Halaman 1'}
+            className="absolute right-2.5 bottom-2.5 inline-flex h-8 items-center gap-1 rounded-lg border border-zinc-200/90 bg-white/95 px-2.5 text-[11px] font-semibold text-zinc-700 shadow-sm backdrop-blur transition-colors hover:border-indigo-500 hover:text-indigo-700 sm:h-7 sm:px-2 dark:border-zinc-700 dark:bg-zinc-900/95 dark:text-zinc-200"
           >
             <RotateCw className="h-3 w-3" />
-            <span>{previewPageIdx === 0 ? 'Hal. 1 → 2' : 'Hal. 2 → 1'}</span>
+            <span>{safePageIdx === 0 ? 'Hal. 1 → 2' : 'Hal. 2 → 1'}</span>
           </button>
         )}
       </div>
 
-      <div className="flex flex-1 flex-col justify-between p-4">
-        <div>
+      <div className="flex min-w-0 flex-1 flex-col justify-between p-5">
+        <div className="min-w-0">
           <button
             type="button"
             onClick={() => onOpen(template.id)}
-            className="group/title flex w-full items-start justify-between gap-2 text-left"
+            className="group/title flex w-full items-start justify-between gap-2.5 text-left focus-visible:outline-none focus-visible:ring-2 focus-visible:ring-indigo-500/70 rounded-md"
           >
-            <h3 className="line-clamp-2 text-[15px] font-semibold leading-snug text-zinc-900 group-hover/title:text-indigo-600 dark:text-zinc-100 dark:group-hover/title:text-indigo-400">
+            <h3 className="min-w-0 line-clamp-2 break-words text-[15px] font-semibold leading-snug tracking-[-0.01em] text-zinc-900 transition-colors group-hover/title:text-indigo-600 dark:text-zinc-100 dark:group-hover/title:text-indigo-400">
               {template.name}
             </h3>
             <ArrowUpRight className="mt-0.5 h-4 w-4 shrink-0 text-zinc-400 transition-transform group-hover/title:translate-x-0.5 group-hover/title:-translate-y-0.5 group-hover/title:text-indigo-600 dark:group-hover/title:text-indigo-400" />
           </button>
 
-          <p className="mt-1.5 flex flex-wrap items-center gap-x-2 gap-y-0.5 text-xs text-zinc-500 tabular-nums dark:text-zinc-400">
+          <p className="mt-2 flex flex-wrap items-center gap-x-2 gap-y-0.5 text-[12.5px] text-zinc-500 tabular-nums dark:text-zinc-400">
             {kind === 'certificate' ? (
               <>
                 <span>{template.pages.length} Halaman</span>
@@ -445,7 +500,7 @@ export function TemplateCard({
           </p>
         </div>
 
-        <div className="mt-4 flex items-center justify-between border-t border-zinc-100 pt-3 dark:border-zinc-800/80">
+        <div className="mt-5 flex flex-wrap items-center justify-between gap-2 border-t border-zinc-100 pt-3.5 dark:border-zinc-800/80">
           <span className="text-xs text-zinc-500 tabular-nums dark:text-zinc-400">
             Diubah {updatedLabel}
           </span>
@@ -454,13 +509,19 @@ export function TemplateCard({
             {isCertificate && onPublishPublic && (
               <button
                 type="button"
+                disabled={isActionDisabled}
                 onClick={() => onPublishPublic(template)}
+                aria-label={
+                  template.isRemixLocked
+                    ? `Proteksi Remix aktif pada ${template.name}`
+                    : `Bagikan ${template.name} ke Galeri Publik`
+                }
                 title={
                   template.isRemixLocked
                     ? 'Salinan Galeri Publik (Proteksi Remix: tidak dapat dipublikasikan ulang)'
                     : 'Bagikan ke Galeri Template Publik & Raih Komisi'
                 }
-                className={`flex h-8 w-8 items-center justify-center rounded-md transition-colors ${
+                className={`flex h-9 w-9 items-center justify-center rounded-lg transition-colors disabled:opacity-50 sm:h-8 sm:w-8 ${
                   template.isRemixLocked
                     ? 'text-amber-600 hover:bg-amber-50 dark:text-amber-400 dark:hover:bg-amber-950/30'
                     : 'text-zinc-500 hover:bg-emerald-50 hover:text-emerald-600 dark:text-zinc-400 dark:hover:bg-emerald-950/40 dark:hover:text-emerald-400'
@@ -476,14 +537,19 @@ export function TemplateCard({
             {onSyncCloud && (
               <button
                 type="button"
-                disabled={syncing}
+                disabled={isActionDisabled}
                 onClick={() => onSyncCloud(template)}
+                aria-label={
+                  isSyncedToCloud
+                    ? `Perbarui salinan Cloud untuk ${template.name}`
+                    : `Sinkronkan ${template.name} ke Cloud`
+                }
                 title={
                   isSyncedToCloud
                     ? 'Perbarui Salinan di Cloud myCertiCraft'
                     : 'Sinkronkan ke Cloud myCertiCraft'
                 }
-                className={`flex h-8 w-8 items-center justify-center rounded-md transition-colors disabled:opacity-50 ${
+                className={`flex h-9 w-9 items-center justify-center rounded-lg transition-colors disabled:opacity-50 sm:h-8 sm:w-8 ${
                   isSyncedToCloud
                     ? 'text-indigo-600 hover:bg-indigo-50 dark:text-indigo-400 dark:hover:bg-indigo-950/40'
                     : 'text-zinc-500 hover:bg-zinc-100 hover:text-indigo-600 dark:text-zinc-400 dark:hover:bg-zinc-800 dark:hover:text-indigo-400'
@@ -500,27 +566,33 @@ export function TemplateCard({
             )}
             <button
               type="button"
+              disabled={isActionDisabled}
               onClick={() => onDuplicate(template.id)}
+              aria-label={`Duplikat template ${template.name}`}
               title="Duplikat Template"
-              className="flex h-8 w-8 items-center justify-center rounded-md text-zinc-500 transition-colors hover:bg-zinc-100 hover:text-zinc-900 dark:text-zinc-400 dark:hover:bg-zinc-800 dark:hover:text-zinc-100"
+              className="flex h-9 w-9 items-center justify-center rounded-lg text-zinc-500 transition-colors hover:bg-zinc-100 hover:text-zinc-900 disabled:opacity-50 sm:h-8 sm:w-8 dark:text-zinc-400 dark:hover:bg-zinc-800 dark:hover:text-zinc-100"
             >
               <Copy className="h-3.5 w-3.5" />
             </button>
             {isCertificate && (
               <button
                 type="button"
+                disabled={isActionDisabled}
                 onClick={() => onExportPack(template.id)}
+                aria-label={`Ekspor .certpack untuk ${template.name}`}
                 title="Ekspor .certpack"
-                className="flex h-8 w-8 items-center justify-center rounded-md text-zinc-500 transition-colors hover:bg-zinc-100 hover:text-zinc-900 dark:text-zinc-400 dark:hover:bg-zinc-800 dark:hover:text-zinc-100"
+                className="flex h-9 w-9 items-center justify-center rounded-lg text-zinc-500 transition-colors hover:bg-zinc-100 hover:text-zinc-900 disabled:opacity-50 sm:h-8 sm:w-8 dark:text-zinc-400 dark:hover:bg-zinc-800 dark:hover:text-zinc-100"
               >
                 <Download className="h-3.5 w-3.5" />
               </button>
             )}
             <button
               type="button"
+              disabled={isActionDisabled}
               onClick={() => onDelete(template)}
+              aria-label={`Hapus template ${template.name}`}
               title="Hapus Template"
-              className="flex h-8 w-8 items-center justify-center rounded-md text-zinc-500 transition-colors hover:bg-red-50 hover:text-red-600 dark:text-zinc-400 dark:hover:bg-red-950/40 dark:hover:text-red-400"
+              className="flex h-9 w-9 items-center justify-center rounded-lg text-zinc-500 transition-colors hover:bg-red-50 hover:text-red-600 disabled:opacity-50 sm:h-8 sm:w-8 dark:text-zinc-400 dark:hover:bg-red-950/40 dark:hover:text-red-400"
             >
               <Trash2 className="h-3.5 w-3.5" />
             </button>

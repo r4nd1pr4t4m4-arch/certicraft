@@ -322,25 +322,29 @@ export function IssuanceHistoryPage({ onNavigate }: IssuanceHistoryPageProps) {
   });
 
   return (
-    <div className="min-h-screen bg-[#F6F6F4] text-zinc-900 dark:bg-[#0D1015] dark:text-zinc-100">
+    <div className="studio-page min-h-screen">
       <AppHeader currentPath="/riwayat" onNavigate={onNavigate} />
 
-      <main className="mx-auto max-w-7xl px-4 py-8 sm:px-6 lg:px-8">
-        <div className="border-b border-zinc-200 pb-5 dark:border-zinc-800">
-          <h1 className="text-2xl font-bold tracking-tight sm:text-3xl">
-            Riwayat Terbit, Distribusi &amp; Portal Klaim
-          </h1>
-          <p className="mt-1.5 text-sm text-zinc-600 dark:text-zinc-400">
-            Pantau status pengiriman, scan QR, unduhan peserta, kirim massal via WhatsApp atau Email,
-            revisi data tanpa ubah QR, atau cabut sertifikat secara real-time.
-          </p>
+      <main className="mx-auto max-w-7xl px-4 py-10 sm:px-6 sm:py-12 lg:px-8">
+        <div className="max-w-2xl border-b border-zinc-200/85 pb-8 sm:max-w-none dark:border-zinc-800/85">
+          <div className="max-w-2xl">
+            <h1 className="text-2xl font-bold tracking-[-0.025em] text-zinc-900 sm:text-[1.875rem] sm:leading-tight dark:text-zinc-50">
+              Riwayat Terbit, Distribusi &amp; Portal Klaim
+            </h1>
+            <p className="mt-2.5 text-sm leading-relaxed text-zinc-600 sm:text-[15px] dark:text-zinc-400">
+              Pantau status pengiriman, scan QR, unduhan peserta, kirim massal via WhatsApp atau Email,
+              revisi data tanpa ubah QR, atau cabut sertifikat secara real-time.
+            </p>
+          </div>
         </div>
 
         {!user ? (
-          <div className="mt-8 flex flex-col items-center justify-center rounded-xl border border-dashed border-zinc-300 bg-white px-6 py-16 text-center dark:border-zinc-800 dark:bg-zinc-900">
-            <History className="h-9 w-9 text-indigo-600" />
-            <h2 className="mt-3 text-base font-semibold">Masuk untuk Melihat Riwayat Terbit</h2>
-            <p className="mt-1 max-w-md text-xs text-zinc-500">
+          <div className="mt-10 flex flex-col items-center justify-center rounded-2xl border border-dashed border-zinc-300 bg-white/80 px-6 py-20 text-center dark:border-zinc-800 dark:bg-[#131720]/60">
+            <History className="h-10 w-10 text-indigo-600 dark:text-indigo-400" />
+            <h2 className="mt-4 text-base font-semibold text-zinc-900 dark:text-zinc-100">
+              Masuk untuk Melihat Riwayat Terbit
+            </h2>
+            <p className="mt-1.5 max-w-md text-sm leading-relaxed text-zinc-500 dark:text-zinc-400">
               Batch sertifikat QR dan Portal Peserta yang Anda terbitkan akan tersimpan aman di akun
               Anda.
             </p>
@@ -354,37 +358,39 @@ export function IssuanceHistoryPage({ onNavigate }: IssuanceHistoryPageProps) {
                   );
                 });
               }}
-              className="mt-5 inline-flex h-10 items-center gap-2 rounded-lg bg-indigo-600 px-5 text-xs font-semibold text-white hover:bg-indigo-700"
+              className="mt-6 inline-flex h-10 items-center gap-2 rounded-xl bg-indigo-600 px-5 text-[13px] font-semibold text-white transition-colors hover:bg-indigo-700"
             >
               <LogIn className="h-4 w-4" />
               <span>Masuk dengan Google</span>
             </button>
           </div>
         ) : loading ? (
-          <div className="mt-8 flex justify-center py-16">
+          <div className="mt-12 flex justify-center py-16">
             <Loader2 className="h-7 w-7 animate-spin text-indigo-600" />
           </div>
         ) : batches.length === 0 ? (
-          <div className="mt-8 rounded-xl border border-dashed border-zinc-300 bg-white px-6 py-16 text-center dark:border-zinc-800 dark:bg-zinc-900">
-            <History className="mx-auto h-9 w-9 text-zinc-400" />
-            <h2 className="mt-3 text-base font-semibold">Belum Ada Batch Sertifikat Diterbitkan</h2>
-            <p className="mx-auto mt-1 max-w-md text-xs text-zinc-500">
+          <div className="mt-10 rounded-2xl border border-dashed border-zinc-300 bg-white/80 px-6 py-20 text-center dark:border-zinc-800 dark:bg-[#131720]/60">
+            <History className="mx-auto h-10 w-10 text-zinc-400" />
+            <h2 className="mt-4 text-base font-semibold text-zinc-900 dark:text-zinc-100">
+              Belum Ada Batch Sertifikat Diterbitkan
+            </h2>
+            <p className="mx-auto mt-1.5 max-w-md text-sm leading-relaxed text-zinc-500 dark:text-zinc-400">
               Buka template di Editor → Tab 3 (Ekspor) → klik{' '}
               <strong>Terbitkan ke Cloud &amp; Aktifkan Verifikasi QR</strong> untuk membuat kode QR
               dan Portal Klaim Mandiri.
             </p>
             <button
               type="button"
-              onClick={() => onNavigate('/')}
-              className="mt-5 h-9 rounded-lg bg-indigo-600 px-4 text-xs font-semibold text-white hover:bg-indigo-700"
+              onClick={() => onNavigate('/studio')}
+              className="mt-6 h-10 rounded-xl bg-indigo-600 px-5 text-[13px] font-semibold text-white transition-colors hover:bg-indigo-700"
             >
               Buka Studio Template
             </button>
           </div>
         ) : (
-          <div className="mt-6 grid grid-cols-1 gap-6 lg:grid-cols-12">
+          <div className="mt-8 grid grid-cols-1 gap-6 lg:grid-cols-12">
             {/* Batch List Sidebar */}
-            <aside className="space-y-2.5 lg:col-span-4">
+            <aside className="space-y-3 lg:col-span-4">
               {batches.map((b) => {
                 const active = selectedBatch?.id === b.id;
                 return (
@@ -392,17 +398,17 @@ export function IssuanceHistoryPage({ onNavigate }: IssuanceHistoryPageProps) {
                     key={b.id}
                     type="button"
                     onClick={() => setSelectedBatch(b)}
-                    className={`w-full rounded-xl border p-4 text-left transition-colors ${
+                    className={`w-full rounded-2xl border p-5 text-left transition-all ${
                       active
-                        ? 'border-indigo-600 bg-white shadow-xs dark:border-indigo-400 dark:bg-zinc-900'
-                        : 'border-zinc-200 bg-white hover:border-zinc-300 dark:border-zinc-800 dark:bg-zinc-900/70'
+                        ? 'border-indigo-600 bg-white shadow-[0_6px_20px_-10px_rgba(79,70,229,0.25)] dark:border-indigo-400 dark:bg-[#131720]'
+                        : 'border-zinc-200/85 bg-white hover:border-zinc-300 dark:border-zinc-800 dark:bg-[#131720]/80 dark:hover:border-zinc-700'
                     }`}
                   >
-                    <div className="text-sm font-semibold text-zinc-900 dark:text-zinc-100">
+                    <div className="text-[14.5px] font-semibold text-zinc-900 dark:text-zinc-100">
                       {b.eventTitle}
                     </div>
-                    <div className="mt-0.5 text-xs text-zinc-500">{b.issuerName}</div>
-                    <div className="mt-2.5 flex flex-wrap items-center gap-x-2.5 gap-y-1 font-mono text-[11px] text-zinc-500 tabular-nums">
+                    <div className="mt-1 text-xs text-zinc-500">{b.issuerName}</div>
+                    <div className="mt-3 flex flex-wrap items-center gap-x-2.5 gap-y-1 font-mono text-xs text-zinc-500 tabular-nums">
                       <span>{b.totalIssued} terbit</span>
                       {b.requireAccessCode && (
                         <>
@@ -431,11 +437,13 @@ export function IssuanceHistoryPage({ onNavigate }: IssuanceHistoryPageProps) {
             {/* Selected Batch Detail */}
             <section className="min-w-0 lg:col-span-8">
               {selectedBatch && (
-                <div className="rounded-xl border border-zinc-200 bg-white p-4 sm:p-5 dark:border-zinc-800 dark:bg-zinc-900">
-                  <div className="flex flex-col gap-3 border-b border-zinc-200 pb-4 sm:flex-row sm:items-start sm:justify-between dark:border-zinc-800">
+                <div className="studio-surface rounded-2xl p-5 sm:p-6">
+                  <div className="flex flex-col gap-4 border-b border-zinc-200/80 pb-5 sm:flex-row sm:items-start sm:justify-between dark:border-zinc-800">
                     <div className="min-w-0">
-                      <h2 className="break-words text-base font-bold">{selectedBatch.eventTitle}</h2>
-                      <p className="mt-0.5 break-words text-xs text-zinc-500">
+                      <h2 className="break-words text-lg font-bold tracking-[-0.015em] text-zinc-900 dark:text-zinc-50">
+                        {selectedBatch.eventTitle}
+                      </h2>
+                      <p className="mt-1 break-words text-[13px] text-zinc-500 dark:text-zinc-400">
                         Penerbit: {selectedBatch.issuerName} · Portal Klaim:{' '}
                         <span className="break-all font-mono text-indigo-600 dark:text-indigo-400">
                           /klaim/{selectedBatch.portalSlug}
@@ -449,7 +457,7 @@ export function IssuanceHistoryPage({ onNavigate }: IssuanceHistoryPageProps) {
                       <button
                         type="button"
                         onClick={() => setWaModalOpen(true)}
-                        className="inline-flex h-8 items-center gap-1.5 rounded-lg bg-emerald-600 px-3 text-xs font-semibold text-white hover:bg-emerald-700"
+                        className="inline-flex h-9 items-center gap-1.5 rounded-xl bg-emerald-600 px-3.5 text-xs font-semibold text-white transition-colors hover:bg-emerald-700"
                       >
                         <MessageSquare className="h-3.5 w-3.5" />
                         <span>Kirim WA</span>
@@ -457,7 +465,7 @@ export function IssuanceHistoryPage({ onNavigate }: IssuanceHistoryPageProps) {
                       <button
                         type="button"
                         onClick={() => setEmailModalOpen(true)}
-                        className="inline-flex h-8 items-center gap-1.5 rounded-lg border border-indigo-200 bg-indigo-50 px-3 text-xs font-semibold text-indigo-700 hover:bg-indigo-100 dark:border-indigo-900/50 dark:bg-indigo-950/40 dark:text-indigo-300"
+                        className="inline-flex h-9 items-center gap-1.5 rounded-xl border border-indigo-200 bg-indigo-50 px-3.5 text-xs font-semibold text-indigo-700 transition-colors hover:bg-indigo-100 dark:border-indigo-900/50 dark:bg-indigo-950/40 dark:text-indigo-300"
                       >
                         <Mail className="h-3.5 w-3.5" />
                         <span>Kirim Email</span>
@@ -470,7 +478,7 @@ export function IssuanceHistoryPage({ onNavigate }: IssuanceHistoryPageProps) {
                           );
                           toast('Tautan Portal Klaim Mandiri disalin.', 'success');
                         }}
-                        className="inline-flex h-8 items-center gap-1.5 rounded-lg border border-zinc-200 px-2.5 text-xs font-semibold hover:bg-zinc-50 dark:border-zinc-700"
+                        className="inline-flex h-9 items-center gap-1.5 rounded-xl border border-zinc-200/90 px-3 text-xs font-semibold text-zinc-700 transition-colors hover:bg-zinc-50 dark:border-zinc-700 dark:text-zinc-200 dark:hover:bg-zinc-800"
                       >
                         <Copy className="h-3.5 w-3.5" />
                         <span>Salin Portal</span>

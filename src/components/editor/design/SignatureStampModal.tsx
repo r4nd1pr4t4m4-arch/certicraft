@@ -1,5 +1,5 @@
-import React, { useEffect, useRef, useState } from 'react';
-import { PenTool, Stamp, Eraser, Upload, Check, Sparkles, BookmarkPlus } from 'lucide-react';
+import React, { useCallback, useEffect, useRef, useState } from 'react';
+import { PenTool, Stamp, Eraser, Upload, Check, BookmarkPlus, AlertTriangle } from 'lucide-react';
 import { Modal } from '@/src/components/ui/Modal';
 import { useAccountStore } from '@/src/store/useAccountStore';
 import { useUiStore } from '@/src/store/useThemeStore';
@@ -18,14 +18,19 @@ const INK_COLORS = [
   { hex: '#000000', label: 'Hitam Pekat' },
 ];
 
+const MAX_SIGNATURE_UPLOAD_BYTES = 20 * 1024 * 1024; // 20 MB
+
 export function SignatureStampModal({
   open,
   onClose,
   onInsertPng,
   onSavedToBrandKit,
 }: SignatureStampModalProps) {
-  const { user, getEffectiveTier } = useAccountStore();
-  const { toast } = useUiStore();
+  const user = useAccountStore((s) => s.user);
+  const authReady = useAccountStore((s) => s.authReady);
+  const getEffectiveTier = useAccountStore((s) => s.getEffectiveTier);
+  const toast = useUiStore((s) => s.toast);
+
   const [tab, setTab] = useState<'draw' | 'upload'>('draw');
 
   // Tab 1: Draw Signature (Quadratic Bezier midpoint smoothing)
@@ -41,23 +46,48 @@ export function SignatureStampModal({
   const fileInputRef = useRef<HTMLInputElement>(null);
   const previewCanvasRef = useRef<HTMLCanvasElement>(null);
   const sourceImageRef = useRef<HTMLImageElement | null>(null);
+  const uploadRafRef = useRef<number | null>(null);
   const [uploadedName, setUploadedName] = useState('');
   const [threshold, setThreshold] = useState(215);
   const [softEdges, setSoftEdges] = useState(true);
   const [hasUploadedImg, setHasUploadedImg] = useState(false);
   const [saving, setSaving] = useState(false);
   const [savingBrandKit, setSavingBrandKit] = useState(false);
+  const [errorMsg, setErrorMsg] = useState<string | null>(null);
 
-  const canSaveBrandKit = Boolean(user && (getEffectiveTier() === 'pro' || getEffectiveTier() === 'institution'));
+  const tier = getEffectiveTier();
+  const canSaveBrandKit = Boolean(
+    authReady && user && user.emailVerified && (tier === 'pro' || tier === 'institution')
+  );
+  const isBusy = saving || savingBrandKit;
 
+  // Full state reset on open and close
   useEffect(() => {
-    if (!open) return;
+    if (uploadRafRef.current !== null) {
+      cancelAnimationFrame(uploadRafRef.current);
+      uploadRafRef.current = null;
+    }
+    drawingRef.current = false;
+    lastPtRef.current = null;
+    lastMidRef.current = null;
+    setErrorMsg(null);
     setSaving(false);
-    // Reset draw canvas cleanly on open
+    setSavingBrandKit(false);
+
+    if (!open) {
+      setTab('draw');
+      setHasStroke(false);
+      sourceImageRef.current = null;
+      setHasUploadedImg(false);
+      setUploadedName('');
+      setThreshold(215);
+      setSoftEdges(true);
+      return;
+    }
+
     const c = drawCanvasRef.current;
     if (c) {
-      const ctx = c.getContext('2d');
-      ctx?.clearRect(0, 0, c.width, c.height);
+      c.getContext('2d')?.clearRect(0, 0, c.width, c.height);
     }
     setHasStroke(false);
   }, [open]);
@@ -74,7 +104,12 @@ export function SignatureStampModal({
   };
 
   const handlePointerDown = (e: React.PointerEvent<HTMLCanvasElement>) => {
-    e.currentTarget.setPointerCapture(e.pointerId);
+    if (isBusy) return;
+    try {
+      e.currentTarget.setPointerCapture(e.pointerId);
+    } catch {
+      // Ignore capture errors on synthetic events
+    }
     drawingRef.current = true;
     const pt = getCanvasPoint(e);
     lastPtRef.current = pt;
@@ -86,6 +121,7 @@ export function SignatureStampModal({
       ctx.arc(pt.x, pt.y, strokeWidth / 2, 0, Math.PI * 2);
       ctx.fill();
       setHasStroke(true);
+      setErrorMsg(null);
     }
   };
 
@@ -122,10 +158,11 @@ export function SignatureStampModal({
     if (!c) return;
     c.getContext('2d')?.clearRect(0, 0, c.width, c.height);
     setHasStroke(false);
+    setErrorMsg(null);
   };
 
   // Render processed white-background-removed preview whenever threshold/image changes
-  const renderProcessedUpload = () => {
+  const renderProcessedUpload = useCallback(() => {
     const img = sourceImageRef.current;
     const canvas = previewCanvasRef.current;
     if (!img || !canvas) return;
@@ -172,19 +209,25 @@ export function SignatureStampModal({
     }
 
     ctx.putImageData(imgData, 0, 0);
-  };
+  }, [softEdges, threshold]);
 
   useEffect(() => {
     if (tab === 'upload' && hasUploadedImg) {
       renderProcessedUpload();
     }
-    // eslint-disable-next-line react-hooks/exhaustive-deps
-  }, [threshold, softEdges, hasUploadedImg, tab]);
+  }, [renderProcessedUpload, hasUploadedImg, tab]);
 
   const handleUploadFile = (e: React.ChangeEvent<HTMLInputElement>) => {
     const file = e.target.files?.[0];
     e.target.value = '';
-    if (!file) return;
+    if (!file || isBusy) return;
+    if (file.size > MAX_SIGNATURE_UPLOAD_BYTES) {
+      const msg = 'Ukuran foto terlalu besar (maksimal 20 MB).';
+      setErrorMsg(msg);
+      toast(msg, 'error');
+      return;
+    }
+    setErrorMsg(null);
     setUploadedName(file.name.replace(/\.[^.]+$/, '').slice(0, 24) || 'Stempel / TTD');
     const url = URL.createObjectURL(file);
     const img = new Image();
@@ -192,10 +235,17 @@ export function SignatureStampModal({
       sourceImageRef.current = img;
       setHasUploadedImg(true);
       URL.revokeObjectURL(url);
-      setTimeout(() => renderProcessedUpload(), 10);
+      if (uploadRafRef.current !== null) cancelAnimationFrame(uploadRafRef.current);
+      uploadRafRef.current = requestAnimationFrame(() => {
+        uploadRafRef.current = null;
+        renderProcessedUpload();
+      });
     };
     img.onerror = () => {
       URL.revokeObjectURL(url);
+      const msg = 'Gagal membaca file gambar. Pastikan format file PNG, JPG, atau WebP valid.';
+      setErrorMsg(msg);
+      toast(msg, 'error');
     };
     img.src = url;
   };
@@ -243,9 +293,11 @@ export function SignatureStampModal({
   };
 
   const handleConfirm = async () => {
+    if (isBusy) return;
     const rawCanvas = tab === 'draw' ? drawCanvasRef.current : previewCanvasRef.current;
     if (!rawCanvas) return;
     setSaving(true);
+    setErrorMsg(null);
     try {
       const trimmed = trimTransparentCanvas(rawCanvas);
       const blob = await new Promise<Blob>((resolve, reject) => {
@@ -261,16 +313,21 @@ export function SignatureStampModal({
         tab === 'draw' ? 'Tanda Tangan Digital' : uploadedName || 'Stempel Transparan'
       );
       onClose();
+    } catch (err) {
+      const msg = err instanceof Error ? err.message : 'Gagal memasang tanda tangan/stempel.';
+      setErrorMsg(msg);
+      toast(msg, 'error');
     } finally {
       setSaving(false);
     }
   };
 
   const handleSaveToBrandKit = async () => {
-    if (!user || !canSaveBrandKit) return;
+    if (!user || !canSaveBrandKit || isBusy) return;
     const rawCanvas = tab === 'draw' ? drawCanvasRef.current : previewCanvasRef.current;
     if (!rawCanvas) return;
     setSavingBrandKit(true);
+    setErrorMsg(null);
     try {
       const trimmed = trimTransparentCanvas(rawCanvas);
       // Scale down safely for Firestore Brand Kit asset (max 480px)
@@ -308,10 +365,9 @@ export function SignatureStampModal({
       toast(`"${label}" berhasil disimpan ke Brand Kit Anda.`, 'success');
       onSavedToBrandKit?.();
     } catch (err) {
-      toast(
-        err instanceof Error ? err.message : 'Gagal menyimpan aset ke Brand Kit.',
-        'error'
-      );
+      const msg = err instanceof Error ? err.message : 'Gagal menyimpan aset ke Brand Kit.';
+      setErrorMsg(msg);
+      toast(msg, 'error');
     } finally {
       setSavingBrandKit(false);
     }
@@ -323,6 +379,7 @@ export function SignatureStampModal({
     <Modal
       open={open}
       onClose={onClose}
+      disableClose={isBusy}
       title="Tanda Tangan Digital & Stempel Transparan"
       subtitle="Gambar tanda tangan langsung atau unggah foto tanda tangan/stempel untuk menghapus latar kertas putih secara otomatis."
       maxWidthClass="max-w-xl"
@@ -330,15 +387,16 @@ export function SignatureStampModal({
         <>
           <button
             type="button"
+            disabled={isBusy}
             onClick={onClose}
-            className="h-9 rounded-lg border border-zinc-200 px-3.5 text-xs font-medium text-zinc-700 hover:bg-zinc-50 dark:border-zinc-700 dark:text-zinc-300"
+            className="h-9 rounded-lg border border-zinc-200 px-3.5 text-xs font-medium text-zinc-700 hover:bg-zinc-50 disabled:opacity-50 dark:border-zinc-700 dark:text-zinc-300"
           >
             Batal
           </button>
           {canSaveBrandKit && (
             <button
               type="button"
-              disabled={!canConfirm || savingBrandKit || saving}
+              disabled={!canConfirm || isBusy}
               onClick={handleSaveToBrandKit}
               className="inline-flex h-9 items-center gap-1.5 rounded-lg border border-indigo-200 bg-indigo-50 px-3.5 text-xs font-semibold text-indigo-700 hover:bg-indigo-100 disabled:opacity-45 dark:border-indigo-900/60 dark:bg-indigo-950/40 dark:text-indigo-300"
             >
@@ -348,7 +406,7 @@ export function SignatureStampModal({
           )}
           <button
             type="button"
-            disabled={!canConfirm || saving}
+            disabled={!canConfirm || isBusy}
             onClick={handleConfirm}
             className="inline-flex h-9 items-center gap-1.5 rounded-lg bg-indigo-600 px-4 text-xs font-semibold text-white hover:bg-indigo-700 disabled:opacity-45"
           >
@@ -363,7 +421,12 @@ export function SignatureStampModal({
         <div className="grid grid-cols-2 gap-1.5 rounded-lg bg-zinc-100 p-1 text-xs font-semibold dark:bg-zinc-800">
           <button
             type="button"
-            onClick={() => setTab('draw')}
+            aria-pressed={tab === 'draw'}
+            disabled={isBusy}
+            onClick={() => {
+              setTab('draw');
+              setErrorMsg(null);
+            }}
             className={`inline-flex h-8 items-center justify-center gap-1.5 rounded-md transition-colors ${
               tab === 'draw'
                 ? 'bg-white text-indigo-700 shadow-xs dark:bg-zinc-900 dark:text-indigo-300'
@@ -375,7 +438,12 @@ export function SignatureStampModal({
           </button>
           <button
             type="button"
-            onClick={() => setTab('upload')}
+            aria-pressed={tab === 'upload'}
+            disabled={isBusy}
+            onClick={() => {
+              setTab('upload');
+              setErrorMsg(null);
+            }}
             className={`inline-flex h-8 items-center justify-center gap-1.5 rounded-md transition-colors ${
               tab === 'upload'
                 ? 'bg-white text-indigo-700 shadow-xs dark:bg-zinc-900 dark:text-indigo-300'
@@ -387,6 +455,16 @@ export function SignatureStampModal({
           </button>
         </div>
 
+        {errorMsg && (
+          <div
+            role="alert"
+            className="flex items-center gap-2 rounded-lg border border-red-200 bg-red-50 px-3 py-2 text-xs text-red-700 dark:border-red-900/60 dark:bg-red-950/30 dark:text-red-300"
+          >
+            <AlertTriangle className="h-3.5 w-3.5 shrink-0" />
+            <span>{errorMsg}</span>
+          </div>
+        )}
+
         {tab === 'draw' ? (
           <div className="space-y-3">
             <div className="flex flex-wrap items-center justify-between gap-2 text-xs">
@@ -396,6 +474,8 @@ export function SignatureStampModal({
                   <button
                     key={c.hex}
                     type="button"
+                    aria-label={c.label}
+                    aria-pressed={inkColor === c.hex}
                     onClick={() => setInkColor(c.hex)}
                     title={c.label}
                     className={`h-6 w-6 rounded-full border-2 transition-transform ${
@@ -411,6 +491,7 @@ export function SignatureStampModal({
                 <span className="text-zinc-500">Tebal:</span>
                 <input
                   type="range"
+                  aria-label="Ketebalan goresan tinta"
                   min={1.5}
                   max={7}
                   step={0.5}
@@ -420,8 +501,9 @@ export function SignatureStampModal({
                 />
                 <button
                   type="button"
+                  disabled={isBusy}
                   onClick={clearDrawCanvas}
-                  className="inline-flex h-7 items-center gap-1 rounded-md border border-zinc-200 px-2 text-[11px] font-medium text-zinc-600 hover:bg-zinc-50 dark:border-zinc-700 dark:text-zinc-300"
+                  className="inline-flex h-8 items-center gap-1 rounded-md border border-zinc-200 px-2.5 text-[11px] font-medium text-zinc-600 hover:bg-zinc-50 disabled:opacity-50 dark:border-zinc-700 dark:text-zinc-300"
                 >
                   <Eraser className="h-3 w-3" />
                   <span>Bersihkan</span>
@@ -437,11 +519,12 @@ export function SignatureStampModal({
                 onPointerDown={handlePointerDown}
                 onPointerMove={handlePointerMove}
                 onPointerUp={handlePointerUp}
+                onPointerCancel={handlePointerUp}
                 onPointerLeave={handlePointerUp}
                 className="h-52 w-full cursor-crosshair touch-none"
               />
               {!hasStroke && (
-                <div className="pointer-events-none absolute inset-0 flex items-center justify-center text-xs text-zinc-400">
+                <div className="pointer-events-none absolute inset-0 flex items-center justify-center px-4 text-center text-xs text-zinc-400">
                   Goreskan tanda tangan Anda di area ini (mendukung mouse, stylus, &amp; layar sentuh)
                 </div>
               )}
@@ -458,14 +541,15 @@ export function SignatureStampModal({
             />
             <button
               type="button"
+              disabled={isBusy}
               onClick={() => fileInputRef.current?.click()}
-              className="flex h-10 w-full items-center justify-center gap-2 rounded-lg border border-dashed border-zinc-300 bg-zinc-50 font-semibold text-zinc-700 hover:border-indigo-500 hover:text-indigo-600 dark:border-zinc-700 dark:bg-zinc-900 dark:text-zinc-200"
+              className="flex h-10 w-full items-center justify-center gap-2 rounded-lg border border-dashed border-zinc-300 bg-zinc-50 font-semibold text-zinc-700 hover:border-indigo-500 hover:text-indigo-600 disabled:opacity-50 dark:border-zinc-700 dark:bg-zinc-900 dark:text-zinc-200"
             >
               <Upload className="h-4 w-4" />
               <span>
                 {hasUploadedImg
                   ? 'Ganti Foto Tanda Tangan / Stempel'
-                  : 'Unggah Foto Tanda Tangan atau Stempel (JPG/PNG)'}
+                  : 'Unggah Foto Tanda Tangan atau Stempel (JPG/PNG, maks 20 MB)'}
               </span>
             </button>
 
@@ -473,8 +557,7 @@ export function SignatureStampModal({
               <>
                 <div className="space-y-2 rounded-lg border border-zinc-200 bg-zinc-50 p-3 dark:border-zinc-800 dark:bg-zinc-950">
                   <div className="flex items-center justify-between">
-                    <span className="flex items-center gap-1.5 font-medium text-zinc-700 dark:text-zinc-300">
-                      <Sparkles className="h-3.5 w-3.5 text-indigo-600 dark:text-indigo-400" />
+                    <span className="font-medium text-zinc-700 dark:text-zinc-300">
                       Sensitivitas Hapus Latar Putih
                     </span>
                     <span className="font-mono text-[11px] font-semibold tabular-nums">
@@ -483,13 +566,14 @@ export function SignatureStampModal({
                   </div>
                   <input
                     type="range"
+                    aria-label="Sensitivitas hapus latar putih"
                     min={130}
                     max={250}
                     value={threshold}
                     onChange={(e) => setThreshold(Number(e.target.value))}
                     className="w-full accent-indigo-600"
                   />
-                  <label className="flex items-center justify-between pt-1">
+                  <label className="flex cursor-pointer items-center justify-between pt-1">
                     <span className="text-[11px] text-zinc-500">
                       Haluskan tepi tinta (Anti-Aliasing)
                     </span>

@@ -166,6 +166,8 @@ export function formatGoogleAuthError(err: unknown): string {
 interface AccountState {
   authReady: boolean;
   loadingAccount: boolean;
+  signingIn: boolean;
+  sessionError: string | null;
   user: User | null;
   isAdmin: boolean;
   profile: UserProfileRecord | null;
@@ -181,6 +183,7 @@ interface AccountState {
   initAuthAndConfig: () => () => void;
   refreshConfig: () => Promise<void>;
   refreshAccount: () => Promise<void>;
+  clearSessionError: () => void;
   syncPendingReferralFromUrl: () => Promise<void>;
   applyReferralCodeManually: (rawCode: string) => Promise<{ ok: boolean; message: string }>;
   signInWithGoogle: () => Promise<User | null>;
@@ -199,6 +202,88 @@ interface AccountState {
   getBgQuotaStatus: () => BgQuotaStatus;
 }
 
+// Monotonic sequence counter preventing stale async auth/account loads from overwriting newer state
+let authLoadSeq = 0;
+
+function isSessionInvalidError(err: unknown): boolean {
+  const code = getFirebaseErrorCode(err).toLowerCase();
+  const message = (err instanceof Error ? err.message : String(err || '')).toLowerCase();
+  return (
+    code === 'auth/user-token-expired' ||
+    code === 'auth/id-token-revoked' ||
+    code === 'auth/user-disabled' ||
+    code === 'auth/invalid-user-token' ||
+    code === 'unauthenticated' ||
+    message.includes('user-token-expired') ||
+    message.includes('id-token-revoked') ||
+    message.includes('unauthenticated') ||
+    message.includes('401')
+  );
+}
+
+function isPermissionDeniedError(err: unknown): boolean {
+  const code = getFirebaseErrorCode(err).toLowerCase();
+  const message = (err instanceof Error ? err.message : String(err || '')).toLowerCase();
+  return (
+    code === 'permission-denied' ||
+    code === 'firestore/permission-denied' ||
+    message.includes('permission-denied') ||
+    message.includes('missing or insufficient permissions') ||
+    message.includes('403')
+  );
+}
+
+function sanitizeNumericField(val: unknown, fallback: number): number {
+  const n = Number(val);
+  return Number.isFinite(n) && n >= 0 ? n : fallback;
+}
+
+function sanitizePricingConfig(raw: Partial<PricingConfig> | undefined): PricingConfig {
+  const merged = { ...DEFAULT_PRICING_CONFIG, ...(raw ?? {}) };
+  return {
+    ...merged,
+    proMonthlyIdr: sanitizeNumericField(merged.proMonthlyIdr, DEFAULT_PRICING_CONFIG.proMonthlyIdr),
+    proYearlyIdr: sanitizeNumericField(merged.proYearlyIdr, DEFAULT_PRICING_CONFIG.proYearlyIdr),
+    instMonthlyIdr: sanitizeNumericField(merged.instMonthlyIdr, DEFAULT_PRICING_CONFIG.instMonthlyIdr),
+    instYearlyIdr: sanitizeNumericField(merged.instYearlyIdr, DEFAULT_PRICING_CONFIG.instYearlyIdr),
+    freeCloudStorageMb: sanitizeNumericField(
+      merged.freeCloudStorageMb,
+      DEFAULT_PRICING_CONFIG.freeCloudStorageMb
+    ),
+    proCloudStorageMb: sanitizeNumericField(
+      merged.proCloudStorageMb,
+      DEFAULT_PRICING_CONFIG.proCloudStorageMb
+    ),
+    instCloudStorageMb: sanitizeNumericField(
+      merged.instCloudStorageMb,
+      DEFAULT_PRICING_CONFIG.instCloudStorageMb
+    ),
+    proMonthlyCertQuota: sanitizeNumericField(
+      merged.proMonthlyCertQuota,
+      DEFAULT_PRICING_CONFIG.proMonthlyCertQuota
+    ),
+    instMonthlyCertQuota: sanitizeNumericField(
+      merged.instMonthlyCertQuota,
+      DEFAULT_PRICING_CONFIG.instMonthlyCertQuota
+    ),
+  };
+}
+
+function sanitizeLegalConfig(raw: Partial<LegalConfig> | undefined): LegalConfig {
+  const merged = { ...DEFAULT_LEGAL_CONFIG, ...(raw ?? {}) };
+  return {
+    ...merged,
+    brandName:
+      typeof merged.brandName === 'string' && merged.brandName.trim()
+        ? merged.brandName.trim()
+        : DEFAULT_LEGAL_CONFIG.brandName,
+    operatorName:
+      typeof merged.operatorName === 'string' && merged.operatorName.trim()
+        ? merged.operatorName.trim()
+        : DEFAULT_LEGAL_CONFIG.operatorName,
+  };
+}
+
 async function fetchPublicAppConfigs(): Promise<{ pricing: PricingConfig; legal: LegalConfig }> {
   let pricing = DEFAULT_PRICING_CONFIG;
   let legal = DEFAULT_LEGAL_CONFIG;
@@ -209,10 +294,10 @@ async function fetchPublicAppConfigs(): Promise<{ pricing: PricingConfig; legal:
       getDoc(doc(db, 'appConfig', 'legal')),
     ]);
     if (pSnap.exists()) {
-      pricing = { ...DEFAULT_PRICING_CONFIG, ...(pSnap.data() as Partial<PricingConfig>) };
+      pricing = sanitizePricingConfig(pSnap.data() as Partial<PricingConfig>);
     }
     if (lSnap.exists()) {
-      legal = { ...DEFAULT_LEGAL_CONFIG, ...(lSnap.data() as Partial<LegalConfig>) };
+      legal = sanitizeLegalConfig(lSnap.data() as Partial<LegalConfig>);
     }
   } catch {
     // Keep defaults if config docs not created yet or offline
@@ -227,15 +312,17 @@ async function bootstrapOrLoadUserAccount(user: User, pendingRefCode: string | n
   const displayName = (user.displayName || user.email?.split('@')[0] || 'Pengguna').slice(0, 120);
   const email = (user.email || '').slice(0, 160);
 
-  // 1. Check Admin status
+  // 1. Check Admin status (mirror Firestore isAdmin(): strictly requires emailVerified === true)
+  const isVerifiedEmail = Boolean(user.emailVerified);
   let isAdmin =
-    Boolean(user.emailVerified) &&
+    isVerifiedEmail &&
     email.toLowerCase() === BOOTSTRAP_ADMIN_EMAIL.toLowerCase();
-  if (!isAdmin) {
+  if (!isAdmin && isVerifiedEmail) {
     try {
       const adminSnap = await getDoc(doc(db, 'admins', uid));
       if (adminSnap.exists()) {
-        isAdmin = true;
+        const data = adminSnap.data() as { role?: string } | undefined;
+        isAdmin = data?.role === 'superadmin' || data?.role === 'admin' || !data?.role;
       }
     } catch {
       // Non-admin
@@ -486,6 +573,8 @@ async function bootstrapOrLoadUserAccount(user: User, pendingRefCode: string | n
 export const useAccountStore = create<AccountState>((set, get) => ({
   authReady: false,
   loadingAccount: false,
+  signingIn: false,
+  sessionError: null,
   user: null,
   isAdmin: false,
   profile: null,
@@ -497,6 +586,8 @@ export const useAccountStore = create<AccountState>((set, get) => ({
   pricing: DEFAULT_PRICING_CONFIG,
   legal: DEFAULT_LEGAL_CONFIG,
   pendingReferralCode: null,
+
+  clearSessionError: () => set({ sessionError: null }),
 
   initAuthAndConfig: () => {
     const refCode = capturePendingReferralFromUrl();
@@ -511,10 +602,15 @@ export const useAccountStore = create<AccountState>((set, get) => ({
 
     // Selesaikan sesi redirect jika login sebelumnya memakai fallback signInWithRedirect
     void getRedirectResult(auth).catch((err) => {
-      console.warn('Google redirect sign-in error:', formatGoogleAuthError(err));
+      const msg = formatGoogleAuthError(err);
+      if (msg && msg !== 'Login Google dibatalkan.') {
+        set({ sessionError: msg });
+      }
     });
 
     const unsub = onAuthStateChanged(auth, async (firebaseUser) => {
+      const seq = ++authLoadSeq;
+
       if (!firebaseUser) {
         clearWorkspaceAccessToken();
         set({
@@ -532,17 +628,47 @@ export const useAccountStore = create<AccountState>((set, get) => ({
         return;
       }
 
-      set({ user: firebaseUser, loadingAccount: true, authReady: true });
+      set({ user: firebaseUser, loadingAccount: true, authReady: true, sessionError: null });
       try {
         const data = await bootstrapOrLoadUserAccount(firebaseUser, get().pendingReferralCode);
+        if (seq !== authLoadSeq) return;
         set({
           ...data,
           loadingAccount: false,
+          sessionError: null,
           pendingReferralCode: capturePendingReferralFromUrl(),
         });
       } catch (err) {
-        console.error('Failed to load account state:', err);
-        set({ loadingAccount: false });
+        if (seq !== authLoadSeq) return;
+        if (isSessionInvalidError(err)) {
+          clearWorkspaceAccessToken();
+          try {
+            await signOut(auth);
+          } catch {
+            // ignore signOut failure on expired session
+          }
+          if (seq !== authLoadSeq) return;
+          set({
+            user: null,
+            isAdmin: false,
+            profile: null,
+            subscription: null,
+            wallet: null,
+            walletTransactions: [],
+            cloudUsage: null,
+            loadingAccount: false,
+            sessionError: 'Sesi akun Anda telah berakhir atau tidak valid. Silakan masuk kembali.',
+          });
+          return;
+        }
+        const message = isPermissionDeniedError(err)
+          ? 'Akses data akun ditolak (403). Pastikan email Google Anda terverifikasi lalu muat ulang.'
+          : 'Gagal memuat data akun dari server. Periksa koneksi internet Anda lalu coba muat ulang.';
+        set({
+          loadingAccount: false,
+          isAdmin: false,
+          sessionError: message,
+        });
       }
     });
 
@@ -560,22 +686,53 @@ export const useAccountStore = create<AccountState>((set, get) => ({
       set({ dailyDownloadCount: getLocalGuestDownloadCount() });
       return;
     }
-    set({ loadingAccount: true });
+    const seq = ++authLoadSeq;
+    set({ loadingAccount: true, sessionError: null });
     try {
+      // Force-validate ID token freshness on manual account refresh
+      await user.getIdToken(false);
       const pending = capturePendingReferralFromUrl() ?? get().pendingReferralCode;
       const [configs, data] = await Promise.all([
         fetchPublicAppConfigs(),
         bootstrapOrLoadUserAccount(user, pending),
       ]);
+      if (seq !== authLoadSeq) return;
       set({
         ...configs,
         ...data,
         pendingReferralCode: capturePendingReferralFromUrl(),
         loadingAccount: false,
+        sessionError: null,
       });
     } catch (err) {
-      console.error('Refresh account error:', err);
-      set({ loadingAccount: false });
+      if (seq !== authLoadSeq) return;
+      if (isSessionInvalidError(err)) {
+        clearWorkspaceAccessToken();
+        try {
+          await signOut(auth);
+        } catch {
+          // ignore
+        }
+        if (seq !== authLoadSeq) return;
+        set({
+          user: null,
+          isAdmin: false,
+          profile: null,
+          subscription: null,
+          wallet: null,
+          walletTransactions: [],
+          cloudUsage: null,
+          loadingAccount: false,
+          sessionError: 'Sesi login Anda telah kedaluwarsa. Silakan masuk kembali dengan Google.',
+        });
+        return;
+      }
+      set({
+        loadingAccount: false,
+        sessionError: isPermissionDeniedError(err)
+          ? 'Tidak memiliki izin untuk menyegarkan data akun (403).'
+          : 'Gagal menyinkronkan data akun. Periksa koneksi internet Anda.',
+      });
     }
   },
 
@@ -660,6 +817,10 @@ export const useAccountStore = create<AccountState>((set, get) => ({
   },
 
   signInWithGoogle: async () => {
+    if (get().signingIn) {
+      return null;
+    }
+    set({ signingIn: true, sessionError: null });
     try {
       const result = await signInWithPopup(auth, googleProvider);
       return result.user;
@@ -670,12 +831,16 @@ export const useAccountStore = create<AccountState>((set, get) => ({
         return null;
       }
       throw new Error(formatGoogleAuthError(err));
+    } finally {
+      set({ signingIn: false });
     }
   },
 
   signOutAccount: async () => {
+    ++authLoadSeq;
     clearWorkspaceAccessToken();
     await signOut(auth);
+    set({ sessionError: null });
   },
 
   recordSingleDownloadIfFree: async () => {

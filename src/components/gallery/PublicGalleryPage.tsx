@@ -253,54 +253,54 @@ export function PublicGalleryPage({ onOpenEditor, onNavigate }: PublicGalleryPag
   const sharePct = pricing.paidTemplateCreatorSharePct ?? 80;
 
   return (
-    <div className="min-h-screen bg-[#F6F6F4] text-zinc-900 dark:bg-[#0D1015] dark:text-zinc-100">
+    <div className="studio-page min-h-screen">
       <AppHeader currentPath="/galeri" onNavigate={onNavigate} />
 
-      <main className="mx-auto max-w-7xl px-4 py-8 sm:px-6 lg:px-8">
+      <main className="mx-auto max-w-7xl px-4 py-10 sm:px-6 sm:py-12 lg:px-8">
         {/* Header */}
-        <section className="flex flex-col gap-4 border-b border-zinc-200 pb-6 lg:flex-row lg:items-end lg:justify-between dark:border-zinc-800">
+        <section className="flex flex-col gap-5 border-b border-zinc-200/85 pb-8 lg:flex-row lg:items-end lg:justify-between dark:border-zinc-800/85">
           <div className="max-w-2xl">
-            <h1 className="text-2xl font-bold tracking-tight sm:text-3xl">
+            <h1 className="text-2xl font-bold tracking-[-0.025em] text-zinc-900 sm:text-[1.875rem] sm:leading-tight dark:text-zinc-50">
               Galeri Template Publik Kreator
             </h1>
-            <p className="mt-1.5 text-sm leading-relaxed text-zinc-600 dark:text-zinc-400">
+            <p className="mt-2.5 text-sm leading-relaxed text-zinc-600 sm:text-[15px] dark:text-zinc-400">
               Temukan desain sertifikat &amp; piagam kurasi komunitas siap pakai. Pelanggan Pro
               &amp; Instansi dapat membagikan karya desainnya dan meraih bagi hasil{' '}
-              <strong>{sharePct}%</strong> atau insentif{' '}
-              <strong>{formatIdr(pricing.freeTemplateCommissionIdr ?? 500)}</strong> per pemakai
+              <strong className="font-semibold text-zinc-900 dark:text-zinc-100">{sharePct}%</strong> atau insentif{' '}
+              <strong className="font-semibold text-zinc-900 dark:text-zinc-100">{formatIdr(pricing.freeTemplateCommissionIdr ?? 500)}</strong> per pemakai
               unik langsung ke Saldo Akun.
             </p>
           </div>
-          <div className="flex flex-wrap items-center gap-2">
+          <div className="flex flex-wrap items-center gap-2.5">
             <button
               type="button"
               onClick={() => onNavigate('/kreator')}
-              className="inline-flex h-10 items-center gap-1.5 rounded-lg border border-zinc-200 bg-white px-4 text-xs font-semibold text-zinc-800 hover:bg-zinc-50 dark:border-zinc-700 dark:bg-zinc-900 dark:text-zinc-100"
+              className="inline-flex h-10 items-center gap-2 rounded-xl border border-zinc-200/90 bg-white px-4 text-[13px] font-semibold text-zinc-800 transition-colors hover:bg-zinc-50 whitespace-nowrap dark:border-zinc-800 dark:bg-[#131720] dark:text-zinc-100 dark:hover:bg-zinc-800"
             >
-              <BarChart3 className="h-3.5 w-3.5" />
+              <BarChart3 className="h-4 w-4" />
               <span>Studio Kreator</span>
             </button>
             <button
               type="button"
-              onClick={() => onNavigate('/')}
-              className="inline-flex h-10 items-center gap-1.5 rounded-lg bg-indigo-600 px-4 text-xs font-semibold text-white hover:bg-indigo-700"
+              onClick={() => onNavigate('/studio')}
+              className="inline-flex h-10 items-center gap-2 rounded-xl bg-indigo-600 px-4 text-[13px] font-semibold text-white transition-colors hover:bg-indigo-700 whitespace-nowrap"
             >
-              <Sparkles className="h-3.5 w-3.5" />
+              <Sparkles className="h-4 w-4" />
               <span>Bagikan Template dari Studio</span>
             </button>
           </div>
         </section>
 
         {/* Filter Bar */}
-        <section className="mt-5 flex flex-col gap-3 lg:flex-row lg:items-center lg:justify-between">
-          <div className="no-scrollbar flex items-center gap-1.5 overflow-x-auto pb-1">
+        <section className="mt-8 flex flex-col gap-3.5 lg:flex-row lg:items-center lg:justify-between">
+          <div className="no-scrollbar flex items-center gap-2 overflow-x-auto pb-1">
             <button
               type="button"
               onClick={() => setCategory('all')}
-              className={`h-8 shrink-0 rounded-lg px-3 text-xs font-semibold transition-colors ${
+              className={`h-9 shrink-0 rounded-xl px-3.5 text-[13px] font-medium transition-colors whitespace-nowrap ${
                 category === 'all'
-                  ? 'bg-indigo-600 text-white'
-                  : 'border border-zinc-200 bg-white text-zinc-700 hover:bg-zinc-50 dark:border-zinc-800 dark:bg-zinc-900 dark:text-zinc-300'
+                  ? 'bg-indigo-600 font-semibold text-white'
+                  : 'border border-zinc-200/90 bg-white text-zinc-700 hover:bg-zinc-50 dark:border-zinc-800 dark:bg-[#131720] dark:text-zinc-300 dark:hover:bg-zinc-800'
               }`}
             >
               Semua Kategori
@@ -310,10 +310,10 @@ export function PublicGalleryPage({ onOpenEditor, onNavigate }: PublicGalleryPag
                 key={c.id}
                 type="button"
                 onClick={() => setCategory(c.id)}
-                className={`h-8 shrink-0 rounded-lg px-3 text-xs font-medium transition-colors whitespace-nowrap ${
+                className={`h-9 shrink-0 rounded-xl px-3.5 text-[13px] font-medium transition-colors whitespace-nowrap ${
                   category === c.id
-                    ? 'bg-indigo-600 text-white'
-                    : 'border border-zinc-200 bg-white text-zinc-700 hover:bg-zinc-50 dark:border-zinc-800 dark:bg-zinc-900 dark:text-zinc-300'
+                    ? 'bg-indigo-600 font-semibold text-white'
+                    : 'border border-zinc-200/90 bg-white text-zinc-700 hover:bg-zinc-50 dark:border-zinc-800 dark:bg-[#131720] dark:text-zinc-300 dark:hover:bg-zinc-800'
                 }`}
               >
                 {c.label}
@@ -321,17 +321,17 @@ export function PublicGalleryPage({ onOpenEditor, onNavigate }: PublicGalleryPag
             ))}
           </div>
 
-          <div className="flex flex-wrap items-center gap-2">
-            <div className="inline-flex h-9 items-center rounded-lg border border-zinc-200 bg-white p-0.5 text-xs dark:border-zinc-800 dark:bg-zinc-900">
+          <div className="flex flex-wrap items-center gap-2.5">
+            <div className="inline-flex h-10 items-center rounded-xl border border-zinc-200/80 bg-zinc-200/50 p-1 text-[13px] dark:border-zinc-800 dark:bg-zinc-900/90">
               {(['all', 'free', 'paid'] as const).map((f) => (
                 <button
                   key={f}
                   type="button"
                   onClick={() => setAccessFilter(f)}
-                  className={`h-7 rounded-md px-2.5 font-medium transition-colors ${
+                  className={`h-8 rounded-lg px-3 font-medium transition-all whitespace-nowrap ${
                     accessFilter === f
-                      ? 'bg-zinc-900 text-white dark:bg-zinc-100 dark:text-zinc-900'
-                      : 'text-zinc-600 dark:text-zinc-400'
+                      ? 'bg-white text-zinc-900 shadow-xs dark:bg-[#1B212E] dark:text-zinc-50'
+                      : 'text-zinc-600 hover:text-zinc-900 dark:text-zinc-400 dark:hover:text-zinc-200'
                   }`}
                 >
                   {f === 'all' ? 'Semua' : f === 'free' ? 'Gratis' : 'Premium'}
@@ -339,14 +339,14 @@ export function PublicGalleryPage({ onOpenEditor, onNavigate }: PublicGalleryPag
               ))}
             </div>
 
-            <div className="relative flex-1 sm:w-60 sm:flex-none">
-              <Search className="pointer-events-none absolute top-1/2 left-2.5 h-3.5 w-3.5 -translate-y-1/2 text-zinc-400" />
+            <div className="relative flex-1 sm:w-64 sm:flex-none">
+              <Search className="pointer-events-none absolute top-1/2 left-3.5 h-4 w-4 -translate-y-1/2 text-zinc-400" />
               <input
                 type="search"
                 value={search}
                 onChange={(e) => setSearch(e.target.value)}
                 placeholder="Cari judul atau kreator..."
-                className="h-9 w-full rounded-lg border border-zinc-200 bg-white pr-3 pl-8 text-xs focus:border-indigo-500 focus:outline-none dark:border-zinc-800 dark:bg-zinc-900"
+                className="h-10 w-full rounded-xl border border-zinc-200/90 bg-white pr-3.5 pl-10 text-sm text-zinc-900 placeholder:text-zinc-400 transition-colors focus:border-indigo-500 focus:outline-none dark:border-zinc-800 dark:bg-[#131720] dark:text-zinc-100"
               />
             </div>
           </div>
@@ -354,29 +354,31 @@ export function PublicGalleryPage({ onOpenEditor, onNavigate }: PublicGalleryPag
 
         {/* Gallery Grid */}
         {loading ? (
-          <div className="mt-12 flex items-center justify-center gap-2 text-xs text-zinc-500">
-            <Loader2 className="h-4 w-4 animate-spin" />
+          <div className="mt-16 flex items-center justify-center gap-2.5 text-sm text-zinc-500">
+            <Loader2 className="h-4 w-4 animate-spin text-indigo-600" />
             <span>Memuat Galeri Template Publik...</span>
           </div>
         ) : filtered.length === 0 ? (
-          <div className="mt-8 rounded-xl border border-dashed border-zinc-300 bg-white px-6 py-16 text-center dark:border-zinc-800 dark:bg-zinc-900">
-            <Layers className="mx-auto h-9 w-9 text-zinc-400" />
-            <h2 className="mt-3 text-sm font-semibold">Belum Ada Template Publik di Kategori Ini</h2>
-            <p className="mx-auto mt-1 max-w-md text-xs text-zinc-500 dark:text-zinc-400">
+          <div className="mt-10 rounded-2xl border border-dashed border-zinc-300 bg-white/80 px-6 py-20 text-center dark:border-zinc-800 dark:bg-[#131720]/60">
+            <Layers className="mx-auto h-10 w-10 text-zinc-400" />
+            <h2 className="mt-4 text-base font-semibold text-zinc-900 dark:text-zinc-100">
+              Belum Ada Template Publik di Kategori Ini
+            </h2>
+            <p className="mx-auto mt-1.5 max-w-md text-sm leading-relaxed text-zinc-500 dark:text-zinc-400">
               Jadilah kreator pertama! Buka Studio Anda, pilih desain terbaik Anda, lalu klik{' '}
               <strong>Bagikan ke Galeri</strong> untuk mulai mengumpulkan komisi ke Saldo Akun.
             </p>
             <button
               type="button"
-              onClick={() => onNavigate('/')}
-              className="mt-5 inline-flex h-9 items-center gap-1.5 rounded-lg bg-indigo-600 px-4 text-xs font-semibold text-white hover:bg-indigo-700"
+              onClick={() => onNavigate('/studio')}
+              className="mt-6 inline-flex h-10 items-center gap-2 rounded-xl bg-indigo-600 px-4 text-[13px] font-semibold text-white transition-colors hover:bg-indigo-700"
             >
               <span>Buka Studio Saya</span>
-              <ArrowRight className="h-3.5 w-3.5" />
+              <ArrowRight className="h-4 w-4" />
             </button>
           </div>
         ) : (
-          <section className="mt-6 grid grid-cols-1 gap-5 sm:grid-cols-2 lg:grid-cols-3">
+          <section className="mt-7 grid grid-cols-1 gap-6 sm:grid-cols-2 lg:grid-cols-3">
             {filtered.map((item) => {
               const isOwner = Boolean(user && item.creatorUid === user.uid);
               const isOwned = Boolean(user && purchasedIds.has(item.id));
@@ -385,58 +387,58 @@ export function PublicGalleryPage({ onOpenEditor, onNavigate }: PublicGalleryPag
               return (
                 <article
                   key={item.id}
-                  className="flex flex-col overflow-hidden rounded-xl border border-zinc-200 bg-white transition-colors hover:border-zinc-300 dark:border-zinc-800 dark:bg-zinc-900 dark:hover:border-zinc-700"
+                  className="studio-surface group flex flex-col overflow-hidden rounded-2xl transition-all duration-200 hover:border-zinc-300 hover:shadow-[0_10px_28px_-14px_rgba(15,23,42,0.14)] dark:hover:border-zinc-700 dark:hover:shadow-[0_12px_30px_-14px_rgba(0,0,0,0.5)]"
                 >
                   {/* Thumbnail */}
-                  <div className="relative aspect-[4/3] w-full overflow-hidden border-b border-zinc-200 bg-zinc-100 dark:border-zinc-800 dark:bg-zinc-950">
+                  <div className="studio-canvas-bg relative aspect-[16/11] w-full overflow-hidden border-b border-zinc-200/80 dark:border-zinc-800/85">
                     {item.thumbnailDataUrl ? (
                       <img
                         src={item.thumbnailDataUrl}
                         alt={item.title}
-                        className="h-full w-full object-contain p-3"
+                        className="h-full w-full object-contain p-4 transition-transform duration-200 group-hover:scale-[1.02]"
                       />
                     ) : (
                       <div className="flex h-full items-center justify-center text-xs text-zinc-400">
                         Pratinjau Desain
                       </div>
                     )}
-                    <div className="absolute top-2.5 right-2.5 rounded-md bg-zinc-900/85 px-2 py-0.5 font-mono text-[11px] font-semibold text-white tabular-nums">
+                    <div className="absolute top-3 right-3 rounded-lg bg-zinc-900/85 px-2.5 py-1 font-mono text-[11px] font-semibold text-white tabular-nums backdrop-blur-xs">
                       {item.accessType === 'free' ? 'GRATIS' : formatIdr(item.priceIdr)}
                     </div>
                   </div>
 
                   {/* Body */}
-                  <div className="flex flex-1 flex-col justify-between p-4">
+                  <div className="flex flex-1 flex-col justify-between p-5">
                     <div>
-                      <div className="flex items-center justify-between gap-2 text-[11px] text-zinc-500 dark:text-zinc-400">
-                        <span>{categoryLabel(item.category)}</span>
-                        <span>
+                      <div className="flex items-center justify-between gap-2 text-xs text-zinc-500 dark:text-zinc-400">
+                        <span className="font-medium">{categoryLabel(item.category)}</span>
+                        <span className="tabular-nums">
                           {item.paperLabel} · {item.pageCount} hal
                         </span>
                       </div>
-                      <h3 className="mt-1 line-clamp-1 text-sm font-bold text-zinc-900 dark:text-zinc-100">
+                      <h3 className="mt-1.5 line-clamp-1 text-[15px] font-semibold tracking-[-0.01em] text-zinc-900 dark:text-zinc-100">
                         {item.title}
                       </h3>
-                      <div className="mt-0.5 text-[11px] text-zinc-500 dark:text-zinc-400">
+                      <div className="mt-1 text-xs text-zinc-500 dark:text-zinc-400">
                         Oleh <strong className="font-medium text-zinc-700 dark:text-zinc-300">{item.creatorName}</strong>
                       </div>
                       {item.description && (
-                        <p className="mt-2 line-clamp-2 text-xs leading-relaxed text-zinc-600 dark:text-zinc-400">
+                        <p className="mt-2.5 line-clamp-2 text-[13px] leading-relaxed text-zinc-600 dark:text-zinc-400">
                           {item.description}
                         </p>
                       )}
                     </div>
 
-                    <div className="mt-4 border-t border-zinc-100 pt-3 dark:border-zinc-800">
-                      <div className="mb-2.5 flex items-center justify-between text-[11px] text-zinc-500 dark:text-zinc-400">
+                    <div className="mt-5 border-t border-zinc-100 pt-3.5 dark:border-zinc-800/80">
+                      <div className="mb-3 flex items-center justify-between text-xs text-zinc-500 dark:text-zinc-400">
                         {item.accessType === 'free' ? (
-                          <span className="inline-flex items-center gap-1 tabular-nums">
-                            <Users className="h-3 w-3" />
+                          <span className="inline-flex items-center gap-1.5 tabular-nums">
+                            <Users className="h-3.5 w-3.5" />
                             <span>{item.usageCount} pemakaian terverifikasi</span>
                           </span>
                         ) : (
-                          <span className="inline-flex items-center gap-1 tabular-nums">
-                            <ShoppingBag className="h-3 w-3" />
+                          <span className="inline-flex items-center gap-1.5 tabular-nums">
+                            <ShoppingBag className="h-3.5 w-3.5" />
                             <span>{item.purchaseCount} terjual</span>
                           </span>
                         )}
@@ -447,7 +449,7 @@ export function PublicGalleryPage({ onOpenEditor, onNavigate }: PublicGalleryPag
                         )}
                         {!isOwner && isOwned && (
                           <span className="inline-flex items-center gap-1 font-semibold text-emerald-600 dark:text-emerald-400">
-                            <CheckCircle2 className="h-3 w-3" />
+                            <CheckCircle2 className="h-3.5 w-3.5" />
                             <span>Sudah Dimiliki</span>
                           </span>
                         )}
@@ -457,7 +459,7 @@ export function PublicGalleryPage({ onOpenEditor, onNavigate }: PublicGalleryPag
                         type="button"
                         disabled={isBusy}
                         onClick={() => handleUseTemplate(item)}
-                        className={`inline-flex h-9 w-full items-center justify-center gap-1.5 rounded-lg text-xs font-semibold transition-colors disabled:opacity-50 ${
+                        className={`inline-flex h-10 w-full items-center justify-center gap-2 rounded-xl text-[13px] font-semibold transition-colors disabled:opacity-50 ${
                           !user
                             ? 'border border-zinc-300 bg-zinc-50 text-zinc-800 hover:bg-zinc-100 dark:border-zinc-700 dark:bg-zinc-800 dark:text-zinc-100'
                             : item.accessType === 'paid' && !isOwner && !isOwned
@@ -466,13 +468,13 @@ export function PublicGalleryPage({ onOpenEditor, onNavigate }: PublicGalleryPag
                         }`}
                       >
                         {isBusy ? (
-                          <Loader2 className="h-3.5 w-3.5 animate-spin" />
+                          <Loader2 className="h-4 w-4 animate-spin" />
                         ) : !user ? (
-                          <LogIn className="h-3.5 w-3.5" />
+                          <LogIn className="h-4 w-4" />
                         ) : item.accessType === 'paid' && !isOwner && !isOwned ? (
-                          <Crown className="h-3.5 w-3.5" />
+                          <Crown className="h-4 w-4" />
                         ) : (
-                          <ArrowRight className="h-3.5 w-3.5" />
+                          <ArrowRight className="h-4 w-4" />
                         )}
                         <span>
                           {isBusy

@@ -1732,9 +1732,9 @@ export async function handleEmailSend(req: ApiRequest, res: ApiResponse): Promis
   }
 }
 
-function isAllowedGoogleSheetHost(hostname: string): boolean {
+function isAllowedGoogleSheetRedirectHost(hostname: string): boolean {
   const h = hostname.toLowerCase();
-  return h === 'docs.google.com' || h.endsWith('.googleusercontent.com');
+  return h === 'docs.google.com' || h.endsWith('.docs.googleusercontent.com');
 }
 
 function normalizeGoogleSheetCsvUrl(rawUrl: string): string | null {
@@ -1744,9 +1744,12 @@ function normalizeGoogleSheetCsvUrl(rawUrl: string): string | null {
   } catch {
     return null;
   }
-  if (parsed.protocol !== 'https:') return null;
+  if (parsed.protocol !== 'https:' || parsed.port !== '' || parsed.username || parsed.password) {
+    return null;
+  }
   const host = parsed.hostname.toLowerCase();
-  if (!isAllowedGoogleSheetHost(host)) return null;
+  // Initial user-provided URL must always originate from docs.google.com/spreadsheets/d/...
+  if (host !== 'docs.google.com') return null;
 
   // Already a published CSV URL (/spreadsheets/d/e/.../pub?output=csv)
   if (parsed.pathname.includes('/spreadsheets/d/e/') && parsed.pathname.endsWith('/pub')) {
@@ -1775,10 +1778,38 @@ function normalizeGoogleSheetCsvUrl(rawUrl: string): string | null {
     return exportUrl.toString();
   }
 
-  if (host.endsWith('.googleusercontent.com')) {
-    return parsed.toString();
-  }
   return null;
+}
+
+async function readResponseWithByteCap(
+  resp: Response,
+  maxBytes: number
+): Promise<{ ok: true; buffer: Buffer } | { ok: false; tooLarge: true }> {
+  if (!resp.body || typeof resp.body.getReader !== 'function') {
+    const buf = Buffer.from(await resp.arrayBuffer());
+    if (buf.byteLength > maxBytes) return { ok: false, tooLarge: true };
+    return { ok: true, buffer: buf };
+  }
+  const reader = resp.body.getReader();
+  const chunks: Uint8Array[] = [];
+  let total = 0;
+  try {
+    while (true) {
+      const { done, value } = await reader.read();
+      if (done) break;
+      if (value) {
+        total += value.byteLength;
+        if (total > maxBytes) {
+          await reader.cancel().catch(() => {});
+          return { ok: false, tooLarge: true };
+        }
+        chunks.push(value);
+      }
+    }
+    return { ok: true, buffer: Buffer.concat(chunks.map((c) => Buffer.from(c))) };
+  } finally {
+    reader.releaseLock();
+  }
 }
 
 export async function handleSheetsFetchCsv(req: ApiRequest, res: ApiResponse): Promise<void> {
@@ -1789,6 +1820,46 @@ export async function handleSheetsFetchCsv(req: ApiRequest, res: ApiResponse): P
   }
   const user = await authenticateRequest(req, res);
   if (!user) return;
+
+  const authHeader = getHeaderString(req, 'authorization');
+  const tokenMatch = /^Bearer\s+(.+)$/i.exec(authHeader.trim());
+  const bearerToken = tokenMatch?.[1]?.trim() || '';
+  if (!bearerToken) {
+    sendJson(res, 401, { error: 'Token autentikasi tidak ditemukan.' });
+    return;
+  }
+
+  // Enforce server-side Pro / Instansi / Admin authorization (anti-bypass)
+  try {
+    const uidEncoded = encodeURIComponent(user.uid);
+    const [subDoc, adminDoc] = await Promise.all([
+      fetchFirestoreDocWithToken(`subscriptions/${uidEncoded}`, bearerToken),
+      fetchFirestoreDocWithToken(`admins/${uidEncoded}`, bearerToken),
+    ]);
+    const isAdmin =
+      adminDoc.exists ||
+      (user.emailVerified && user.email.toLowerCase() === BOOTSTRAP_ADMIN_EMAIL_SERVER);
+    const sFields = subDoc.fields;
+    const rawTier = fsGetString(sFields, 'tier', 'free');
+    const rawStatus = fsGetString(sFields, 'status', 'active');
+    const expiresAt = fsGetString(sFields, 'expiresAt', '');
+    const expiresMs = expiresAt ? Date.parse(expiresAt) : NaN;
+    const isPaidActive =
+      (rawTier === 'pro' || rawTier === 'institution') &&
+      rawStatus === 'active' &&
+      (!Number.isFinite(expiresMs) || expiresMs >= Date.now());
+    if (!isPaidActive && !isAdmin) {
+      sendJson(res, 403, {
+        error: 'Fitur impor langsung Google Sheets khusus untuk paket Pro & Instansi aktif.',
+      });
+      return;
+    }
+  } catch {
+    sendJson(res, 503, {
+      error: 'Gagal memverifikasi status langganan akun. Coba beberapa saat lagi.',
+    });
+    return;
+  }
 
   if (!checkUserRateLimit('sheets_csv', user.uid, 25, 60_000)) {
     sendJson(res, 429, { error: 'Terlalu banyak permintaan sinkronisasi Google Sheets. Tunggu sebentar.' });
@@ -1839,7 +1910,13 @@ export async function handleSheetsFetchCsv(req: ApiRequest, res: ApiResponse): P
           });
           return;
         }
-        if (nextUrl.protocol !== 'https:' || !isAllowedGoogleSheetHost(nextUrl.hostname)) {
+        if (
+          nextUrl.protocol !== 'https:' ||
+          nextUrl.port !== '' ||
+          nextUrl.username ||
+          nextUrl.password ||
+          !isAllowedGoogleSheetRedirectHost(nextUrl.hostname)
+        ) {
           sendJson(res, 400, { error: 'Pengalihan URL Google Sheets menuju domain yang tidak diizinkan.' });
           return;
         }
@@ -1878,12 +1955,12 @@ export async function handleSheetsFetchCsv(req: ApiRequest, res: ApiResponse): P
       return;
     }
 
-    const buf = Buffer.from(await finalRes.arrayBuffer());
-    if (buf.byteLength > MAX_CSV_BYTES) {
+    const readResult = await readResponseWithByteCap(finalRes, MAX_CSV_BYTES);
+    if (!readResult.ok) {
       sendJson(res, 413, { error: 'Ukuran CSV Google Sheets melebihi batas maksimal 2 MB.' });
       return;
     }
-    const csv = buf.toString('utf8');
+    const csv = readResult.buffer.toString('utf8');
     const rowHint = Math.max(0, csv.split(/\r?\n/).filter((l) => l.trim().length > 0).length - 1);
 
     sendJson(res, 200, {

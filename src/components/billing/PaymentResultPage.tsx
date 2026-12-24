@@ -352,7 +352,7 @@ export function PaymentResultPage({ status, onNavigate }: PaymentResultPageProps
                 <>
                   <button
                     type="button"
-                    onClick={() => onNavigate('/')}
+                    onClick={() => onNavigate('/studio')}
                     className="inline-flex h-10 items-center justify-center gap-2 rounded-lg bg-indigo-600 px-5 text-xs font-semibold text-white transition-colors hover:bg-indigo-700"
                   >
                     <LayoutGrid className="h-4 w-4" />

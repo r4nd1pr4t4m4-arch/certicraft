@@ -3,6 +3,7 @@ import {
   deleteDoc,
   doc,
   getDocs,
+  limit,
   query,
   runTransaction,
   setDoc,
@@ -24,7 +25,7 @@ import type {
   WalletRecord,
   WalletTransactionRecord,
 } from '@/src/types/cloud';
-import type { AssetRecord, TemplateRecord } from '@/src/types/template';
+import { getTemplateKind, type AssetRecord, type TemplateRecord } from '@/src/types/template';
 import {
   calculateDirectExternalCheckout,
   getCurrentPeriodKey,
@@ -170,6 +171,18 @@ export async function submitPublicTemplate(params: {
     priceIdr,
   } = params;
 
+  if (!auth.currentUser || auth.currentUser.uid !== uid) {
+    throw new Error('Sesi login tidak valid atau telah berakhir. Silakan masuk kembali dengan Google.');
+  }
+  if (!auth.currentUser.emailVerified) {
+    throw new Error(
+      'Email akun Google Anda belum terverifikasi. Verifikasi email diperlukan sebelum mengajukan template ke Galeri Publik.'
+    );
+  }
+  if (getTemplateKind(template) !== 'certificate') {
+    throw new Error('Hanya template Sertifikat/Piagam yang dapat diajukan ke Galeri Publik.');
+  }
+
   if (template.isRemixLocked || template.sourcePublicTemplateId) {
     throw new Error(
       'Proteksi Remix Aktif: Template yang berasal dari Galeri Publik tidak dapat diajukan ulang sebagai karya publik Anda.'
@@ -249,6 +262,31 @@ export async function listApprovedPublicTemplates(): Promise<PublicTemplateRecor
     return snap.docs
       .map((d) => d.data() as PublicTemplateRecord)
       .sort((a, b) => b.createdAt.localeCompare(a.createdAt));
+  } catch (err) {
+    handleFirestoreError(err, OperationType.LIST, 'publicTemplates');
+  }
+}
+
+/**
+ * Bounded query for Home page spotlight so initial page loads stay within Firestore quota limits.
+ */
+export async function listFeaturedPublicTemplates(
+  maxItems = 12
+): Promise<PublicTemplateRecord[]> {
+  const safeLimit = Math.max(1, Math.min(24, Math.floor(maxItems)));
+  try {
+    const snap = await getDocs(
+      query(collection(db, 'publicTemplates'), where('status', '==', 'approved'), limit(safeLimit))
+    );
+    return snap.docs
+      .map((d) => d.data() as PublicTemplateRecord)
+      .sort((a, b) => {
+        const scoreDiff =
+          (Number(b.usageCount || 0) + Number(b.purchaseCount || 0)) -
+          (Number(a.usageCount || 0) + Number(a.purchaseCount || 0));
+        if (scoreDiff !== 0) return scoreDiff;
+        return String(b.createdAt || '').localeCompare(String(a.createdAt || ''));
+      });
   } catch (err) {
     handleFirestoreError(err, OperationType.LIST, 'publicTemplates');
   }

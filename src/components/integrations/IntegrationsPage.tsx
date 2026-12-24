@@ -90,20 +90,20 @@ export function IntegrationsPage({ onNavigate }: IntegrationsPageProps) {
   };
 
   return (
-    <div className="flex min-h-screen flex-col bg-zinc-50 text-zinc-900 dark:bg-zinc-950 dark:text-zinc-100">
+    <div className="studio-page flex min-h-screen flex-col">
       <AppHeader currentPath="/integrasi" onNavigate={onNavigate} />
 
-      <main className="mx-auto w-full max-w-5xl flex-1 px-4 py-8 sm:px-6 lg:px-8">
-        <div className="flex flex-col gap-3 border-b border-zinc-200 pb-6 sm:flex-row sm:items-end sm:justify-between dark:border-zinc-800">
+      <main className="mx-auto w-full max-w-5xl flex-1 px-4 py-10 sm:px-6 sm:py-12 lg:px-8">
+        <div className="flex flex-col gap-4 border-b border-zinc-200/85 pb-8 sm:flex-row sm:items-end sm:justify-between dark:border-zinc-800/80">
           <div>
             <div className="inline-flex items-center gap-1.5 text-xs font-semibold text-indigo-600 dark:text-indigo-400">
               <ShieldCheck className="h-3.5 w-3.5" />
               <span>Integrasi Mandiri (100% BYOK)</span>
             </div>
-            <h1 className="mt-1 text-2xl font-bold tracking-tight text-zinc-900 sm:text-3xl dark:text-zinc-100">
+            <h1 className="mt-1.5 text-2xl font-bold tracking-[-0.025em] text-zinc-900 sm:text-[1.875rem] dark:text-zinc-50">
               Gateway WhatsApp &amp; Email Akun
             </h1>
-            <p className="mt-1 max-w-2xl text-sm text-zinc-600 dark:text-zinc-400">
+            <p className="mt-2 max-w-2xl text-sm leading-relaxed text-zinc-600 dark:text-zinc-400">
               Hubungkan token WhatsApp (Fonnte, Wablas, Meta Cloud) serta SMTP, Resend, atau Brevo
               milik Anda sendiri. Seluruh kredensial dienkripsi AES-256-GCM di server.
             </p>
@@ -112,7 +112,7 @@ export function IntegrationsPage({ onNavigate }: IntegrationsPageProps) {
             <button
               type="button"
               onClick={() => onNavigate('/tim')}
-              className="inline-flex h-10 shrink-0 items-center gap-2 rounded-lg border border-zinc-200 bg-white px-4 text-xs font-semibold text-zinc-700 transition-colors hover:bg-zinc-50 whitespace-nowrap dark:border-zinc-800 dark:bg-zinc-900 dark:text-zinc-200 dark:hover:bg-zinc-800"
+              className="inline-flex h-10 shrink-0 items-center gap-2 rounded-xl border border-zinc-200/90 bg-white px-4 text-[13px] font-semibold text-zinc-700 shadow-xs transition-colors hover:bg-zinc-50 whitespace-nowrap dark:border-zinc-800 dark:bg-[#131720] dark:text-zinc-200 dark:hover:bg-zinc-800"
             >
               <Users className="h-4 w-4 text-indigo-600 dark:text-indigo-400" />
               <span>Gateway Ruang Kerja Tim</span>
@@ -121,7 +121,7 @@ export function IntegrationsPage({ onNavigate }: IntegrationsPageProps) {
         </div>
 
         {/* Segmented Switcher */}
-        <div className="mt-6 flex flex-wrap gap-2">
+        <div className="mt-8 flex flex-wrap gap-2">
           {(
             [
               ['whatsapp', 'WhatsApp Gateway', MessageSquare],
@@ -132,10 +132,10 @@ export function IntegrationsPage({ onNavigate }: IntegrationsPageProps) {
               key={key}
               type="button"
               onClick={() => setTab(key)}
-              className={`inline-flex h-10 items-center gap-2 rounded-lg px-4 text-xs font-semibold transition-colors ${
+              className={`inline-flex h-10 items-center gap-2 rounded-xl px-4 text-[13px] font-semibold transition-colors ${
                 tab === key
-                  ? 'bg-indigo-600 text-white'
-                  : 'border border-zinc-200 bg-white text-zinc-700 hover:bg-zinc-50 dark:border-zinc-800 dark:bg-zinc-900 dark:text-zinc-300'
+                  ? 'bg-indigo-600 text-white shadow-xs'
+                  : 'border border-zinc-200/90 bg-white text-zinc-700 hover:bg-zinc-50 dark:border-zinc-800 dark:bg-[#131720] dark:text-zinc-300 dark:hover:bg-zinc-800/70'
               }`}
             >
               <Icon className="h-4 w-4" />
@@ -144,14 +144,14 @@ export function IntegrationsPage({ onNavigate }: IntegrationsPageProps) {
           ))}
         </div>
 
-        <div className="mt-6 space-y-6">
+        <div className="mt-8 space-y-6">
           {!user ? (
-            <div className="rounded-2xl border border-zinc-200 bg-white p-8 text-center dark:border-zinc-800 dark:bg-zinc-900">
+            <div className="studio-surface rounded-2xl p-10 text-center">
               <Lock className="mx-auto h-8 w-8 text-zinc-400" />
-              <h2 className="mt-3 text-base font-bold text-zinc-900 dark:text-zinc-100">
+              <h2 className="mt-4 text-base font-bold text-zinc-900 dark:text-zinc-100">
                 Masuk untuk Mengelola Gateway {tab === 'whatsapp' ? 'WhatsApp' : 'Email'}
               </h2>
-              <p className="mx-auto mt-1 max-w-md text-xs leading-relaxed text-zinc-600 dark:text-zinc-400">
+              <p className="mx-auto mt-1.5 max-w-md text-[13px] leading-relaxed text-zinc-600 dark:text-zinc-400">
                 Kredensial Anda terikat aman pada akun Google Anda dan tersinkronisasi lintas
                 perangkat setelah dienkripsi.
               </p>
@@ -159,7 +159,7 @@ export function IntegrationsPage({ onNavigate }: IntegrationsPageProps) {
                 type="button"
                 disabled={signingIn}
                 onClick={() => void handleSignIn()}
-                className="mt-5 inline-flex h-10 items-center gap-2 rounded-lg bg-indigo-600 px-5 text-xs font-semibold text-white hover:bg-indigo-700 disabled:opacity-50"
+                className="mt-6 inline-flex h-10 items-center gap-2 rounded-xl bg-indigo-600 px-5 text-[13px] font-semibold text-white shadow-xs transition-colors hover:bg-indigo-700 disabled:opacity-50"
               >
                 <LogIn className="h-4 w-4" />
                 <span>{signingIn ? 'Memuat...' : 'Masuk dengan Google'}</span>
@@ -167,12 +167,12 @@ export function IntegrationsPage({ onNavigate }: IntegrationsPageProps) {
             </div>
           ) : !isPaid ? (
             <div className="space-y-6">
-              <div className="rounded-2xl border border-zinc-200 bg-white p-8 text-center dark:border-zinc-800 dark:bg-zinc-900">
+              <div className="studio-surface rounded-2xl p-10 text-center">
                 <Crown className="mx-auto h-8 w-8 text-indigo-600 dark:text-indigo-400" />
-                <h2 className="mt-3 text-base font-bold text-zinc-900 dark:text-zinc-100">
+                <h2 className="mt-4 text-base font-bold text-zinc-900 dark:text-zinc-100">
                   Khusus Paket Pro &amp; Instansi
                 </h2>
-                <p className="mx-auto mt-1.5 max-w-lg text-xs leading-relaxed text-zinc-600 dark:text-zinc-400">
+                <p className="mx-auto mt-2 max-w-lg text-[13px] leading-relaxed text-zinc-600 dark:text-zinc-400">
                   Integrasi WhatsApp dan Email otomatis (SMTP, Resend, Brevo, Fonnte, Wablas, Meta
                   Cloud) dengan enkripsi server tersedia untuk akun Pro dan Instansi. Anda tetap
                   dapat mengirim sertifikat gratis menggunakan tautan{' '}
@@ -181,7 +181,7 @@ export function IntegrationsPage({ onNavigate }: IntegrationsPageProps) {
                 <button
                   type="button"
                   onClick={() => onNavigate('/paket')}
-                  className="mt-5 inline-flex h-10 items-center gap-2 rounded-lg bg-indigo-600 px-5 text-xs font-semibold text-white hover:bg-indigo-700"
+                  className="mt-6 inline-flex h-10 items-center gap-2 rounded-xl bg-indigo-600 px-5 text-[13px] font-semibold text-white shadow-xs transition-colors hover:bg-indigo-700"
                 >
                   <span>Lihat Paket Pro &amp; Instansi</span>
                   <ArrowRight className="h-4 w-4" />
@@ -189,12 +189,12 @@ export function IntegrationsPage({ onNavigate }: IntegrationsPageProps) {
               </div>
 
               {tab === 'whatsapp' && workspaceWaGateways.length > 0 && (
-                <div className="rounded-2xl border border-zinc-200 bg-white p-6 dark:border-zinc-800 dark:bg-zinc-900">
-                  <div className="flex items-center gap-2 text-sm font-semibold text-zinc-900 dark:text-zinc-100">
+                <div className="studio-surface rounded-2xl p-6">
+                  <div className="flex items-center gap-2 text-[15px] font-semibold text-zinc-900 dark:text-zinc-100">
                     <ShieldCheck className="h-4 w-4 text-emerald-600 dark:text-emerald-400" />
                     <span>Gateway WhatsApp Ruang Kerja Tim yang Tersedia</span>
                   </div>
-                  <div className="mt-4 divide-y divide-zinc-200 border-t border-zinc-200 dark:divide-zinc-800 dark:border-zinc-800">
+                  <div className="mt-4 divide-y divide-zinc-200/80 border-t border-zinc-200/80 dark:divide-zinc-800/80 dark:border-zinc-800/80">
                     {workspaceWaGateways.map(({ workspace, integration }) => {
                       const activeList = getConfiguredProviders(integration).map((p) =>
                         p === 'fonnte' ? 'Fonnte' : p === 'wablas' ? 'Wablas' : 'Meta Cloud'
@@ -202,7 +202,7 @@ export function IntegrationsPage({ onNavigate }: IntegrationsPageProps) {
                       return (
                         <div
                           key={workspace.id}
-                          className="flex flex-wrap items-center justify-between gap-2 py-3 text-xs"
+                          className="flex flex-wrap items-center justify-between gap-2 py-3.5 text-[13px]"
                         >
                           <div className="font-semibold text-zinc-900 dark:text-zinc-100">
                             {workspace.name}
@@ -218,12 +218,12 @@ export function IntegrationsPage({ onNavigate }: IntegrationsPageProps) {
               )}
 
               {tab === 'email' && workspaceEmailGateways.length > 0 && (
-                <div className="rounded-2xl border border-zinc-200 bg-white p-6 dark:border-zinc-800 dark:bg-zinc-900">
-                  <div className="flex items-center gap-2 text-sm font-semibold text-zinc-900 dark:text-zinc-100">
+                <div className="studio-surface rounded-2xl p-6">
+                  <div className="flex items-center gap-2 text-[15px] font-semibold text-zinc-900 dark:text-zinc-100">
                     <ShieldCheck className="h-4 w-4 text-emerald-600 dark:text-emerald-400" />
                     <span>Gateway Email Ruang Kerja Tim yang Tersedia</span>
                   </div>
-                  <div className="mt-4 divide-y divide-zinc-200 border-t border-zinc-200 dark:divide-zinc-800 dark:border-zinc-800">
+                  <div className="mt-4 divide-y divide-zinc-200/80 border-t border-zinc-200/80 dark:divide-zinc-800/80 dark:border-zinc-800/80">
                     {workspaceEmailGateways.map(({ workspace, integration }) => {
                       const activeList = getConfiguredEmailProviders(integration).map((p) =>
                         p === 'smtp' ? 'SMTP' : p === 'resend' ? 'Resend' : 'Brevo'
@@ -231,7 +231,7 @@ export function IntegrationsPage({ onNavigate }: IntegrationsPageProps) {
                       return (
                         <div
                           key={workspace.id}
-                          className="flex flex-wrap items-center justify-between gap-2 py-3 text-xs"
+                          className="flex flex-wrap items-center justify-between gap-2 py-3.5 text-[13px]"
                         >
                           <div className="font-semibold text-zinc-900 dark:text-zinc-100">
                             {workspace.name}
@@ -256,9 +256,9 @@ export function IntegrationsPage({ onNavigate }: IntegrationsPageProps) {
               />
 
               {workspaceWaGateways.length > 0 && (
-                <div className="rounded-2xl border border-zinc-200 bg-white p-6 dark:border-zinc-800 dark:bg-zinc-900">
+                <div className="studio-surface rounded-2xl p-6">
                   <div className="flex flex-wrap items-center justify-between gap-2">
-                    <div className="flex items-center gap-2 text-sm font-semibold text-zinc-900 dark:text-zinc-100">
+                    <div className="flex items-center gap-2 text-[15px] font-semibold text-zinc-900 dark:text-zinc-100">
                       <ShieldCheck className="h-4 w-4 text-emerald-600 dark:text-emerald-400" />
                       <span>Gateway WhatsApp Ruang Kerja Tim Aktif</span>
                     </div>
@@ -270,11 +270,11 @@ export function IntegrationsPage({ onNavigate }: IntegrationsPageProps) {
                       Kelola di Ruang Kerja Tim →
                     </button>
                   </div>
-                  <p className="mt-1 text-xs text-zinc-600 dark:text-zinc-400">
+                  <p className="mt-1.5 text-[13px] text-zinc-600 dark:text-zinc-400">
                     Saat mengirim massal dari Riwayat Terbit, sistem otomatis memprioritaskan
                     gateway Ruang Kerja Tim terlebih dahulu dan Anda dapat beralih manual.
                   </p>
-                  <div className="mt-4 divide-y divide-zinc-200 border-t border-zinc-200 dark:divide-zinc-800 dark:border-zinc-800">
+                  <div className="mt-4 divide-y divide-zinc-200/80 border-t border-zinc-200/80 dark:divide-zinc-800/80 dark:border-zinc-800/80">
                     {workspaceWaGateways.map(({ workspace, integration }) => {
                       const activeList = getConfiguredProviders(integration).map((p) =>
                         p === 'fonnte' ? 'Fonnte' : p === 'wablas' ? 'Wablas' : 'Meta Cloud'
@@ -282,7 +282,7 @@ export function IntegrationsPage({ onNavigate }: IntegrationsPageProps) {
                       return (
                         <div
                           key={workspace.id}
-                          className="flex flex-wrap items-center justify-between gap-2 py-3 text-xs"
+                          className="flex flex-wrap items-center justify-between gap-2 py-3.5 text-[13px]"
                         >
                           <div className="font-semibold text-zinc-900 dark:text-zinc-100">
                             {workspace.name}
@@ -307,9 +307,9 @@ export function IntegrationsPage({ onNavigate }: IntegrationsPageProps) {
               />
 
               {workspaceEmailGateways.length > 0 && (
-                <div className="rounded-2xl border border-zinc-200 bg-white p-6 dark:border-zinc-800 dark:bg-zinc-900">
+                <div className="studio-surface rounded-2xl p-6">
                   <div className="flex flex-wrap items-center justify-between gap-2">
-                    <div className="flex items-center gap-2 text-sm font-semibold text-zinc-900 dark:text-zinc-100">
+                    <div className="flex items-center gap-2 text-[15px] font-semibold text-zinc-900 dark:text-zinc-100">
                       <ShieldCheck className="h-4 w-4 text-emerald-600 dark:text-emerald-400" />
                       <span>Gateway Email Ruang Kerja Tim Aktif</span>
                     </div>
@@ -321,11 +321,11 @@ export function IntegrationsPage({ onNavigate }: IntegrationsPageProps) {
                       Kelola di Ruang Kerja Tim →
                     </button>
                   </div>
-                  <p className="mt-1 text-xs text-zinc-600 dark:text-zinc-400">
+                  <p className="mt-1.5 text-[13px] text-zinc-600 dark:text-zinc-400">
                     Saat mengirim email massal, gateway Ruang Kerja Tim otomatis diprioritaskan dan
                     tetap dapat diganti manual ke gateway akun pribadi Anda.
                   </p>
-                  <div className="mt-4 divide-y divide-zinc-200 border-t border-zinc-200 dark:divide-zinc-800 dark:border-zinc-800">
+                  <div className="mt-4 divide-y divide-zinc-200/80 border-t border-zinc-200/80 dark:divide-zinc-800/80 dark:border-zinc-800/80">
                     {workspaceEmailGateways.map(({ workspace, integration }) => {
                       const activeList = getConfiguredEmailProviders(integration).map((p) =>
                         p === 'smtp' ? 'SMTP' : p === 'resend' ? 'Resend' : 'Brevo'
@@ -333,7 +333,7 @@ export function IntegrationsPage({ onNavigate }: IntegrationsPageProps) {
                       return (
                         <div
                           key={workspace.id}
-                          className="flex flex-wrap items-center justify-between gap-2 py-3 text-xs"
+                          className="flex flex-wrap items-center justify-between gap-2 py-3.5 text-[13px]"
                         >
                           <div className="font-semibold text-zinc-900 dark:text-zinc-100">
                             {workspace.name}
@@ -351,7 +351,7 @@ export function IntegrationsPage({ onNavigate }: IntegrationsPageProps) {
           )}
 
           {user && isPaid && (
-            <div className="border-t border-zinc-200 pt-5 text-xs leading-relaxed text-zinc-500 dark:border-zinc-800 dark:text-zinc-400">
+            <div className="border-t border-zinc-200/85 pt-6 text-xs leading-relaxed text-zinc-500 dark:border-zinc-800/80 dark:text-zinc-400">
               <strong className="text-zinc-700 dark:text-zinc-200">
                 Catatan keamanan Custom Domain:
               </strong>{' '}

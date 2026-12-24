@@ -48,21 +48,29 @@ export function usePWAInstall() {
     };
   }, []);
 
+  const [prompting, setPrompting] = useState(false);
+
   const promptInstall = useCallback(async () => {
-    if (!installPrompt) return false;
-    await installPrompt.prompt();
-    const { outcome } = await installPrompt.userChoice;
-    if (outcome === 'accepted') {
+    if (!installPrompt || prompting) return false;
+    setPrompting(true);
+    try {
+      await installPrompt.prompt();
+      const { outcome } = await installPrompt.userChoice;
       setInstallPrompt(null);
-      return true;
+      return outcome === 'accepted';
+    } catch {
+      setInstallPrompt(null);
+      return false;
+    } finally {
+      setPrompting(false);
     }
-    return false;
-  }, [installPrompt]);
+  }, [installPrompt, prompting]);
 
   return {
     canInstall: Boolean(installPrompt) && !isInstalled,
     isInstalled,
     isIOS: isIOS && !isInstalled,
+    prompting,
     promptInstall,
   };
 }

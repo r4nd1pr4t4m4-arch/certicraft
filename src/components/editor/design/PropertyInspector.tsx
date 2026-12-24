@@ -53,21 +53,25 @@ interface PropertyInspectorProps {
   onOpenFontManager: () => void;
 }
 
+const MAX_REPLACE_IMAGE_BYTES = 25 * 1024 * 1024; // 25 MB
+
 export function PropertyInspector({ onOpenFontManager }: PropertyInspectorProps) {
-  const {
-    template,
-    activePageIndex,
-    selectedIds,
-    updateElement,
-    deleteElements,
-    duplicateElements,
-    alignSelected,
-    distributeSelected,
-    setRichTextSheetElementId,
-  } = useEditorStore();
-  const { toast, fontLibraryVersion } = useUiStore();
+  const template = useEditorStore((s) => s.template);
+  const activePageIndex = useEditorStore((s) => s.activePageIndex);
+  const selectedIds = useEditorStore((s) => s.selectedIds);
+  const updateElement = useEditorStore((s) => s.updateElement);
+  const deleteElements = useEditorStore((s) => s.deleteElements);
+  const duplicateElements = useEditorStore((s) => s.duplicateElements);
+  const alignSelected = useEditorStore((s) => s.alignSelected);
+  const distributeSelected = useEditorStore((s) => s.distributeSelected);
+  const setRichTextSheetElementId = useEditorStore((s) => s.setRichTextSheetElementId);
+
+  const toast = useUiStore((s) => s.toast);
+  const fontLibraryVersion = useUiStore((s) => s.fontLibraryVersion);
+
   const [customFonts, setCustomFonts] = useState<CustomFontRecord[]>([]);
   const [photoVarDraft, setPhotoVarDraft] = useState('');
+  const [replacingImg, setReplacingImg] = useState(false);
   const [ornamentCategory, setOrnamentCategory] = useState<'all' | OrnamentCategory>('all');
   const [ornamentQuery, setOrnamentQuery] = useState('');
   const replaceImgRef = useRef<HTMLInputElement>(null);
@@ -85,8 +89,19 @@ export function PropertyInspector({ onOpenFontManager }: PropertyInspectorProps)
   }, [ornamentCategory, ornamentQuery]);
 
   useEffect(() => {
-    storageRepo.listFonts().then(setCustomFonts);
-  }, [selectedIds, fontLibraryVersion]);
+    let active = true;
+    storageRepo
+      .listFonts()
+      .then((list) => {
+        if (active) setCustomFonts(list);
+      })
+      .catch(() => {
+        if (active) setCustomFonts([]);
+      });
+    return () => {
+      active = false;
+    };
+  }, [fontLibraryVersion]);
 
   const page = template?.pages[activePageIndex];
   const selectedElements = page ? page.elements.filter((e) => selectedIds.includes(e.id)) : [];
@@ -191,7 +206,12 @@ export function PropertyInspector({ onOpenFontManager }: PropertyInspectorProps)
   const handleReplaceStaticImg = async (e: React.ChangeEvent<HTMLInputElement>) => {
     const file = e.target.files?.[0];
     e.target.value = '';
-    if (!file || el.type !== 'image') return;
+    if (!file || el.type !== 'image' || replacingImg) return;
+    if (file.size > MAX_REPLACE_IMAGE_BYTES) {
+      toast('Ukuran file gambar terlalu besar (maksimal 25 MB).', 'error');
+      return;
+    }
+    setReplacingImg(true);
     try {
       const opt = await optimizeUploadedImage(file, 2000);
       const assetId = createId();
@@ -211,6 +231,8 @@ export function PropertyInspector({ onOpenFontManager }: PropertyInspectorProps)
       toast('Gambar elemen berhasil diperbarui.', 'success');
     } catch (err) {
       toast(err instanceof Error ? err.message : 'Gagal mengganti gambar', 'error');
+    } finally {
+      setReplacingImg(false);
     }
   };
 
@@ -249,12 +271,16 @@ export function PropertyInspector({ onOpenFontManager }: PropertyInspectorProps)
         <div className="flex items-center gap-1.5">
           <input
             type="text"
+            aria-label="Nama elemen"
+            maxLength={80}
             value={el.name}
             onChange={(e) => updateElement(el.id, { name: e.target.value })}
             className="h-8 min-w-0 flex-1 rounded-md border border-zinc-200 bg-transparent px-2 text-xs font-semibold text-zinc-900 focus:border-indigo-500 focus:outline-none dark:border-zinc-800 dark:text-zinc-100"
           />
           <button
             type="button"
+            aria-pressed={Boolean(el.locked)}
+            aria-label={el.locked ? 'Buka Kunci Elemen' : 'Kunci Elemen'}
             onClick={() => updateElement(el.id, { locked: !el.locked })}
             title={el.locked ? 'Buka Kunci' : 'Kunci Elemen'}
             className={`flex h-8 w-8 shrink-0 items-center justify-center rounded-md border ${
@@ -267,6 +293,7 @@ export function PropertyInspector({ onOpenFontManager }: PropertyInspectorProps)
           </button>
           <button
             type="button"
+            aria-label="Duplikat elemen"
             onClick={() => duplicateElements([el.id])}
             title="Duplikat (Ctrl+D)"
             className="flex h-8 w-8 shrink-0 items-center justify-center rounded-md border border-zinc-200 text-zinc-500 hover:bg-zinc-100 dark:border-zinc-800 dark:hover:bg-zinc-800"
@@ -275,6 +302,7 @@ export function PropertyInspector({ onOpenFontManager }: PropertyInspectorProps)
           </button>
           <button
             type="button"
+            aria-label="Hapus elemen"
             onClick={() => deleteElements([el.id])}
             title="Hapus"
             className="flex h-8 w-8 shrink-0 items-center justify-center rounded-md border border-zinc-200 text-zinc-500 hover:border-red-300 hover:bg-red-50 hover:text-red-600 dark:border-zinc-800 dark:hover:bg-red-950/40"
@@ -312,6 +340,7 @@ export function PropertyInspector({ onOpenFontManager }: PropertyInspectorProps)
             />
             <button
               type="button"
+              aria-pressed={Boolean(el.keepAspectRatio)}
               onClick={() =>
                 updateElement(el.id, { keepAspectRatio: !el.keepAspectRatio })
               }
@@ -403,7 +432,11 @@ export function PropertyInspector({ onOpenFontManager }: PropertyInspectorProps)
                 value={el.fontFamily}
                 onChange={async (e) => {
                   const fam = e.target.value;
-                  await loadGoogleFontOnDemand(fam);
+                  try {
+                    await loadGoogleFontOnDemand(fam);
+                  } catch {
+                    // Tetap terapkan font meskipun offline / gagal mengunduh Google Font
+                  }
                   updateElement(el.id, { fontFamily: fam } as Partial<TextElement>);
                 }}
                 className="mt-1 h-9 w-full rounded-md border border-zinc-200 bg-white px-2.5 text-xs text-zinc-900 dark:border-zinc-700 dark:bg-zinc-900 dark:text-zinc-100"
@@ -1371,6 +1404,7 @@ function AlignmentBar({
             key={b.id}
             type="button"
             title={b.label}
+            aria-label={b.label}
             onClick={() => onAlign(b.id)}
             className="flex h-7 items-center justify-center rounded-md text-zinc-600 transition-colors hover:bg-white hover:text-zinc-900 dark:text-zinc-400 dark:hover:bg-zinc-800 dark:hover:text-zinc-100"
           >

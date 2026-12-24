@@ -1,4 +1,4 @@
-import React, { useMemo, useRef, useState } from 'react';
+import React, { useEffect, useMemo, useRef, useState } from 'react';
 import {
   FileSpreadsheet,
   Upload,
@@ -13,6 +13,9 @@ import {
   Loader2,
   Lock,
   RefreshCw,
+  ChevronLeft,
+  ChevronRight,
+  Check,
 } from 'lucide-react';
 import * as XLSX from 'xlsx';
 import { fetchGoogleSheetCsv } from '@/src/lib/cloud/v4-service';
@@ -43,26 +46,36 @@ import { Modal } from '@/src/components/ui/Modal';
 import { PhotoMapperModal, type ZipSkippedSummary } from './PhotoMapperModal';
 import { GoogleSheetsImportModal } from '@/src/components/workspace/GoogleSheetsImportModal';
 
+const MAX_EXCEL_FILE_BYTES = 25 * 1024 * 1024;
+const MAX_SINGLE_PHOTO_BYTES = 25 * 1024 * 1024;
+const EMPTY_ISSUES_PER_PAGE = 25;
+
 interface ExcelUploadWizardProps {
   onNavigate?: (path: string) => void;
 }
 
 export function ExcelUploadWizard({ onNavigate }: ExcelUploadWizardProps) {
-  const { template, setGoogleSheetUrl } = useEditorStore();
-  const { isPaidActive } = useAccountStore();
-  const {
-    bulkRows,
-    bulkPhotoMap,
-    setBulkData,
-    addBulkRow,
-    updateBulkCell,
-    deleteBulkRow,
-    addBulkPhotoEntries,
-    setManualBulkPhoto,
-    clearBulkPhotos,
-    clearBulkData,
-  } = useSessionStore();
-  const { toast } = useUiStore();
+  const template = useEditorStore((s) => s.template);
+  const setGoogleSheetUrl = useEditorStore((s) => s.setGoogleSheetUrl);
+
+  const authReady = useAccountStore((s) => s.authReady);
+  const user = useAccountStore((s) => s.user);
+  const isAdmin = useAccountStore((s) => s.isAdmin);
+  const isPaidActive = useAccountStore((s) => s.isPaidActive);
+
+  const bulkRows = useSessionStore((s) => s.bulkRows);
+  const bulkPhotoMap = useSessionStore((s) => s.bulkPhotoMap);
+  const setBulkData = useSessionStore((s) => s.setBulkData);
+  const addBulkRow = useSessionStore((s) => s.addBulkRow);
+  const updateBulkCell = useSessionStore((s) => s.updateBulkCell);
+  const updateBulkCellsBatch = useSessionStore((s) => s.updateBulkCellsBatch);
+  const deleteBulkRow = useSessionStore((s) => s.deleteBulkRow);
+  const addBulkPhotoEntries = useSessionStore((s) => s.addBulkPhotoEntries);
+  const setManualBulkPhoto = useSessionStore((s) => s.setManualBulkPhoto);
+  const clearBulkPhotos = useSessionStore((s) => s.clearBulkPhotos);
+  const clearBulkData = useSessionStore((s) => s.clearBulkData);
+
+  const toast = useUiStore((s) => s.toast);
 
   const excelInputRef = useRef<HTMLInputElement>(null);
   const photosInputRef = useRef<HTMLInputElement>(null);
@@ -74,14 +87,25 @@ export function ExcelUploadWizard({ onNavigate }: ExcelUploadWizardProps) {
   const [headerRowIdx, setHeaderRowIdx] = useState(0);
   const [mapping, setMapping] = useState<Record<string, string>>({});
   const [wizardStep, setWizardStep] = useState<'sheet' | 'map'>('sheet');
+  const [parsingExcel, setParsingExcel] = useState(false);
+  const [committingExcel, setCommittingExcel] = useState(false);
+
+  // 2-step destructive confirmation states
+  const [confirmClearData, setConfirmClearData] = useState(false);
+  const [confirmClearPhotos, setConfirmClearPhotos] = useState(false);
 
   // Empty cell validation modal
   const [emptyModalOpen, setEmptyModalOpen] = useState(false);
+  const [emptyDrafts, setEmptyDrafts] = useState<Record<string, string>>({});
+  const [emptyPage, setEmptyPage] = useState(0);
+  const [confirmDeleteIssueRowId, setConfirmDeleteIssueRowId] = useState<string | null>(null);
 
-  // Google Sheets direct import modal (Pro & Instansi)
+  // Google Sheets direct import modal (Pro, Instansi & Admin)
   const [sheetsModalOpen, setSheetsModalOpen] = useState(false);
   const [refreshingSheet, setRefreshingSheet] = useState(false);
-  const paidActive = isPaidActive();
+
+  const paidOrAdmin = isAdmin || isPaidActive();
+  const canUseSheets = Boolean(authReady && user && user.emailVerified && paidOrAdmin);
 
   // Photo ZIP & Mapper state
   const [photoMapperOpen, setPhotoMapperOpen] = useState(false);
@@ -90,26 +114,94 @@ export function ExcelUploadWizard({ onNavigate }: ExcelUploadWizardProps) {
     total: number;
     currentName: string;
   } | null>(null);
+  const [uploadingMissingKey, setUploadingMissingKey] = useState<string | null>(null);
   const [zipDuplicates, setZipDuplicates] = useState<ZipDuplicateWarning[]>([]);
   const [zipSkipped, setZipSkipped] = useState<ZipSkippedSummary | null>(null);
+
+  const activeKeys = useMemo(
+    () => (template ? getActiveVariableKeys(template) : new Set<string>()),
+    [template]
+  );
+
+  const recipientVars = useMemo(() => {
+    if (!template) return [];
+    return Object.values(template.variables).filter(
+      (v) => v.scope === 'recipient' && activeKeys.has(v.key)
+    );
+  }, [template, activeKeys]);
 
   const liveEmptyIssues = useMemo(
     () => (template ? findEmptyCellIssues(template, bulkRows) : []),
     [template, bulkRows]
   );
 
+  const photoSummary = useMemo(
+    () =>
+      template
+        ? getPhotoMatchSummary(template, bulkRows, bulkPhotoMap)
+        : { totalSlots: 0, matched: [], missing: [], emptyCells: [], unusedPhotoKeys: [] },
+    [template, bulkRows, bulkPhotoMap]
+  );
+
+  const totalGalleryPhotos = Object.keys(bulkPhotoMap).length;
+
+  // Auto-reset 2-step confirmations when datasets become empty
+  useEffect(() => {
+    if (bulkRows.length === 0) setConfirmClearData(false);
+  }, [bulkRows.length]);
+
+  useEffect(() => {
+    if (totalGalleryPhotos === 0) setConfirmClearPhotos(false);
+  }, [totalGalleryPhotos]);
+
+  // Reset Empty Cell Validation modal state on close
+  useEffect(() => {
+    if (!emptyModalOpen) {
+      setEmptyDrafts({});
+      setEmptyPage(0);
+      setConfirmDeleteIssueRowId(null);
+    }
+  }, [emptyModalOpen]);
+
+  // Clamp empty issues page if rows are filled/deleted
+  const emptyTotalPages = Math.max(1, Math.ceil(liveEmptyIssues.length / EMPTY_ISSUES_PER_PAGE));
+  useEffect(() => {
+    if (emptyPage >= emptyTotalPages) {
+      setEmptyPage(Math.max(0, emptyTotalPages - 1));
+    }
+  }, [emptyPage, emptyTotalPages]);
+
+  // Auto-close Google Sheets modal if auth/entitlement drops
+  useEffect(() => {
+    if (sheetsModalOpen && authReady && !canUseSheets) {
+      setSheetsModalOpen(false);
+    }
+  }, [sheetsModalOpen, authReady, canUseSheets]);
+
   if (!template) return null;
 
-  const activeKeys = getActiveVariableKeys(template);
-  const recipientVars = Object.values(template.variables).filter(
-    (v) => v.scope === 'recipient' && activeKeys.has(v.key)
-  );
   const hasImageVars = recipientVars.some((v) => v.type === 'image');
+
+  const closeExcelWizard = () => {
+    if (committingExcel) return;
+    setWbInfo(null);
+    setSelectedSheet('');
+    setHeaderRowIdx(0);
+    setMapping({});
+    setWizardStep('sheet');
+  };
 
   const handleFilePicked = async (e: React.ChangeEvent<HTMLInputElement>) => {
     const file = e.target.files?.[0];
     e.target.value = '';
-    if (!file) return;
+    if (!file || parsingExcel) return;
+
+    if (file.size > MAX_EXCEL_FILE_BYTES) {
+      toast('Ukuran file Excel/CSV terlalu besar (maksimum 25 MB).', 'error');
+      return;
+    }
+
+    setParsingExcel(true);
     try {
       const info = await parseExcelFile(file);
       if (info.sheetNames.length === 0) {
@@ -120,15 +212,22 @@ export function ExcelUploadWizard({ onNavigate }: ExcelUploadWizardProps) {
       setWbInfo(info);
       setSelectedSheet(firstSheet);
       setHeaderRowIdx(0);
+      setMapping({});
       setWizardStep('sheet');
     } catch (err) {
       toast(err instanceof Error ? err.message : 'Gagal membaca file Excel', 'error');
+    } finally {
+      setParsingExcel(false);
     }
   };
 
   const currentMatrix = wbInfo && selectedSheet ? wbInfo.sheets[selectedSheet] ?? [] : [];
 
   const handleGoToMapping = () => {
+    if (currentMatrix.length === 0) {
+      toast('Sheet yang dipilih kosong dan tidak memiliki baris data.', 'error');
+      return;
+    }
     const { headers } = extractHeadersAndRows(currentMatrix, headerRowIdx);
     const matched = autoMatchColumns(template, headers);
     setMapping(matched);
@@ -136,27 +235,108 @@ export function ExcelUploadWizard({ onNavigate }: ExcelUploadWizardProps) {
   };
 
   const handleCommitExcel = () => {
-    const { dataRows } = extractHeadersAndRows(currentMatrix, headerRowIdx);
-    const nextBulkRows: BulkRow[] = dataRows.map((raw) => {
-      const values: Record<string, string> = {};
-      for (const v of recipientVars) {
-        const mappedCol = mapping[v.key];
-        values[v.key] = mappedCol ? (raw[mappedCol] ?? '') : '';
+    if (committingExcel) return;
+    setCommittingExcel(true);
+    try {
+      const { dataRows } = extractHeadersAndRows(currentMatrix, headerRowIdx);
+      if (dataRows.length === 0) {
+        toast(
+          'Tidak ada baris peserta di bawah baris header yang dipilih. Silakan cek baris header di Langkah 1.',
+          'error'
+        );
+        return;
       }
-      return {
-        rowId: createId(),
-        values,
-      };
-    });
 
-    setBulkData(nextBulkRows, mapping);
-    setWbInfo(null);
+      const nextBulkRows: BulkRow[] = dataRows.map((raw) => {
+        const values: Record<string, string> = {};
+        for (const v of recipientVars) {
+          const mappedCol = mapping[v.key];
+          values[v.key] = mappedCol ? (raw[mappedCol] ?? '') : '';
+        }
+        return {
+          rowId: createId(),
+          values,
+        };
+      });
 
-    const issues = findEmptyCellIssues(template, nextBulkRows);
-    if (issues.length > 0) {
-      setEmptyModalOpen(true);
-    } else {
-      toast(`${nextBulkRows.length} baris peserta berhasil diimpor dari Excel.`, 'success');
+      setBulkData(nextBulkRows, mapping);
+      setWbInfo(null);
+      setSelectedSheet('');
+      setHeaderRowIdx(0);
+      setMapping({});
+      setWizardStep('sheet');
+
+      const issues = findEmptyCellIssues(template, nextBulkRows);
+      if (issues.length > 0) {
+        setEmptyModalOpen(true);
+      } else {
+        toast(`${nextBulkRows.length} baris peserta berhasil diimpor dari Excel.`, 'success');
+      }
+    } finally {
+      setCommittingExcel(false);
+    }
+  };
+
+  const handleOpenGoogleSheets = () => {
+    if (!authReady) {
+      toast('Memeriksa status sesi akun, silakan coba sesaat lagi.', 'info');
+      return;
+    }
+    if (!user) {
+      toast('Masuk ke akun Pro atau Instansi untuk mengimpor langsung dari Google Sheets.', 'info');
+      onNavigate?.('/paket');
+      return;
+    }
+    if (!user.emailVerified) {
+      toast('Verifikasi alamat email akun Anda terlebih dahulu untuk memakai Google Sheets.', 'error');
+      return;
+    }
+    if (!paidOrAdmin) {
+      toast('Impor langsung Google Sheets tersedia di paket Pro & Instansi.', 'info');
+      onNavigate?.('/paket');
+      return;
+    }
+    setSheetsModalOpen(true);
+  };
+
+  const handleRefreshGoogleSheet = async () => {
+    if (refreshingSheet || !template.googleSheetUrl) return;
+    if (!canUseSheets) {
+      handleOpenGoogleSheets();
+      return;
+    }
+    setRefreshingSheet(true);
+    try {
+      const { csv } = await fetchGoogleSheetCsv(template.googleSheetUrl);
+      const wb = XLSX.read(csv, { type: 'string', raw: true });
+      const sheetNames = wb.SheetNames.length > 0 ? wb.SheetNames : ['GoogleSheets'];
+      const sheets: Record<string, unknown[][]> = {};
+      for (const name of sheetNames) {
+        const ws = wb.Sheets[name];
+        sheets[name] = ws
+          ? XLSX.utils
+              .sheet_to_json<unknown[]>(ws, { header: 1, defval: '' })
+              .slice(0, 25000)
+          : [];
+      }
+      const firstSheet = sheetNames[0];
+      if (!sheets[firstSheet] || sheets[firstSheet].length === 0) {
+        toast('Google Sheets tidak berisi baris data yang dapat dibaca.', 'error');
+        return;
+      }
+      setWbInfo({ fileName: 'Google Sheets (CSV)', sheetNames, sheets });
+      setSelectedSheet(firstSheet);
+      setHeaderRowIdx(0);
+      setMapping({});
+      setWizardStep('sheet');
+      toast('Data terbaru dari Google Sheets siap dipetakan.', 'success');
+    } catch (err) {
+      toast(
+        err instanceof Error ? err.message : 'Gagal me-refresh Google Sheets.',
+        'error'
+      );
+    } finally {
+      setRefreshingSheet(false);
     }
   };
 
@@ -172,7 +352,7 @@ export function ExcelUploadWizard({ onNavigate }: ExcelUploadWizardProps) {
   const handleZipPhotosPicked = async (e: React.ChangeEvent<HTMLInputElement>) => {
     const file = e.target.files?.[0];
     e.target.value = '';
-    if (!file) return;
+    if (!file || photoProgress) return;
 
     setPhotoProgress({ processed: 0, total: 1, currentName: file.name });
     try {
@@ -251,7 +431,7 @@ export function ExcelUploadWizard({ onNavigate }: ExcelUploadWizardProps) {
   const handleMultiPhotosPicked = async (e: React.ChangeEvent<HTMLInputElement>) => {
     const files = e.target.files ? Array.from(e.target.files) : [];
     e.target.value = '';
-    if (files.length === 0) return;
+    if (files.length === 0 || photoProgress) return;
 
     setPhotoProgress({ processed: 0, total: files.length, currentName: files[0].name });
     try {
@@ -261,6 +441,10 @@ export function ExcelUploadWizard({ onNavigate }: ExcelUploadWizardProps) {
       for (let i = 0; i < files.length; i++) {
         const f = files[i];
         setPhotoProgress({ processed: i + 1, total: files.length, currentName: f.name });
+        if (f.size > MAX_SINGLE_PHOTO_BYTES) {
+          failed += 1;
+          continue;
+        }
         try {
           const optimized = await optimizeParticipantPhotoBlob(f, f.name);
           entries.push({ filename: f.name.trim(), blob: optimized });
@@ -273,7 +457,7 @@ export function ExcelUploadWizard({ onNavigate }: ExcelUploadWizardProps) {
         addBulkPhotoEntries(entries);
         toast(
           failed > 0
-            ? `${entries.length} foto ditambahkan ke galeri (${failed} file tidak valid dilewati).`
+            ? `${entries.length} foto ditambahkan ke galeri (${failed} file tidak valid/melebihi 25 MB dilewati).`
             : `${entries.length} foto ditambahkan ke galeri pencocokan.`,
           'success'
         );
@@ -285,10 +469,45 @@ export function ExcelUploadWizard({ onNavigate }: ExcelUploadWizardProps) {
     }
   };
 
-  const photoSummary = getPhotoMatchSummary(template, bulkRows, bulkPhotoMap);
+  const commitSingleEmptyDraft = (rowId: string, variableKey: string) => {
+    const draftKey = `${rowId}::${variableKey}`;
+    const trimmed = (emptyDrafts[draftKey] ?? '').trim();
+    if (!trimmed) return;
+    updateBulkCell(rowId, variableKey, trimmed);
+    setEmptyDrafts((prev) => {
+      const next = { ...prev };
+      delete next[draftKey];
+      return next;
+    });
+  };
+
+  const flushAllEmptyDraftsAndClose = () => {
+    const updates: Array<{ rowId: string; variableKey: string; value: string }> = [];
+    for (const issue of liveEmptyIssues) {
+      const draftKey = `${issue.rowId}::${issue.variableKey}`;
+      const trimmed = (emptyDrafts[draftKey] ?? '').trim();
+      if (trimmed) {
+        updates.push({ rowId: issue.rowId, variableKey: issue.variableKey, value: trimmed });
+      }
+    }
+    if (updates.length > 0) {
+      updateBulkCellsBatch(updates);
+    }
+    setEmptyModalOpen(false);
+    toast(
+      updates.length > 0
+        ? `${updates.length} sel kosong berhasil disimpan. Data peserta siap dipratinjau.`
+        : 'Data peserta siap dipratinjau dan diekspor.',
+      'info'
+    );
+  };
+
   const missingPhotos = photoSummary.missing;
-  const totalGalleryPhotos = Object.keys(bulkPhotoMap).length;
   const unmappedTotalCount = photoSummary.missing.length + photoSummary.emptyCells.length;
+  const pagedEmptyIssues = liveEmptyIssues.slice(
+    emptyPage * EMPTY_ISSUES_PER_PAGE,
+    (emptyPage + 1) * EMPTY_ISSUES_PER_PAGE
+  );
 
   return (
     <div className="space-y-4">
@@ -304,17 +523,38 @@ export function ExcelUploadWizard({ onNavigate }: ExcelUploadWizardProps) {
             </p>
           </div>
           {bulkRows.length > 0 && (
-            <button
-              type="button"
-              onClick={() => {
-                clearBulkData();
-                setZipDuplicates([]);
-                setZipSkipped(null);
-              }}
-              className="text-xs font-medium text-red-600 hover:underline dark:text-red-400"
-            >
-              Hapus Data ({bulkRows.length})
-            </button>
+            confirmClearData ? (
+              <div className="flex items-center gap-1.5">
+                <button
+                  type="button"
+                  onClick={() => {
+                    clearBulkData();
+                    setZipDuplicates([]);
+                    setZipSkipped(null);
+                    setConfirmClearData(false);
+                    toast('Seluruh baris peserta massal telah dihapus.', 'info');
+                  }}
+                  className="inline-flex h-7 items-center rounded-md bg-red-600 px-2 text-[11px] font-semibold text-white hover:bg-red-700 whitespace-nowrap"
+                >
+                  Yakin Hapus ({bulkRows.length})
+                </button>
+                <button
+                  type="button"
+                  onClick={() => setConfirmClearData(false)}
+                  className="inline-flex h-7 items-center rounded-md border border-zinc-200 px-2 text-[11px] font-medium text-zinc-600 hover:bg-zinc-50 dark:border-zinc-700 dark:text-zinc-300"
+                >
+                  Batal
+                </button>
+              </div>
+            ) : (
+              <button
+                type="button"
+                onClick={() => setConfirmClearData(true)}
+                className="text-xs font-medium text-red-600 hover:underline dark:text-red-400"
+              >
+                Hapus Data ({bulkRows.length})
+              </button>
+            )
           )}
         </div>
 
@@ -322,8 +562,15 @@ export function ExcelUploadWizard({ onNavigate }: ExcelUploadWizardProps) {
           <button
             type="button"
             onClick={() => {
-              downloadExcelTemplate(template);
-              toast('Template Excel (.xlsx) berhasil diunduh.', 'success');
+              try {
+                downloadExcelTemplate(template);
+                toast('Template Excel (.xlsx) berhasil diunduh.', 'success');
+              } catch (err) {
+                toast(
+                  err instanceof Error ? err.message : 'Gagal membuat file template Excel.',
+                  'error'
+                );
+              }
             }}
             className="inline-flex h-10 items-center justify-center gap-2 rounded-lg border border-zinc-200 bg-white px-3 text-xs font-semibold text-zinc-800 transition-colors hover:bg-zinc-50 dark:border-zinc-700 dark:bg-zinc-950 dark:text-zinc-200 dark:hover:bg-zinc-800"
           >
@@ -333,11 +580,22 @@ export function ExcelUploadWizard({ onNavigate }: ExcelUploadWizardProps) {
 
           <button
             type="button"
+            disabled={parsingExcel}
             onClick={() => excelInputRef.current?.click()}
-            className="inline-flex h-10 items-center justify-center gap-2 rounded-lg bg-indigo-600 px-3 text-xs font-semibold text-white transition-colors hover:bg-indigo-700"
+            className="inline-flex h-10 items-center justify-center gap-2 rounded-lg bg-indigo-600 px-3 text-xs font-semibold text-white transition-colors hover:bg-indigo-700 disabled:opacity-60"
           >
-            <Upload className="h-4 w-4" />
-            <span>{bulkRows.length > 0 ? 'Ganti File Excel' : 'Unggah File Excel'}</span>
+            {parsingExcel ? (
+              <Loader2 className="h-4 w-4 animate-spin" />
+            ) : (
+              <Upload className="h-4 w-4" />
+            )}
+            <span>
+              {parsingExcel
+                ? 'Membaca Excel...'
+                : bulkRows.length > 0
+                ? 'Ganti File Excel'
+                : 'Unggah File Excel'}
+            </span>
           </button>
           <input
             ref={excelInputRef}
@@ -348,19 +606,13 @@ export function ExcelUploadWizard({ onNavigate }: ExcelUploadWizardProps) {
           />
         </div>
 
-        {/* Direct Google Sheets Import & Refresh (Pro & Instansi) */}
+        {/* Direct Google Sheets Import & Refresh (Pro, Instansi & Admin) */}
         <div className="mt-2 flex items-center gap-2">
           <button
             type="button"
-            onClick={() => {
-              if (!paidActive) {
-                toast('Impor langsung Google Sheets tersedia di paket Pro & Instansi.', 'info');
-                onNavigate?.('/paket');
-                return;
-              }
-              setSheetsModalOpen(true);
-            }}
-            className="inline-flex h-10 flex-1 items-center justify-between gap-2 rounded-lg border border-emerald-200 bg-emerald-50/70 px-3 text-xs font-semibold text-emerald-800 transition-colors hover:bg-emerald-100/80 dark:border-emerald-900/60 dark:bg-emerald-950/30 dark:text-emerald-300 dark:hover:bg-emerald-950/50"
+            disabled={!authReady}
+            onClick={handleOpenGoogleSheets}
+            className="inline-flex h-10 flex-1 items-center justify-between gap-2 rounded-lg border border-emerald-200 bg-emerald-50/70 px-3 text-xs font-semibold text-emerald-800 transition-colors hover:bg-emerald-100/80 disabled:opacity-60 dark:border-emerald-900/60 dark:bg-emerald-950/30 dark:text-emerald-300 dark:hover:bg-emerald-950/50"
           >
             <span className="inline-flex items-center gap-2 truncate">
               <FileSpreadsheet className="h-4 w-4 shrink-0 text-emerald-600 dark:text-emerald-400" />
@@ -370,10 +622,18 @@ export function ExcelUploadWizard({ onNavigate }: ExcelUploadWizardProps) {
                   : 'Impor Langsung dari Google Sheets'}
               </span>
             </span>
-            {!paidActive ? (
+            {!authReady ? (
+              <span className="shrink-0 text-[10px] font-medium text-emerald-700/70 dark:text-emerald-400/70">
+                Memuat...
+              </span>
+            ) : !paidOrAdmin ? (
               <span className="inline-flex shrink-0 items-center gap-1 text-[10px] font-semibold text-amber-700 dark:text-amber-400">
                 <Lock className="h-3 w-3" />
                 Pro / Instansi
+              </span>
+            ) : !user?.emailVerified ? (
+              <span className="shrink-0 text-[10px] font-semibold text-amber-700 dark:text-amber-400">
+                Verifikasi Email
               </span>
             ) : (
               <span className="shrink-0 text-[10px] font-medium text-emerald-700/80 dark:text-emerald-400/80">
@@ -382,42 +642,13 @@ export function ExcelUploadWizard({ onNavigate }: ExcelUploadWizardProps) {
             )}
           </button>
 
-          {paidActive && template.googleSheetUrl && (
+          {canUseSheets && template.googleSheetUrl && (
             <button
               type="button"
               disabled={refreshingSheet}
-              onClick={async () => {
-                if (!template.googleSheetUrl) return;
-                setRefreshingSheet(true);
-                try {
-                  const { csv } = await fetchGoogleSheetCsv(template.googleSheetUrl);
-                  const wb = XLSX.read(csv, { type: 'string', raw: true });
-                  const sheetNames = wb.SheetNames.length > 0 ? wb.SheetNames : ['GoogleSheets'];
-                  const sheets: Record<string, unknown[][]> = {};
-                  for (const name of sheetNames) {
-                    const ws = wb.Sheets[name];
-                    sheets[name] = ws
-                      ? XLSX.utils
-                          .sheet_to_json<unknown[]>(ws, { header: 1, defval: '' })
-                          .slice(0, 25000)
-                      : [];
-                  }
-                  const firstSheet = sheetNames[0];
-                  setWbInfo({ fileName: 'Google Sheets (CSV)', sheetNames, sheets });
-                  setSelectedSheet(firstSheet);
-                  setHeaderRowIdx(0);
-                  setWizardStep('sheet');
-                  toast('Data terbaru dari Google Sheets siap dipetakan.', 'success');
-                } catch (err) {
-                  toast(
-                    err instanceof Error ? err.message : 'Gagal me-refresh Google Sheets.',
-                    'error'
-                  );
-                } finally {
-                  setRefreshingSheet(false);
-                }
-              }}
+              onClick={handleRefreshGoogleSheet}
               title="Tarik ulang data terbaru dari Google Sheets tersimpan"
+              aria-label="Refresh data Google Sheets"
               className="inline-flex h-10 shrink-0 items-center gap-1.5 rounded-lg border border-emerald-200 bg-white px-3 text-xs font-semibold text-emerald-700 hover:bg-emerald-50 disabled:opacity-50 dark:border-emerald-900/60 dark:bg-zinc-950 dark:text-emerald-300"
             >
               <RefreshCw className={`h-3.5 w-3.5 ${refreshingSheet ? 'animate-spin' : ''}`} />
@@ -438,7 +669,7 @@ export function ExcelUploadWizard({ onNavigate }: ExcelUploadWizardProps) {
         )}
 
         {bulkRows.length > 0 && (
-          <div className="mt-3 flex items-center justify-between rounded-lg border border-emerald-200 bg-emerald-50/70 px-3 py-2 text-xs text-emerald-900 dark:border-emerald-900/50 dark:bg-emerald-950/30 dark:text-emerald-200">
+          <div className="mt-3 flex flex-wrap items-center justify-between gap-2 rounded-lg border border-emerald-200 bg-emerald-50/70 px-3 py-2 text-xs text-emerald-900 dark:border-emerald-900/50 dark:bg-emerald-950/30 dark:text-emerald-200">
             <span className="flex items-center gap-2 font-medium tabular-nums">
               <CheckCircle2 className="h-4 w-4 shrink-0 text-emerald-600 dark:text-emerald-400" />
               {bulkRows.length} peserta dimuat &amp; tersimpan otomatis.
@@ -470,18 +701,38 @@ export function ExcelUploadWizard({ onNavigate }: ExcelUploadWizardProps) {
               </p>
             </div>
             {totalGalleryPhotos > 0 && (
-              <button
-                type="button"
-                onClick={() => {
-                  clearBulkPhotos();
-                  setZipDuplicates([]);
-                  setZipSkipped(null);
-                  toast('Seluruh foto di galeri sesi telah dibersihkan.', 'info');
-                }}
-                className="text-[11px] font-medium text-red-600 hover:underline whitespace-nowrap dark:text-red-400"
-              >
-                Hapus Semua Foto ({totalGalleryPhotos})
-              </button>
+              confirmClearPhotos ? (
+                <div className="flex items-center gap-1.5">
+                  <button
+                    type="button"
+                    onClick={() => {
+                      clearBulkPhotos();
+                      setZipDuplicates([]);
+                      setZipSkipped(null);
+                      setConfirmClearPhotos(false);
+                      toast('Seluruh foto di galeri sesi telah dibersihkan.', 'info');
+                    }}
+                    className="inline-flex h-7 items-center rounded-md bg-red-600 px-2 text-[11px] font-semibold text-white hover:bg-red-700 whitespace-nowrap"
+                  >
+                    Yakin Hapus ({totalGalleryPhotos})
+                  </button>
+                  <button
+                    type="button"
+                    onClick={() => setConfirmClearPhotos(false)}
+                    className="inline-flex h-7 items-center rounded-md border border-zinc-200 px-2 text-[11px] font-medium text-zinc-600 hover:bg-zinc-50 dark:border-zinc-700 dark:text-zinc-300"
+                  >
+                    Batal
+                  </button>
+                </div>
+              ) : (
+                <button
+                  type="button"
+                  onClick={() => setConfirmClearPhotos(true)}
+                  className="text-[11px] font-medium text-red-600 hover:underline whitespace-nowrap dark:text-red-400"
+                >
+                  Hapus Semua Foto ({totalGalleryPhotos})
+                </button>
+              )
             )}
           </div>
 
@@ -632,41 +883,63 @@ export function ExcelUploadWizard({ onNavigate }: ExcelUploadWizardProps) {
                 </button>
               </div>
               <div className="max-h-36 space-y-1.5 overflow-y-auto">
-                {missingPhotos.slice(0, 6).map((mp) => (
-                  <div
-                    key={`${mp.rowId}-${mp.variableKey}`}
-                    className="flex items-center justify-between gap-2 rounded-md bg-white px-2.5 py-1.5 text-xs dark:bg-zinc-900"
-                  >
-                    <div className="min-w-0 truncate">
-                      <span className="font-medium text-zinc-800 dark:text-zinc-200">
-                        {mp.recipientLabel}
-                      </span>{' '}
-                      <span className="font-mono text-[11px] text-zinc-500">
-                        ({mp.expectedFilename})
-                      </span>
+                {missingPhotos.slice(0, 6).map((mp) => {
+                  const rowSlotKey = `${mp.rowId}-${mp.variableKey}`;
+                  const isRowUploading = uploadingMissingKey === rowSlotKey;
+                  return (
+                    <div
+                      key={rowSlotKey}
+                      className="flex items-center justify-between gap-2 rounded-md bg-white px-2.5 py-1.5 text-xs dark:bg-zinc-900"
+                    >
+                      <div className="min-w-0 truncate">
+                        <span className="font-medium text-zinc-800 dark:text-zinc-200">
+                          {mp.recipientLabel}
+                        </span>{' '}
+                        <span className="font-mono text-[11px] text-zinc-500">
+                          ({mp.expectedFilename})
+                        </span>
+                      </div>
+                      <label
+                        className={`inline-flex items-center gap-1 rounded border border-indigo-200 bg-indigo-50 px-2 py-1 text-[11px] font-semibold text-indigo-700 hover:bg-indigo-100 whitespace-nowrap dark:border-indigo-900 dark:bg-indigo-950/60 dark:text-indigo-300 ${
+                          isRowUploading || Boolean(uploadingMissingKey)
+                            ? 'pointer-events-none opacity-60'
+                            : 'cursor-pointer'
+                        }`}
+                      >
+                        {isRowUploading && <Loader2 className="h-3 w-3 animate-spin" />}
+                        <span>{isRowUploading ? 'Memproses...' : 'Unggah 1 Foto'}</span>
+                        <input
+                          type="file"
+                          disabled={Boolean(uploadingMissingKey)}
+                          accept="image/png,image/jpeg,image/webp"
+                          onChange={async (e) => {
+                            const f = e.target.files?.[0];
+                            e.target.value = '';
+                            if (!f || uploadingMissingKey) return;
+                            if (f.size > MAX_SINGLE_PHOTO_BYTES) {
+                              toast('Ukuran foto terlalu besar (maksimum 25 MB).', 'error');
+                              return;
+                            }
+                            setUploadingMissingKey(rowSlotKey);
+                            try {
+                              const optimized = await optimizeParticipantPhotoBlob(f, f.name);
+                              setManualBulkPhoto(mp.expectedFilename, optimized);
+                              toast(`Foto "${mp.expectedFilename}" terpasang.`, 'success');
+                            } catch (err) {
+                              toast(
+                                err instanceof Error ? err.message : 'File gambar tidak valid.',
+                                'error'
+                              );
+                            } finally {
+                              setUploadingMissingKey(null);
+                            }
+                          }}
+                          className="hidden"
+                        />
+                      </label>
                     </div>
-                    <label className="cursor-pointer rounded border border-indigo-200 bg-indigo-50 px-2 py-1 text-[11px] font-semibold text-indigo-700 hover:bg-indigo-100 whitespace-nowrap dark:border-indigo-900 dark:bg-indigo-950/60 dark:text-indigo-300">
-                      Unggah 1 Foto
-                      <input
-                        type="file"
-                        accept="image/png,image/jpeg,image/webp"
-                        onChange={async (e) => {
-                          const f = e.target.files?.[0];
-                          e.target.value = '';
-                          if (!f) return;
-                          try {
-                            const optimized = await optimizeParticipantPhotoBlob(f, f.name);
-                            setManualBulkPhoto(mp.expectedFilename, optimized);
-                            toast(`Foto "${mp.expectedFilename}" terpasang.`, 'success');
-                          } catch {
-                            toast('File gambar tidak valid.', 'error');
-                          }
-                        }}
-                        className="hidden"
-                      />
-                    </label>
-                  </div>
-                ))}
+                  );
+                })}
                 {missingPhotos.length > 6 && (
                   <button
                     type="button"
@@ -696,7 +969,7 @@ export function ExcelUploadWizard({ onNavigate }: ExcelUploadWizardProps) {
         skippedSummary={zipSkipped}
       />
 
-      {/* Google Sheets Direct Import Modal (Pro & Instansi) */}
+      {/* Google Sheets Direct Import Modal (Pro, Instansi & Admin) */}
       <GoogleSheetsImportModal
         open={sheetsModalOpen}
         onClose={() => setSheetsModalOpen(false)}
@@ -707,6 +980,7 @@ export function ExcelUploadWizard({ onNavigate }: ExcelUploadWizardProps) {
           setWbInfo(info);
           setSelectedSheet(firstSheet);
           setHeaderRowIdx(0);
+          setMapping({});
           setWizardStep('sheet');
           toast(`Berhasil memuat "${info.fileName}" dari Google Sheets.`, 'success');
         }}
@@ -715,7 +989,8 @@ export function ExcelUploadWizard({ onNavigate }: ExcelUploadWizardProps) {
       {/* Wizard Modal: Sheet Picker + Header Row + Column Mapper */}
       <Modal
         open={Boolean(wbInfo)}
-        onClose={() => setWbInfo(null)}
+        onClose={closeExcelWizard}
+        disableClose={committingExcel}
         title={
           wizardStep === 'sheet'
             ? 'Langkah 1/2 — Pilih Sheet & Baris Header'
@@ -732,15 +1007,16 @@ export function ExcelUploadWizard({ onNavigate }: ExcelUploadWizardProps) {
             <>
               <button
                 type="button"
-                onClick={() => setWbInfo(null)}
-                className="h-9 rounded-lg border border-zinc-200 px-4 text-xs font-medium text-zinc-700 dark:border-zinc-700 dark:text-zinc-300"
+                onClick={closeExcelWizard}
+                className="h-9 rounded-lg border border-zinc-200 px-4 text-xs font-medium text-zinc-700 hover:bg-zinc-50 dark:border-zinc-700 dark:text-zinc-300 dark:hover:bg-zinc-800"
               >
                 Batal
               </button>
               <button
                 type="button"
+                disabled={currentMatrix.length === 0}
                 onClick={handleGoToMapping}
-                className="h-9 rounded-lg bg-indigo-600 px-4 text-xs font-semibold text-white hover:bg-indigo-700"
+                className="h-9 rounded-lg bg-indigo-600 px-4 text-xs font-semibold text-white hover:bg-indigo-700 disabled:opacity-50"
               >
                 Lanjut ke Pemetaan Kolom
               </button>
@@ -749,17 +1025,20 @@ export function ExcelUploadWizard({ onNavigate }: ExcelUploadWizardProps) {
             <>
               <button
                 type="button"
+                disabled={committingExcel}
                 onClick={() => setWizardStep('sheet')}
-                className="h-9 rounded-lg border border-zinc-200 px-4 text-xs font-medium text-zinc-700 dark:border-zinc-700 dark:text-zinc-300"
+                className="h-9 rounded-lg border border-zinc-200 px-4 text-xs font-medium text-zinc-700 hover:bg-zinc-50 disabled:opacity-50 dark:border-zinc-700 dark:text-zinc-300 dark:hover:bg-zinc-800"
               >
                 Kembali
               </button>
               <button
                 type="button"
+                disabled={committingExcel}
                 onClick={handleCommitExcel}
-                className="h-9 rounded-lg bg-indigo-600 px-4 text-xs font-semibold text-white hover:bg-indigo-700"
+                className="inline-flex h-9 items-center gap-1.5 rounded-lg bg-indigo-600 px-4 text-xs font-semibold text-white hover:bg-indigo-700 disabled:opacity-50"
               >
-                Terapkan Data Peserta
+                {committingExcel && <Loader2 className="h-3.5 w-3.5 animate-spin" />}
+                <span>Terapkan Data Peserta</span>
               </button>
             </>
           )
@@ -791,38 +1070,44 @@ export function ExcelUploadWizard({ onNavigate }: ExcelUploadWizardProps) {
               </span>
             </div>
 
-            <div className="max-h-72 overflow-auto rounded-lg border border-zinc-200 dark:border-zinc-800">
-              <table className="w-full border-collapse text-left text-xs">
-                <tbody>
-                  {currentMatrix.slice(0, 12).map((row, rIdx) => {
-                    const isHeader = rIdx === headerRowIdx;
-                    return (
-                      <tr
-                        key={rIdx}
-                        onClick={() => setHeaderRowIdx(rIdx)}
-                        className={`cursor-pointer border-b border-zinc-200 transition-colors dark:border-zinc-800 ${
-                          isHeader
-                            ? 'bg-indigo-50 font-semibold text-indigo-900 dark:bg-indigo-950/60 dark:text-indigo-200'
-                            : 'hover:bg-zinc-50 dark:hover:bg-zinc-800/50'
-                        }`}
-                      >
-                        <td className="w-12 border-r border-zinc-200 bg-zinc-50 px-2 py-1.5 font-mono text-[11px] text-zinc-500 tabular-nums dark:border-zinc-800 dark:bg-zinc-950">
-                          {rIdx + 1}
-                        </td>
-                        {(row ?? []).slice(0, 8).map((cell, cIdx) => (
-                          <td
-                            key={cIdx}
-                            className="max-w-[160px] truncate border-r border-zinc-200 px-2.5 py-1.5 dark:border-zinc-800"
-                          >
-                            {String(cell ?? '')}
+            {currentMatrix.length === 0 ? (
+              <div className="rounded-lg border border-dashed border-zinc-300 p-6 text-center text-xs text-zinc-500 dark:border-zinc-700 dark:text-zinc-400">
+                Sheet <strong>{selectedSheet}</strong> tidak memiliki baris data. Silakan pilih sheet lain.
+              </div>
+            ) : (
+              <div className="max-h-72 overflow-auto rounded-lg border border-zinc-200 dark:border-zinc-800">
+                <table className="w-full border-collapse text-left text-xs">
+                  <tbody>
+                    {currentMatrix.slice(0, 12).map((row, rIdx) => {
+                      const isHeader = rIdx === headerRowIdx;
+                      return (
+                        <tr
+                          key={rIdx}
+                          onClick={() => setHeaderRowIdx(rIdx)}
+                          className={`cursor-pointer border-b border-zinc-200 transition-colors dark:border-zinc-800 ${
+                            isHeader
+                              ? 'bg-indigo-50 font-semibold text-indigo-900 dark:bg-indigo-950/60 dark:text-indigo-200'
+                              : 'hover:bg-zinc-50 dark:hover:bg-zinc-800/50'
+                          }`}
+                        >
+                          <td className="w-12 border-r border-zinc-200 bg-zinc-50 px-2 py-1.5 font-mono text-[11px] text-zinc-500 tabular-nums dark:border-zinc-800 dark:bg-zinc-950">
+                            {rIdx + 1}
                           </td>
-                        ))}
-                      </tr>
-                    );
-                  })}
-                </tbody>
-              </table>
-            </div>
+                          {(row ?? []).slice(0, 8).map((cell, cIdx) => (
+                            <td
+                              key={cIdx}
+                              className="max-w-[160px] truncate border-r border-zinc-200 px-2.5 py-1.5 dark:border-zinc-800"
+                            >
+                              {String(cell ?? '')}
+                            </td>
+                          ))}
+                        </tr>
+                      );
+                    })}
+                  </tbody>
+                </table>
+              </div>
+            )}
           </div>
         )}
 
@@ -837,6 +1122,15 @@ export function ExcelUploadWizard({ onNavigate }: ExcelUploadWizardProps) {
                     Ditemukan <strong>{dataRows.length} baris peserta</strong> dari sheet{' '}
                     <strong>{selectedSheet}</strong>.
                   </p>
+                  {dataRows.length === 0 && (
+                    <div
+                      role="alert"
+                      className="rounded-lg border border-amber-200 bg-amber-50 px-3 py-2 text-xs text-amber-800 dark:border-amber-900/60 dark:bg-amber-950/30 dark:text-amber-200"
+                    >
+                      Tidak ditemukan baris data di bawah Baris #{headerRowIdx + 1}. Klik{' '}
+                      <strong>Kembali</strong> untuk memilih baris header yang sesuai.
+                    </div>
+                  )}
                   <div className="divide-y divide-zinc-200 rounded-lg border border-zinc-200 dark:divide-zinc-800 dark:border-zinc-800">
                     {recipientVars.map((v) => {
                       const mappedCol = mapping[v.key] ?? '';
@@ -856,6 +1150,7 @@ export function ExcelUploadWizard({ onNavigate }: ExcelUploadWizardProps) {
                           </div>
                           <div className="sm:col-span-4">
                             <select
+                              aria-label={`Pilih kolom Excel untuk ${v.displayLabel}`}
                               value={mappedCol}
                               onChange={(e) =>
                                 setMapping((m) => ({ ...m, [v.key]: e.target.value }))
@@ -893,18 +1188,15 @@ export function ExcelUploadWizard({ onNavigate }: ExcelUploadWizardProps) {
         open={emptyModalOpen}
         onClose={() => setEmptyModalOpen(false)}
         title="Validasi Sel Kosong Ditemukan"
-        subtitle="Beberapa sel pada variabel wajib masih kosong. Isi langsung di sini, hapus baris, atau lanjutkan apa adanya."
+        subtitle="Beberapa sel pada variabel wajib masih kosong. Isi langsung di sini (tekan Enter atau Simpan), hapus baris, atau lanjutkan apa adanya."
         maxWidthClass="max-w-2xl"
         footer={
           <button
             type="button"
-            onClick={() => {
-              setEmptyModalOpen(false);
-              toast('Data peserta siap dipratinjau dan diekspor.', 'info');
-            }}
+            onClick={flushAllEmptyDraftsAndClose}
             className="h-9 rounded-lg bg-indigo-600 px-4 text-xs font-semibold text-white hover:bg-indigo-700"
           >
-            {liveEmptyIssues.length === 0 ? 'Selesai — Semua Terisi' : 'Biarkan Kosong & Lanjutkan'}
+            {liveEmptyIssues.length === 0 ? 'Selesai — Semua Terisi' : 'Simpan & Lanjutkan'}
           </button>
         }
       >
@@ -914,38 +1206,114 @@ export function ExcelUploadWizard({ onNavigate }: ExcelUploadWizardProps) {
             <span>Seluruh sel wajib telah terisi lengkap!</span>
           </div>
         ) : (
-          <div className="max-h-80 space-y-2 overflow-y-auto">
-            {liveEmptyIssues.map((issue) => (
-              <div
-                key={`${issue.rowId}-${issue.variableKey}`}
-                className="flex flex-wrap items-center gap-2 rounded-lg border border-zinc-200 p-2.5 text-xs dark:border-zinc-800"
-              >
-                <span className="w-16 font-mono text-[11px] text-zinc-500 tabular-nums">
-                  Baris #{issue.rowIndex + 1}
+          <div className="space-y-2.5">
+            <div className="max-h-80 space-y-2 overflow-y-auto">
+              {pagedEmptyIssues.map((issue) => {
+                const draftKey = `${issue.rowId}::${issue.variableKey}`;
+                const draftVal = emptyDrafts[draftKey] ?? '';
+                const isConfirmingRow = confirmDeleteIssueRowId === issue.rowId;
+                return (
+                  <div
+                    key={draftKey}
+                    className="flex flex-wrap items-center gap-2 rounded-lg border border-zinc-200 p-2.5 text-xs dark:border-zinc-800"
+                  >
+                    <span className="w-16 font-mono text-[11px] text-zinc-500 tabular-nums">
+                      Baris #{issue.rowIndex + 1}
+                    </span>
+                    <span className="w-32 truncate font-semibold text-zinc-800 dark:text-zinc-200">
+                      {issue.variableLabel}
+                    </span>
+                    <input
+                      type="text"
+                      value={draftVal}
+                      placeholder="Isi nilai di sini..."
+                      aria-label={`Isi ${issue.variableLabel} untuk Baris ${issue.rowIndex + 1}`}
+                      onChange={(e) =>
+                        setEmptyDrafts((prev) => ({ ...prev, [draftKey]: e.target.value }))
+                      }
+                      onKeyDown={(e) => {
+                        if (e.key === 'Enter') {
+                          e.preventDefault();
+                          commitSingleEmptyDraft(issue.rowId, issue.variableKey);
+                        }
+                      }}
+                      onBlur={() => commitSingleEmptyDraft(issue.rowId, issue.variableKey)}
+                      className="h-8 min-w-[140px] flex-1 rounded border border-zinc-200 bg-white px-2 text-xs text-zinc-900 focus:border-indigo-500 focus:outline-none dark:border-zinc-700 dark:bg-zinc-900 dark:text-zinc-100"
+                    />
+                    {draftVal.trim() && (
+                      <button
+                        type="button"
+                        onClick={() => commitSingleEmptyDraft(issue.rowId, issue.variableKey)}
+                        title="Simpan nilai sel ini"
+                        aria-label="Simpan nilai sel"
+                        className="flex h-8 w-8 items-center justify-center rounded border border-emerald-200 bg-emerald-50 text-emerald-700 hover:bg-emerald-100 dark:border-emerald-900 dark:bg-emerald-950/50 dark:text-emerald-300"
+                      >
+                        <Check className="h-3.5 w-3.5" />
+                      </button>
+                    )}
+                    {isConfirmingRow ? (
+                      <div className="flex items-center gap-1">
+                        <button
+                          type="button"
+                          onClick={() => {
+                            deleteBulkRow(issue.rowId);
+                            setConfirmDeleteIssueRowId(null);
+                          }}
+                          className="h-8 rounded bg-red-600 px-2 text-[11px] font-semibold text-white hover:bg-red-700 whitespace-nowrap"
+                        >
+                          Hapus?
+                        </button>
+                        <button
+                          type="button"
+                          onClick={() => setConfirmDeleteIssueRowId(null)}
+                          className="h-8 rounded border border-zinc-200 px-2 text-[11px] text-zinc-600 dark:border-zinc-700 dark:text-zinc-300"
+                        >
+                          Batal
+                        </button>
+                      </div>
+                    ) : (
+                      <button
+                        type="button"
+                        onClick={() => setConfirmDeleteIssueRowId(issue.rowId)}
+                        title="Hapus baris peserta ini"
+                        aria-label={`Hapus baris peserta #${issue.rowIndex + 1}`}
+                        className="flex h-8 w-8 items-center justify-center rounded border border-zinc-200 text-zinc-500 hover:border-red-300 hover:bg-red-50 hover:text-red-600 dark:border-zinc-700"
+                      >
+                        <Trash2 className="h-3.5 w-3.5" />
+                      </button>
+                    )}
+                  </div>
+                );
+              })}
+            </div>
+
+            {emptyTotalPages > 1 && (
+              <div className="flex items-center justify-between gap-2 border-t border-zinc-200 pt-2 text-[11px] text-zinc-500 tabular-nums dark:border-zinc-800 dark:text-zinc-400">
+                <span>
+                  Halaman {emptyPage + 1} / {emptyTotalPages} ({liveEmptyIssues.length} sel kosong)
                 </span>
-                <span className="w-32 truncate font-semibold text-zinc-800 dark:text-zinc-200">
-                  {issue.variableLabel}
-                </span>
-                <input
-                  type="text"
-                  placeholder="Isi nilai di sini..."
-                  onBlur={(e) => {
-                    if (e.target.value.trim()) {
-                      updateBulkCell(issue.rowId, issue.variableKey, e.target.value.trim());
-                    }
-                  }}
-                  className="h-8 min-w-[140px] flex-1 rounded border border-zinc-200 bg-white px-2 text-xs dark:border-zinc-700 dark:bg-zinc-900"
-                />
-                <button
-                  type="button"
-                  onClick={() => deleteBulkRow(issue.rowId)}
-                  title="Hapus baris peserta ini"
-                  className="flex h-8 w-8 items-center justify-center rounded border border-zinc-200 text-zinc-500 hover:border-red-300 hover:bg-red-50 hover:text-red-600 dark:border-zinc-700"
-                >
-                  <Trash2 className="h-3.5 w-3.5" />
-                </button>
+                <div className="flex items-center gap-1">
+                  <button
+                    type="button"
+                    disabled={emptyPage <= 0}
+                    onClick={() => setEmptyPage((p) => Math.max(0, p - 1))}
+                    aria-label="Halaman sebelumnya"
+                    className="inline-flex h-7 w-7 items-center justify-center rounded border border-zinc-200 bg-white text-zinc-700 disabled:opacity-40 dark:border-zinc-700 dark:bg-zinc-900 dark:text-zinc-300"
+                  >
+                    <ChevronLeft className="h-3.5 w-3.5" />
+                  </button>
+                  <button
+                    type="button"
+                    disabled={emptyPage >= emptyTotalPages - 1}
+                    onClick={() => setEmptyPage((p) => Math.min(emptyTotalPages - 1, p + 1))}
+                    aria-label="Halaman berikutnya"
+                    className="inline-flex h-7 w-7 items-center justify-center rounded border border-zinc-200 bg-white text-zinc-700 disabled:opacity-40 dark:border-zinc-700 dark:bg-zinc-900 dark:text-zinc-300"
+                  >
+                    <ChevronRight className="h-3.5 w-3.5" />
+                  </button>
+                </div>
               </div>
-            ))}
+            )}
           </div>
         )}
       </Modal>

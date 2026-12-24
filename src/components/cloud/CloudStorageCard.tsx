@@ -1,4 +1,4 @@
-import { Cloud, AlertTriangle, PlusCircle, LogIn } from 'lucide-react';
+import { Cloud, AlertTriangle, PlusCircle, LogIn, Loader2 } from 'lucide-react';
 import { useAccountStore } from '@/src/store/useAccountStore';
 import { formatMb } from '@/src/lib/cloud/pricing-engine';
 import { formatBytes } from '@/src/lib/storage';
@@ -14,18 +14,22 @@ export function CloudStorageCard({
   onOpenCloudDrawer,
   onSignIn,
 }: CloudStorageCardProps) {
-  const {
-    user,
-    subscription,
-    cloudUsage,
-    getEffectiveTier,
-    getEffectiveCloudQuotaMb,
-    isGracefulCloudReadOnly,
-  } = useAccountStore();
+  const user = useAccountStore((s) => s.user);
+  const subscription = useAccountStore((s) => s.subscription);
+  const cloudUsage = useAccountStore((s) => s.cloudUsage);
+  const pricing = useAccountStore((s) => s.pricing);
+  const signingIn = useAccountStore((s) => s.signingIn);
+  const getEffectiveTier = useAccountStore((s) => s.getEffectiveTier);
+  const getEffectiveCloudQuotaMb = useAccountStore((s) => s.getEffectiveCloudQuotaMb);
+  const isGracefulCloudReadOnly = useAccountStore((s) => s.isGracefulCloudReadOnly);
 
   const tier = getEffectiveTier();
-  const quotaMb = getEffectiveCloudQuotaMb();
-  const usedBytes = cloudUsage?.totalBytes ?? 0;
+  const quotaMb = Math.max(0, Number.isFinite(getEffectiveCloudQuotaMb()) ? getEffectiveCloudQuotaMb() : 0);
+  const freeQuotaMb = Math.max(
+    0,
+    Number.isFinite(pricing.freeCloudStorageMb) ? pricing.freeCloudStorageMb : 5
+  );
+  const usedBytes = Math.max(0, Number.isFinite(cloudUsage?.totalBytes) ? (cloudUsage?.totalBytes ?? 0) : 0);
   const usedMb = usedBytes / (1024 * 1024);
   const pct = quotaMb > 0 ? Math.min(100, (usedMb / quotaMb) * 100) : 0;
   const isReadOnly = isGracefulCloudReadOnly();
@@ -34,28 +38,33 @@ export function CloudStorageCard({
 
   if (!user) {
     return (
-      <div className="flex flex-col justify-between rounded-xl border border-zinc-200 bg-white p-4 dark:border-zinc-800 dark:bg-zinc-900">
-        <div>
-          <div className="flex items-center justify-between text-xs">
-            <span className="flex items-center gap-1.5 font-medium text-zinc-700 dark:text-zinc-300">
-              <Cloud className="h-3.5 w-3.5 text-indigo-600 dark:text-indigo-400" />
-              Penyimpanan Cloud myCertiCraft
+      <div className="studio-surface flex min-w-0 flex-col justify-between rounded-2xl p-5 sm:p-6">
+        <div className="min-w-0">
+          <div className="flex flex-wrap items-center justify-between gap-2 text-[13px]">
+            <span className="flex min-w-0 items-center gap-2 font-semibold text-zinc-800 dark:text-zinc-200">
+              <Cloud className="h-4 w-4 shrink-0 text-indigo-600 dark:text-indigo-400" />
+              <span className="truncate">Penyimpanan Cloud myCertiCraft</span>
             </span>
-            <span className="font-mono text-[11px] font-medium text-zinc-500">Mode Tamu</span>
+            <span className="shrink-0 font-mono text-xs font-medium text-zinc-500">Mode Tamu</span>
           </div>
-          <p className="mt-2 text-[11px] leading-relaxed text-zinc-500 dark:text-zinc-400">
-            Masuk dengan Google untuk memperoleh kuota Cloud gratis 5 MB, sinkronisasi lintas
-            perangkat, dan akses paket Pro/Instansi.
+          <p className="mt-2.5 text-xs leading-relaxed text-zinc-500 dark:text-zinc-400">
+            Masuk dengan Google untuk memperoleh kuota Cloud gratis {formatMb(freeQuotaMb)},
+            sinkronisasi lintas perangkat, dan akses paket Pro/Instansi.
           </p>
         </div>
         {onSignIn && (
           <button
             type="button"
+            disabled={signingIn}
             onClick={onSignIn}
-            className="mt-3 inline-flex h-8 items-center justify-center gap-1.5 rounded-lg border border-zinc-200 bg-zinc-50 px-3 text-xs font-semibold text-zinc-800 hover:bg-zinc-100 dark:border-zinc-700 dark:bg-zinc-800 dark:text-zinc-100"
+            className="mt-4 inline-flex h-10 items-center justify-center gap-2 rounded-xl border border-zinc-200/90 bg-zinc-50 px-3.5 text-xs font-semibold text-zinc-800 transition-colors hover:bg-zinc-100 disabled:cursor-not-allowed disabled:opacity-60 sm:h-9 dark:border-zinc-700 dark:bg-zinc-800 dark:text-zinc-100 dark:hover:bg-zinc-700"
           >
-            <LogIn className="h-3.5 w-3.5 text-indigo-600 dark:text-indigo-400" />
-            <span>Masuk untuk Aktifkan Cloud</span>
+            {signingIn ? (
+              <Loader2 className="h-3.5 w-3.5 animate-spin text-indigo-600 dark:text-indigo-400" />
+            ) : (
+              <LogIn className="h-3.5 w-3.5 text-indigo-600 dark:text-indigo-400" />
+            )}
+            <span>{signingIn ? 'Menghubungkan Google...' : 'Masuk untuk Aktifkan Cloud'}</span>
           </button>
         )}
       </div>
@@ -69,51 +78,62 @@ export function CloudStorageCard({
       : 'bg-indigo-600';
 
   return (
-    <div className="rounded-xl border border-zinc-200 bg-white p-4 dark:border-zinc-800 dark:bg-zinc-900">
-      <div className="flex items-center justify-between gap-2 text-xs">
-        <span className="flex items-center gap-1.5 font-medium text-zinc-700 dark:text-zinc-300">
-          <Cloud className="h-3.5 w-3.5 text-indigo-600 dark:text-indigo-400" />
-          Penyimpanan Cloud ({tier === 'institution' ? 'Instansi' : tier === 'pro' ? 'Pro' : 'Gratis'})
-        </span>
-        <span className="font-mono font-medium text-zinc-900 tabular-nums dark:text-zinc-100">
-          {formatBytes(usedBytes)} / {formatMb(quotaMb)}
-        </span>
-      </div>
+    <div className="studio-surface flex min-w-0 flex-col justify-between rounded-2xl p-5 sm:p-6">
+      <div className="min-w-0">
+        <div className="flex flex-wrap items-center justify-between gap-2 text-[13px]">
+          <span className="flex min-w-0 items-center gap-2 font-semibold text-zinc-800 dark:text-zinc-200">
+            <Cloud className="h-4 w-4 shrink-0 text-indigo-600 dark:text-indigo-400" />
+            <span className="truncate">
+              Penyimpanan Cloud ({tier === 'institution' ? 'Instansi' : tier === 'pro' ? 'Pro' : 'Gratis'})
+            </span>
+          </span>
+          <span className="shrink-0 font-mono text-xs font-semibold text-zinc-900 tabular-nums dark:text-zinc-100">
+            {formatBytes(usedBytes)} / {formatMb(quotaMb)}
+          </span>
+        </div>
 
-      <div className="mt-2.5 h-1.5 w-full overflow-hidden rounded-full bg-zinc-100 dark:bg-zinc-800">
         <div
-          className={`h-full rounded-full transition-all ${barColor}`}
-          style={{ width: `${Math.max(usedBytes > 0 ? 3 : 0, pct)}%` }}
-        />
+          role="progressbar"
+          aria-label="Penggunaan kuota penyimpanan Cloud"
+          aria-valuenow={Math.round(pct)}
+          aria-valuemin={0}
+          aria-valuemax={100}
+          className="mt-3.5 h-2 w-full overflow-hidden rounded-full bg-zinc-100 dark:bg-zinc-800"
+        >
+          <div
+            className={`h-full rounded-full transition-all duration-300 ${barColor}`}
+            style={{ width: `${Math.max(usedBytes > 0 ? 3 : 0, pct)}%` }}
+          />
+        </div>
       </div>
 
-      <div className="mt-2 flex flex-wrap items-center justify-between gap-2 text-[11px] text-zinc-500 tabular-nums dark:text-zinc-400">
-        <div className="flex flex-wrap items-center gap-x-2">
+      <div className="mt-3.5 flex flex-wrap items-center justify-between gap-2 text-xs text-zinc-500 tabular-nums dark:text-zinc-400">
+        <div className="flex flex-wrap items-center gap-x-2 gap-y-0.5">
           <span>Template {formatBytes(cloudUsage?.templatesBytes ?? 0)}</span>
           {(cloudUsage?.assetsBytes ?? 0) > 0 && (
             <>
-              <span>·</span>
+              <span aria-hidden="true">·</span>
               <span>Aset {formatBytes(cloudUsage?.assetsBytes ?? 0)}</span>
             </>
           )}
-          <span>·</span>
+          <span aria-hidden="true">·</span>
           <span>Batch {formatBytes(cloudUsage?.batchesBytes ?? 0)}</span>
           {(subscription?.permanentAddonMb ?? 0) > 0 && (
             <>
-              <span>·</span>
-              <span className="text-indigo-600 dark:text-indigo-400">
+              <span aria-hidden="true">·</span>
+              <span className="font-medium text-indigo-600 dark:text-indigo-400">
                 Add-On +{subscription?.permanentAddonMb} MB
               </span>
             </>
           )}
         </div>
 
-        <div className="flex items-center gap-2">
+        <div className="flex items-center gap-3">
           {onOpenCloudDrawer && (
             <button
               type="button"
               onClick={onOpenCloudDrawer}
-              className="font-semibold text-zinc-700 hover:underline dark:text-zinc-300"
+              className="inline-flex min-h-[36px] items-center font-semibold text-zinc-700 transition-colors hover:text-zinc-950 hover:underline dark:text-zinc-300 dark:hover:text-white"
             >
               Kelola Cloud
             </button>
@@ -121,17 +141,17 @@ export function CloudStorageCard({
           <button
             type="button"
             onClick={onOpenPricing}
-            className="inline-flex items-center gap-1 font-semibold text-indigo-600 hover:underline dark:text-indigo-400"
+            className="inline-flex min-h-[36px] items-center gap-1 font-semibold text-indigo-600 transition-colors hover:text-indigo-700 hover:underline dark:text-indigo-400 dark:hover:text-indigo-300"
           >
-            <PlusCircle className="h-3 w-3" />
+            <PlusCircle className="h-3.5 w-3.5" />
             <span>{tier === 'free' ? 'Upgrade' : 'Add-On'}</span>
           </button>
         </div>
       </div>
 
       {isReadOnly && (
-        <div className="mt-2.5 flex items-start gap-2 rounded-lg bg-amber-50 px-2.5 py-2 text-[11px] text-amber-900 dark:bg-amber-950/40 dark:text-amber-200">
-          <AlertTriangle className="mt-0.5 h-3.5 w-3.5 shrink-0 text-amber-600 dark:text-amber-400" />
+        <div className="mt-3.5 flex items-start gap-2 rounded-xl bg-amber-50 px-3 py-2.5 text-xs text-amber-900 dark:bg-amber-950/40 dark:text-amber-200">
+          <AlertTriangle className="mt-0.5 h-4 w-4 shrink-0 text-amber-600 dark:text-amber-400" />
           <span>
             Mode Cloud baca-saja (penuh atau paket kedaluwarsa). Data Anda tetap aman &amp; editor
             lokal tetap berfungsi normal.

@@ -2,6 +2,7 @@ import { useCallback, useEffect, useState } from 'react';
 import { useUiStore } from '@/src/store/useThemeStore';
 import { useAccountStore } from '@/src/store/useAccountStore';
 import { ErrorBoundary } from '@/src/components/ui/ErrorBoundary';
+import { HomePage } from '@/src/components/home/HomePage';
 import { DashboardPage } from '@/src/components/dashboard/DashboardPage';
 import { EditorPage } from '@/src/components/editor/EditorPage';
 import { CalendarEditorPage } from '@/src/components/tools/CalendarEditorPage';
@@ -94,7 +95,7 @@ export default function App() {
   );
 
   const navigateToDashboard = useCallback(() => {
-    navigate('/');
+    navigate('/studio');
   }, [navigate]);
 
   return (
@@ -149,7 +150,7 @@ export default function App() {
       ) : route.page === 'history' ? (
         <IssuanceHistoryPage onNavigate={navigate} />
       ) : route.page === 'admin' ? (
-        <AdminPage onNavigate={navigate} />
+        <AdminPage routeTab={route.tab} onNavigate={navigate} />
       ) : route.page === 'verify' ? (
         <VerifyCertificatePage code={route.code} onNavigate={navigate} />
       ) : route.page === 'portal' ? (
@@ -160,8 +161,10 @@ export default function App() {
         <PaymentResultPage status="failed" onNavigate={navigate} />
       ) : route.page === 'terms' || route.page === 'privacy' || route.page === 'security' ? (
         <LegalPages kind={route.page} onNavigate={navigate} />
-      ) : (
+      ) : route.page === 'dashboard' ? (
         <DashboardPage onOpenEditor={navigateToEditor} onNavigate={navigate} />
+      ) : (
+        <HomePage onNavigate={navigate} />
       )}
       <ToastContainer />
       <OfflineIndicator />

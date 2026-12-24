@@ -312,33 +312,33 @@ export function CreatorAnalyticsPage({ onNavigate }: CreatorAnalyticsPageProps) 
   const canRequestPayout = meetsMinBalance && eligibility.eligible;
 
   return (
-    <div className="min-h-screen bg-[#F6F6F4] text-zinc-900 dark:bg-[#0D1015] dark:text-zinc-100">
+    <div className="studio-page min-h-screen">
       <AppHeader currentPath="/kreator" onNavigate={onNavigate} />
 
-      <main className="mx-auto max-w-7xl px-4 py-8 sm:px-6 lg:px-8">
-        <section className="flex flex-col gap-3 border-b border-zinc-200 pb-5 sm:flex-row sm:items-end sm:justify-between dark:border-zinc-800">
-          <div>
-            <h1 className="text-2xl font-bold tracking-tight sm:text-3xl">
+      <main className="mx-auto max-w-7xl px-4 py-10 sm:px-6 sm:py-12 lg:px-8">
+        <section className="flex flex-col gap-5 border-b border-zinc-200/85 pb-8 sm:flex-row sm:items-end sm:justify-between dark:border-zinc-800/85">
+          <div className="max-w-2xl">
+            <h1 className="text-2xl font-bold tracking-[-0.025em] text-zinc-900 sm:text-[1.875rem] sm:leading-tight dark:text-zinc-50">
               Studio Kreator &amp; Pencairan Komisi
             </h1>
-            <p className="mt-1 text-sm text-zinc-600 dark:text-zinc-400">
+            <p className="mt-2.5 text-sm leading-relaxed text-zinc-600 sm:text-[15px] dark:text-zinc-400">
               Pantau tayangan, konversi, tren komisi bulanan karya Galeri Publik Anda, dan ajukan
               pencairan saldo ke rekening bank atau e-wallet.
             </p>
           </div>
-          <div className="flex flex-wrap items-center gap-2">
+          <div className="flex flex-wrap items-center gap-2.5">
             <button
               type="button"
               onClick={() => onNavigate('/galeri')}
-              className="inline-flex h-9 items-center gap-1.5 rounded-lg border border-zinc-200 bg-white px-3.5 text-xs font-semibold text-zinc-800 hover:bg-zinc-50 dark:border-zinc-700 dark:bg-zinc-900 dark:text-zinc-100"
+              className="inline-flex h-10 items-center gap-2 rounded-xl border border-zinc-200/90 bg-white px-4 text-[13px] font-semibold text-zinc-800 transition-colors hover:bg-zinc-50 whitespace-nowrap dark:border-zinc-800 dark:bg-[#131720] dark:text-zinc-100 dark:hover:bg-zinc-800"
             >
               <span>Galeri Publik</span>
               <ExternalLink className="h-3.5 w-3.5" />
             </button>
             <button
               type="button"
-              onClick={() => onNavigate('/')}
-              className="inline-flex h-9 items-center gap-1.5 rounded-lg bg-indigo-600 px-3.5 text-xs font-semibold text-white hover:bg-indigo-700"
+              onClick={() => onNavigate('/studio')}
+              className="inline-flex h-10 items-center gap-2 rounded-xl bg-indigo-600 px-4 text-[13px] font-semibold text-white transition-colors hover:bg-indigo-700 whitespace-nowrap"
             >
               <span>Buka Studio Desain</span>
             </button>
@@ -346,12 +346,12 @@ export function CreatorAnalyticsPage({ onNavigate }: CreatorAnalyticsPageProps) 
         </section>
 
         {!user ? (
-          <div className="mt-8 flex flex-col items-center justify-center rounded-xl border border-dashed border-zinc-300 bg-white px-6 py-16 text-center dark:border-zinc-800 dark:bg-zinc-900">
-            <BarChart3 className="h-9 w-9 text-indigo-600 dark:text-indigo-400" />
-            <h2 className="mt-3 text-base font-semibold">
+          <div className="mt-10 flex flex-col items-center justify-center rounded-2xl border border-dashed border-zinc-300 bg-white/80 px-6 py-20 text-center dark:border-zinc-800 dark:bg-[#131720]/60">
+            <BarChart3 className="h-10 w-10 text-indigo-600 dark:text-indigo-400" />
+            <h2 className="mt-4 text-base font-semibold text-zinc-900 dark:text-zinc-100">
               Masuk untuk Mengakses Studio Kreator
             </h2>
-            <p className="mt-1 max-w-md text-xs text-zinc-500 dark:text-zinc-400">
+            <p className="mt-1.5 max-w-md text-sm leading-relaxed text-zinc-500 dark:text-zinc-400">
               Lihat statistik tayangan, rasio konversi, dan tarik komisi dari template yang Anda
               bagikan di Galeri Publik.
             </p>
@@ -365,16 +365,16 @@ export function CreatorAnalyticsPage({ onNavigate }: CreatorAnalyticsPageProps) 
                   );
                 });
               }}
-              className="mt-5 inline-flex h-10 items-center gap-2 rounded-lg bg-indigo-600 px-5 text-xs font-semibold text-white hover:bg-indigo-700"
+              className="mt-6 inline-flex h-10 items-center gap-2 rounded-xl bg-indigo-600 px-5 text-[13px] font-semibold text-white transition-colors hover:bg-indigo-700"
             >
               <LogIn className="h-4 w-4" />
               <span>Masuk dengan Google</span>
             </button>
           </div>
         ) : (
-          <div className="mt-6 space-y-6">
+          <div className="mt-8 space-y-8">
             {/* KPI Strip */}
-            <section className="grid grid-cols-2 gap-3 sm:grid-cols-3 lg:grid-cols-6">
+            <section className="grid grid-cols-2 gap-4 sm:grid-cols-3 lg:grid-cols-6">
               {[
                 { label: 'Total Tayangan', value: summary.totalViews.toLocaleString('id-ID'), icon: Eye },
                 { label: 'Pemakaian Gratis', value: `${summary.totalFreeUsages.toLocaleString('id-ID')}×`, icon: Users },
@@ -387,17 +387,17 @@ export function CreatorAnalyticsPage({ onNavigate }: CreatorAnalyticsPageProps) 
                 return (
                   <div
                     key={kpi.label}
-                    className="rounded-xl border border-zinc-200 bg-white p-4 dark:border-zinc-800 dark:bg-zinc-900"
+                    className="studio-surface rounded-2xl p-5"
                   >
-                    <div className="flex items-center justify-between text-[11px] text-zinc-500 dark:text-zinc-400">
+                    <div className="flex items-center justify-between text-xs font-medium text-zinc-500 dark:text-zinc-400">
                       <span className="truncate">{kpi.label}</span>
-                      <Icon className="h-3.5 w-3.5 shrink-0 opacity-75" />
+                      <Icon className="h-4 w-4 shrink-0 opacity-75" />
                     </div>
                     <div
-                      className={`mt-2 truncate font-mono text-lg font-bold tabular-nums ${
+                      className={`mt-2.5 truncate font-mono text-lg font-bold tabular-nums ${
                         kpi.highlight
                           ? 'text-emerald-600 dark:text-emerald-400'
-                          : 'text-zinc-900 dark:text-zinc-100'
+                          : 'text-zinc-900 dark:text-zinc-50'
                       }`}
                     >
                       {kpi.value}
@@ -408,17 +408,19 @@ export function CreatorAnalyticsPage({ onNavigate }: CreatorAnalyticsPageProps) 
             </section>
 
             {/* 6-Month Pure-SVG Trend Chart */}
-            <section className="rounded-xl border border-zinc-200 bg-white p-5 sm:p-6 dark:border-zinc-800 dark:bg-zinc-900">
-              <div className="flex flex-col gap-3 sm:flex-row sm:items-center sm:justify-between">
+            <section className="studio-surface rounded-2xl p-6 sm:p-7">
+              <div className="flex flex-col gap-3.5 sm:flex-row sm:items-center sm:justify-between">
                 <div>
-                  <h2 className="text-sm font-bold">Tren Performa 6 Bulan Terakhir</h2>
-                  <p className="mt-0.5 text-xs text-zinc-500 tabular-nums dark:text-zinc-400">
+                  <h2 className="text-[15px] font-bold tracking-[-0.01em] text-zinc-900 dark:text-zinc-50">
+                    Tren Performa 6 Bulan Terakhir
+                  </h2>
+                  <p className="mt-1 text-[13px] text-zinc-500 tabular-nums dark:text-zinc-400">
                     {activeMonth
                       ? `${activeMonth.label} (${activeMonth.key}) · ${activeMonth.views} tayangan · ${activeMonth.usage} pakai/jual · ${formatIdr(activeMonth.earned)}`
                       : 'Klik batang bulan untuk melihat rincian.'}
                   </p>
                 </div>
-                <div className="inline-flex h-8 shrink-0 items-center rounded-lg bg-zinc-100 p-0.5 text-[11px] font-semibold dark:bg-zinc-800">
+                <div className="inline-flex h-9 shrink-0 items-center rounded-xl border border-zinc-200/80 bg-zinc-200/50 p-1 text-xs font-semibold dark:border-zinc-800 dark:bg-zinc-900/90">
                   {(
                     [
                       ['earned', 'Komisi (Rp)'],
@@ -430,10 +432,10 @@ export function CreatorAnalyticsPage({ onNavigate }: CreatorAnalyticsPageProps) 
                       key={k}
                       type="button"
                       onClick={() => setMetric(k)}
-                      className={`h-7 rounded-md px-2.5 transition-colors ${
+                      className={`h-7 rounded-lg px-3 transition-all ${
                         metric === k
-                          ? 'bg-white text-indigo-700 shadow-xs dark:bg-zinc-900 dark:text-indigo-300'
-                          : 'text-zinc-600 dark:text-zinc-400'
+                          ? 'bg-white text-indigo-700 shadow-xs dark:bg-[#1B212E] dark:text-indigo-300'
+                          : 'text-zinc-600 hover:text-zinc-900 dark:text-zinc-400 dark:hover:text-zinc-200'
                       }`}
                     >
                       {lbl}
@@ -719,7 +721,7 @@ export function CreatorAnalyticsPage({ onNavigate }: CreatorAnalyticsPageProps) 
                           {!eligibility.meetsTemplates && (
                             <button
                               type="button"
-                              onClick={() => onNavigate('/')}
+                              onClick={() => onNavigate('/studio')}
                               className="font-semibold text-indigo-600 hover:underline dark:text-indigo-400"
                             >
                               Publish Template →

@@ -274,25 +274,29 @@ export function WalletReferralPage({ onNavigate }: WalletReferralPageProps) {
   const pendingDeletion = deletionReqs.find((d) => d.status === 'pending');
 
   return (
-    <div className="min-h-screen bg-[#F6F6F4] text-zinc-900 dark:bg-[#0D1015] dark:text-zinc-100">
+    <div className="studio-page min-h-screen">
       <AppHeader currentPath="/dompet" onNavigate={onNavigate} />
 
-      <main className="mx-auto max-w-7xl px-4 py-8 sm:px-6 lg:px-8">
-        <section className="border-b border-zinc-200 pb-5 dark:border-zinc-800">
-          <h1 className="text-2xl font-bold tracking-tight sm:text-3xl">
-            Saldo Akun, Referral &amp; Pengaturan Privasi
-          </h1>
-          <p className="mt-1.5 text-sm text-zinc-600 dark:text-zinc-400">
-            Gunakan Saldo Akun dari Top-Up maupun komisi Referral untuk memotong atau melunasi
-            langganan Pro, Instansi, dan Add-On Kuota Cloud.
-          </p>
+      <main className="mx-auto max-w-7xl px-4 py-10 sm:px-6 sm:py-12 lg:px-8">
+        <section className="max-w-2xl border-b border-zinc-200/85 pb-8 sm:max-w-none dark:border-zinc-800/85">
+          <div className="max-w-2xl">
+            <h1 className="text-2xl font-bold tracking-[-0.025em] text-zinc-900 sm:text-[1.875rem] sm:leading-tight dark:text-zinc-50">
+              Saldo Akun, Referral &amp; Pengaturan Privasi
+            </h1>
+            <p className="mt-2.5 text-sm leading-relaxed text-zinc-600 sm:text-[15px] dark:text-zinc-400">
+              Gunakan Saldo Akun dari Top-Up maupun komisi Referral untuk memotong atau melunasi
+              langganan Pro, Instansi, dan Add-On Kuota Cloud.
+            </p>
+          </div>
         </section>
 
         {!user ? (
-          <div className="mt-8 flex flex-col items-center justify-center rounded-xl border border-dashed border-zinc-300 bg-white px-6 py-16 text-center dark:border-zinc-800 dark:bg-zinc-900">
-            <Wallet className="h-9 w-9 text-indigo-600 dark:text-indigo-400" />
-            <h2 className="mt-3 text-base font-semibold">Masuk untuk Mengakses Saldo &amp; Referral</h2>
-            <p className="mt-1 max-w-md text-xs text-zinc-500 dark:text-zinc-400">
+          <div className="mt-10 flex flex-col items-center justify-center rounded-2xl border border-dashed border-zinc-300 bg-white/80 px-6 py-20 text-center dark:border-zinc-800 dark:bg-[#131720]/60">
+            <Wallet className="h-10 w-10 text-indigo-600 dark:text-indigo-400" />
+            <h2 className="mt-4 text-base font-semibold text-zinc-900 dark:text-zinc-100">
+              Masuk untuk Mengakses Saldo &amp; Referral
+            </h2>
+            <p className="mt-1.5 max-w-md text-sm leading-relaxed text-zinc-500 dark:text-zinc-400">
               Dapatkan kode referral unik Anda, pantau komisi yang masuk ke saldo akun, dan kelola
               riwayat pesanan pembayaran.
             </p>
@@ -306,70 +310,70 @@ export function WalletReferralPage({ onNavigate }: WalletReferralPageProps) {
                   );
                 });
               }}
-              className="mt-5 inline-flex h-10 items-center gap-2 rounded-lg bg-indigo-600 px-5 text-xs font-semibold text-white hover:bg-indigo-700"
+              className="mt-6 inline-flex h-10 items-center gap-2 rounded-xl bg-indigo-600 px-5 text-[13px] font-semibold text-white transition-colors hover:bg-indigo-700"
             >
               <LogIn className="h-4 w-4" />
               <span>Masuk dengan Google</span>
             </button>
           </div>
         ) : (
-          <div className="mt-6 space-y-6">
+          <div className="mt-8 space-y-8">
             {/* Top Row: Wallet + Referral */}
             <div className="grid grid-cols-1 gap-6 lg:grid-cols-12">
               {/* Wallet Card */}
-              <div className="min-w-0 rounded-xl border border-zinc-200 bg-white p-5 sm:p-6 lg:col-span-6 dark:border-zinc-800 dark:bg-zinc-900">
-                <div className="flex flex-wrap items-start justify-between gap-3">
+              <div className="studio-surface flex min-w-0 flex-col justify-between rounded-2xl p-6 sm:p-7 lg:col-span-6">
+                <div className="flex flex-wrap items-start justify-between gap-4">
                   <div className="min-w-0">
-                    <div className="flex items-center gap-2 text-xs font-semibold text-zinc-500 dark:text-zinc-400">
+                    <div className="flex items-center gap-2 text-[13px] font-semibold text-zinc-500 dark:text-zinc-400">
                       <Wallet className="h-4 w-4 text-emerald-600 dark:text-emerald-400" />
                       <span>Saldo Akun myCertiCraft</span>
                     </div>
-                    <div className="mt-2 font-mono text-2xl font-bold tracking-tight tabular-nums sm:text-3xl">
+                    <div className="mt-2.5 font-mono text-3xl font-bold tracking-tight tabular-nums text-zinc-900 sm:text-[2rem] dark:text-zinc-50">
                       {formatIdr(wallet?.balanceIdr ?? 0)}
                     </div>
-                    <p className="mt-1 text-[11px] text-zinc-500 dark:text-zinc-400">
+                    <p className="mt-1.5 text-xs text-zinc-500 dark:text-zinc-400">
                       Kredit internal non-tunai untuk pembayaran paket &amp; Add-On Cloud.
                     </p>
                   </div>
                   <button
                     type="button"
                     onClick={handleOpenTopupModal}
-                    className="inline-flex h-9 shrink-0 items-center gap-1.5 rounded-lg bg-indigo-600 px-3.5 text-xs font-semibold text-white hover:bg-indigo-700"
+                    className="inline-flex h-10 shrink-0 items-center gap-2 rounded-xl bg-indigo-600 px-4 text-[13px] font-semibold text-white transition-colors hover:bg-indigo-700"
                   >
-                    <PlusCircle className="h-3.5 w-3.5" />
+                    <PlusCircle className="h-4 w-4" />
                     <span>Top-Up Saldo</span>
                   </button>
                 </div>
 
-                <div className="mt-5 grid grid-cols-2 gap-3 border-t border-zinc-200 pt-4 text-xs sm:grid-cols-3 lg:grid-cols-5 dark:border-zinc-800">
+                <div className="mt-6 grid grid-cols-2 gap-4 border-t border-zinc-200/80 pt-5 text-xs sm:grid-cols-3 lg:grid-cols-5 dark:border-zinc-800">
                   <div>
-                    <div className="text-[11px] text-zinc-500">Total Top-Up</div>
-                    <div className="mt-0.5 font-mono font-semibold tabular-nums">
+                    <div className="text-[11px] font-medium text-zinc-500">Total Top-Up</div>
+                    <div className="mt-1 font-mono text-[13px] font-semibold tabular-nums text-zinc-900 dark:text-zinc-100">
                       {formatIdr(wallet?.totalTopupIdr ?? 0)}
                     </div>
                   </div>
                   <div>
-                    <div className="text-[11px] text-zinc-500">Komisi Referral</div>
-                    <div className="mt-0.5 font-mono font-semibold text-emerald-600 tabular-nums dark:text-emerald-400">
+                    <div className="text-[11px] font-medium text-zinc-500">Komisi Referral</div>
+                    <div className="mt-1 font-mono text-[13px] font-semibold text-emerald-600 tabular-nums dark:text-emerald-400">
                       {formatIdr(wallet?.totalEarnedReferralIdr ?? 0)}
                     </div>
                   </div>
                   <div>
-                    <div className="text-[11px] text-zinc-500">Komisi Kreator</div>
-                    <div className="mt-0.5 font-mono font-semibold text-indigo-600 tabular-nums dark:text-indigo-400">
+                    <div className="text-[11px] font-medium text-zinc-500">Komisi Kreator</div>
+                    <div className="mt-1 font-mono text-[13px] font-semibold text-indigo-600 tabular-nums dark:text-indigo-400">
                       {formatIdr(wallet?.totalEarnedCreatorIdr ?? 0)}
                     </div>
                   </div>
                   <div>
-                    <div className="text-[11px] text-zinc-500">Kode Unik Kembali</div>
-                    <div className="mt-0.5 font-mono font-semibold text-amber-600 tabular-nums dark:text-amber-400">
+                    <div className="text-[11px] font-medium text-zinc-500">Kode Unik Kembali</div>
+                    <div className="mt-1 font-mono text-[13px] font-semibold text-amber-600 tabular-nums dark:text-amber-400">
                       {formatIdr(wallet?.totalReturnedUniqueCodeIdr ?? 0)}
                     </div>
                     <div className="text-[10px] text-zinc-400">Non-tunai</div>
                   </div>
                   <div>
-                    <div className="text-[11px] text-zinc-500">Total Terpakai</div>
-                    <div className="mt-0.5 font-mono font-semibold tabular-nums">
+                    <div className="text-[11px] font-medium text-zinc-500">Total Terpakai</div>
+                    <div className="mt-1 font-mono text-[13px] font-semibold tabular-nums text-zinc-900 dark:text-zinc-100">
                       {formatIdr(wallet?.totalSpentIdr ?? 0)}
                     </div>
                   </div>
@@ -377,61 +381,65 @@ export function WalletReferralPage({ onNavigate }: WalletReferralPageProps) {
               </div>
 
               {/* Referral Card */}
-              <div className="min-w-0 rounded-xl border border-zinc-200 bg-white p-5 sm:p-6 lg:col-span-6 dark:border-zinc-800 dark:bg-zinc-900">
-                <div className="flex items-center gap-2 text-xs font-semibold text-indigo-600 dark:text-indigo-400">
-                  <Gift className="h-4 w-4" />
-                  <span>Program Referral myCertiCraft</span>
-                </div>
-                <h2 className="mt-1.5 text-base font-bold">
-                  Undang Teman, Dapatkan Komisi {pricing.referralCommissionPct}% ke Saldo
-                </h2>
-                <p className="mt-1 text-xs leading-relaxed text-zinc-500 dark:text-zinc-400">
-                  Pengguna baru yang mendaftar lewat tautan Anda mendapat diskon{' '}
-                  <strong>{pricing.referralNewUserDiscountPct}%</strong> di langganan pertama, dan
-                  komisi <strong>{pricing.referralCommissionPct}%</strong> langsung masuk ke Saldo
-                  Akun Anda saat pembayaran pertama mereka disetujui.
-                </p>
-
-                <div className="mt-4 flex items-center gap-2">
-                  <input
-                    type="text"
-                    readOnly
-                    value={referralUrl}
-                    className="h-10 min-w-0 flex-1 rounded-lg border border-zinc-200 bg-zinc-50 px-3 font-mono text-xs text-zinc-800 dark:border-zinc-700 dark:bg-zinc-950 dark:text-zinc-200"
-                  />
-                  <button
-                    type="button"
-                    onClick={handleCopyRef}
-                    className="inline-flex h-10 shrink-0 items-center gap-1.5 rounded-lg border border-zinc-200 bg-white px-3.5 text-xs font-semibold text-zinc-800 hover:bg-zinc-50 dark:border-zinc-700 dark:bg-zinc-800 dark:text-zinc-100"
-                  >
-                    {copiedRef ? (
-                      <Check className="h-3.5 w-3.5 text-emerald-600" />
-                    ) : (
-                      <Copy className="h-3.5 w-3.5" />
-                    )}
-                    <span>{copiedRef ? 'Tersalin' : 'Salin'}</span>
-                  </button>
+              <div className="studio-surface flex min-w-0 flex-col justify-between rounded-2xl p-6 sm:p-7 lg:col-span-6">
+                <div>
+                  <div className="flex items-center gap-2 text-[13px] font-semibold text-indigo-600 dark:text-indigo-400">
+                    <Gift className="h-4 w-4" />
+                    <span>Program Referral myCertiCraft</span>
+                  </div>
+                  <h2 className="mt-2 text-[17px] font-bold tracking-[-0.015em] text-zinc-900 dark:text-zinc-50">
+                    Undang Teman, Dapatkan Komisi {pricing.referralCommissionPct}% ke Saldo
+                  </h2>
+                  <p className="mt-1.5 text-[13px] leading-relaxed text-zinc-500 dark:text-zinc-400">
+                    Pengguna baru yang mendaftar lewat tautan Anda mendapat diskon{' '}
+                    <strong className="font-semibold text-zinc-800 dark:text-zinc-200">{pricing.referralNewUserDiscountPct}%</strong> di langganan pertama, dan
+                    komisi <strong className="font-semibold text-zinc-800 dark:text-zinc-200">{pricing.referralCommissionPct}%</strong> langsung masuk ke Saldo
+                    Akun Anda saat pembayaran pertama mereka disetujui.
+                  </p>
                 </div>
 
-                <div className="mt-4 flex flex-wrap items-center gap-x-5 gap-y-1.5 text-xs text-zinc-500 dark:text-zinc-400">
-                  <span>
-                    Kode Anda:{' '}
-                    <strong className="font-mono text-zinc-900 dark:text-zinc-100">
-                      {profile?.referralCode || '—'}
-                    </strong>
-                  </span>
-                  <span>
-                    Terundang:{' '}
-                    <strong className="font-mono text-zinc-900 dark:text-zinc-100">
-                      {referrals.length}
-                    </strong>
-                  </span>
-                  <span>
-                    Berlangganan:{' '}
-                    <strong className="font-mono text-emerald-600 dark:text-emerald-400">
-                      {referrals.filter((r) => r.status === 'converted').length}
-                    </strong>
-                  </span>
+                <div>
+                  <div className="mt-5 flex items-center gap-2.5">
+                    <input
+                      type="text"
+                      readOnly
+                      value={referralUrl}
+                      className="h-10 min-w-0 flex-1 rounded-xl border border-zinc-200/90 bg-zinc-50 px-3.5 font-mono text-xs text-zinc-800 dark:border-zinc-800 dark:bg-zinc-950/70 dark:text-zinc-200"
+                    />
+                    <button
+                      type="button"
+                      onClick={handleCopyRef}
+                      className="inline-flex h-10 shrink-0 items-center gap-2 rounded-xl border border-zinc-200/90 bg-white px-4 text-[13px] font-semibold text-zinc-800 transition-colors hover:bg-zinc-50 dark:border-zinc-700 dark:bg-zinc-800 dark:text-zinc-100 dark:hover:bg-zinc-700"
+                    >
+                      {copiedRef ? (
+                        <Check className="h-4 w-4 text-emerald-600" />
+                      ) : (
+                        <Copy className="h-4 w-4" />
+                      )}
+                      <span>{copiedRef ? 'Tersalin' : 'Salin'}</span>
+                    </button>
+                  </div>
+
+                  <div className="mt-4 flex flex-wrap items-center gap-x-5 gap-y-1.5 text-[13px] text-zinc-500 dark:text-zinc-400">
+                    <span>
+                      Kode Anda:{' '}
+                      <strong className="font-mono font-semibold text-zinc-900 dark:text-zinc-100">
+                        {profile?.referralCode || '—'}
+                      </strong>
+                    </span>
+                    <span>
+                      Terundang:{' '}
+                      <strong className="font-mono font-semibold text-zinc-900 dark:text-zinc-100">
+                        {referrals.length}
+                      </strong>
+                    </span>
+                    <span>
+                      Berlangganan:{' '}
+                      <strong className="font-mono font-semibold text-emerald-600 dark:text-emerald-400">
+                        {referrals.filter((r) => r.status === 'converted').length}
+                      </strong>
+                    </span>
+                  </div>
                 </div>
               </div>
             </div>
@@ -439,19 +447,21 @@ export function WalletReferralPage({ onNavigate }: WalletReferralPageProps) {
             {/* Middle Row: Wallet Ledger + Orders */}
             <div className="grid grid-cols-1 gap-6 lg:grid-cols-12">
               {/* Wallet Transactions */}
-              <div className="rounded-xl border border-zinc-200 bg-white p-5 lg:col-span-6 dark:border-zinc-800 dark:bg-zinc-900">
-                <h2 className="text-sm font-bold">Mutasi Saldo Akun</h2>
+              <div className="studio-surface rounded-2xl p-6 lg:col-span-6">
+                <h2 className="text-[15px] font-bold tracking-[-0.01em] text-zinc-900 dark:text-zinc-50">
+                  Mutasi Saldo Akun
+                </h2>
                 {walletTransactions.length === 0 ? (
-                  <p className="mt-4 text-xs text-zinc-500 dark:text-zinc-400">
+                  <p className="mt-5 text-[13px] leading-relaxed text-zinc-500 dark:text-zinc-400">
                     Belum ada mutasi saldo. Lakukan Top-Up atau bagikan tautan referral Anda.
                   </p>
                 ) : (
-                  <div className="mt-3 divide-y divide-zinc-200 dark:divide-zinc-800">
+                  <div className="mt-4 divide-y divide-zinc-200/80 dark:divide-zinc-800/85">
                     {walletTransactions.map((tx) => {
                       const isCredit = tx.amountIdr >= 0;
                       return (
-                        <div key={tx.id} className="flex items-center justify-between gap-3 py-3 text-xs">
-                          <div className="flex min-w-0 items-start gap-2.5">
+                        <div key={tx.id} className="flex items-center justify-between gap-3.5 py-3.5 text-[13px]">
+                          <div className="flex min-w-0 items-start gap-3">
                             {isCredit ? (
                               <ArrowDownLeft className="mt-0.5 h-4 w-4 shrink-0 text-emerald-600" />
                             ) : (
@@ -461,7 +471,7 @@ export function WalletReferralPage({ onNavigate }: WalletReferralPageProps) {
                               <div className="truncate font-medium text-zinc-900 dark:text-zinc-100">
                                 {tx.description}
                               </div>
-                              <div className="text-[11px] text-zinc-500">
+                              <div className="mt-0.5 text-xs text-zinc-500">
                                 {tx.type === 'creator_payout'
                                   ? 'Pencairan Komisi Kreator'
                                   : tx.type === 'creator_payout_refund'
@@ -498,26 +508,28 @@ export function WalletReferralPage({ onNavigate }: WalletReferralPageProps) {
               </div>
 
               {/* Payment Orders */}
-              <div className="rounded-xl border border-zinc-200 bg-white p-5 lg:col-span-6 dark:border-zinc-800 dark:bg-zinc-900">
+              <div className="studio-surface rounded-2xl p-6 lg:col-span-6">
                 <div className="flex items-center justify-between">
-                  <h2 className="text-sm font-bold">Riwayat Pesanan Pembayaran</h2>
-                  {loadingLists && <Loader2 className="h-3.5 w-3.5 animate-spin text-zinc-400" />}
+                  <h2 className="text-[15px] font-bold tracking-[-0.01em] text-zinc-900 dark:text-zinc-50">
+                    Riwayat Pesanan Pembayaran
+                  </h2>
+                  {loadingLists && <Loader2 className="h-4 w-4 animate-spin text-zinc-400" />}
                 </div>
                 {orders.length === 0 ? (
-                  <p className="mt-4 text-xs text-zinc-500 dark:text-zinc-400">
+                  <p className="mt-5 text-[13px] leading-relaxed text-zinc-500 dark:text-zinc-400">
                     Belum ada pesanan langganan, Add-On, atau Top-Up.
                   </p>
                 ) : (
-                  <div className="mt-3 divide-y divide-zinc-200 dark:divide-zinc-800">
+                  <div className="mt-4 divide-y divide-zinc-200/80 dark:divide-zinc-800/85">
                     {orders.map((ord) => {
                       const isManualPending =
                         ord.method === 'manual_transfer' && ord.status === 'pending';
                       const hasProof = Boolean(ord.paymentProofDataUrl);
 
                       return (
-                        <div key={ord.id} className="flex items-start justify-between gap-3 py-3 text-xs">
-                          <div className="min-w-0 space-y-0.5">
-                            <div className="font-medium text-zinc-900 dark:text-zinc-100">
+                        <div key={ord.id} className="flex items-start justify-between gap-3.5 py-4 text-[13px]">
+                          <div className="min-w-0 space-y-1">
+                            <div className="font-semibold text-zinc-900 dark:text-zinc-100">
                               {ord.kind === 'wallet_topup'
                                 ? 'Top-Up Saldo Akun'
                                 : ord.kind === 'storage_addon'
@@ -528,23 +540,23 @@ export function WalletReferralPage({ onNavigate }: WalletReferralPageProps) {
                                       ? `Beli Template: ${ord.publicTemplateTitle || 'Galeri Publik'}`
                                       : `Langganan ${ord.targetTier === 'institution' ? 'Instansi' : 'Pro'} (${ord.billingCycle === 'yearly' ? 'Tahunan' : 'Bulanan'})`}
                             </div>
-                            <div className="font-mono text-[11px] text-zinc-500">
+                            <div className="font-mono text-xs text-zinc-500">
                               {ord.id} · {new Date(ord.createdAt).toLocaleDateString('id-ID')}
                             </div>
                             {ord.manualBankLabel && (
-                              <div className="text-[11px] text-zinc-500 dark:text-zinc-400 truncate">
+                              <div className="truncate text-xs text-zinc-500 dark:text-zinc-400">
                                 Tujuan: {ord.manualBankLabel}
                               </div>
                             )}
                             {(hasProof || isManualPending) && (
-                              <div className="flex flex-wrap items-center gap-1.5 pt-1">
+                              <div className="flex flex-wrap items-center gap-2 pt-1.5">
                                 {isManualPending && !hasProof && (
                                   <button
                                     type="button"
                                     onClick={() => setGuideOrder(ord)}
-                                    className="inline-flex items-center gap-1 rounded-md bg-indigo-600 px-2.5 py-1 text-[10px] font-semibold text-white hover:bg-indigo-700"
+                                    className="inline-flex h-8 items-center gap-1.5 rounded-lg bg-indigo-600 px-3 text-xs font-semibold text-white transition-colors hover:bg-indigo-700"
                                   >
-                                    <Upload className="h-3 w-3" />
+                                    <Upload className="h-3.5 w-3.5" />
                                     Bayar &amp; Unggah Bukti
                                   </button>
                                 )}
@@ -552,9 +564,9 @@ export function WalletReferralPage({ onNavigate }: WalletReferralPageProps) {
                                   <button
                                     type="button"
                                     onClick={() => setProofPreviewOrder(ord)}
-                                    className="inline-flex items-center gap-1 rounded-md border border-zinc-200 bg-zinc-50 px-2 py-0.5 text-[10px] font-semibold text-zinc-700 hover:bg-zinc-100 dark:border-zinc-700 dark:bg-zinc-800 dark:text-zinc-200"
+                                    className="inline-flex h-8 items-center gap-1.5 rounded-lg border border-zinc-200 bg-zinc-50 px-2.5 text-xs font-semibold text-zinc-700 transition-colors hover:bg-zinc-100 dark:border-zinc-700 dark:bg-zinc-800 dark:text-zinc-200"
                                   >
-                                    <Eye className="h-3 w-3" />
+                                    <Eye className="h-3.5 w-3.5" />
                                     Lihat Bukti
                                   </button>
                                 )}
@@ -562,9 +574,9 @@ export function WalletReferralPage({ onNavigate }: WalletReferralPageProps) {
                                   <button
                                     type="button"
                                     onClick={() => setGuideOrder(ord)}
-                                    className="inline-flex items-center gap-1 rounded-md border border-indigo-200 bg-indigo-50 px-2 py-0.5 text-[10px] font-semibold text-indigo-700 hover:bg-indigo-100 dark:border-indigo-800 dark:bg-indigo-950/40 dark:text-indigo-300"
+                                    className="inline-flex h-8 items-center gap-1.5 rounded-lg border border-indigo-200 bg-indigo-50 px-2.5 text-xs font-semibold text-indigo-700 transition-colors hover:bg-indigo-100 dark:border-indigo-800 dark:bg-indigo-950/40 dark:text-indigo-300"
                                   >
-                                    <Upload className="h-3 w-3" />
+                                    <Upload className="h-3.5 w-3.5" />
                                     Panduan &amp; Ganti Bukti
                                   </button>
                                 )}
@@ -572,22 +584,22 @@ export function WalletReferralPage({ onNavigate }: WalletReferralPageProps) {
                             )}
                           </div>
                           <div className="shrink-0 text-right">
-                            <div className="font-mono font-semibold tabular-nums">
+                            <div className="font-mono text-[13.5px] font-bold tabular-nums text-zinc-900 dark:text-zinc-50">
                               {formatIdr(ord.finalPayableIdr > 0 ? ord.finalPayableIdr : ord.walletUsedIdr)}
                             </div>
                             {(ord.transactionFeeIdr ?? 0) > 0 && (
-                              <div className="font-mono text-[10px] text-zinc-500 tabular-nums dark:text-zinc-400">
+                              <div className="mt-0.5 font-mono text-[11px] text-zinc-500 tabular-nums dark:text-zinc-400">
                                 Biaya tx {formatIdr(ord.transactionFeeIdr ?? 0)}
                               </div>
                             )}
                             {(ord.uniqueCodeIdr ?? 0) > 0 && (
-                              <div className="font-mono text-[10px] text-zinc-500 tabular-nums dark:text-zinc-400">
+                              <div className="font-mono text-[11px] text-zinc-500 tabular-nums dark:text-zinc-400">
                                 Kode unik {formatIdr(ord.uniqueCodeIdr ?? 0)}
                                 {ord.status === 'approved' ? ' (kembali)' : ''}
                               </div>
                             )}
                             <div
-                              className={`text-[11px] font-semibold ${
+                              className={`mt-1 text-xs font-semibold ${
                                 ord.status === 'approved'
                                   ? 'text-emerald-600 dark:text-emerald-400'
                                   : ord.status === 'rejected'
@@ -617,35 +629,35 @@ export function WalletReferralPage({ onNavigate }: WalletReferralPageProps) {
             </div>
 
             {/* Creator Public Templates & Earnings */}
-            <section className="rounded-xl border border-zinc-200 bg-white p-6 dark:border-zinc-800 dark:bg-zinc-900">
-              <div className="flex flex-wrap items-center justify-between gap-3 border-b border-zinc-200 pb-4 dark:border-zinc-800">
-                <div>
-                  <div className="flex items-center gap-2 text-sm font-bold text-zinc-900 dark:text-zinc-100">
+            <section className="studio-surface rounded-2xl p-6 sm:p-7">
+              <div className="flex flex-wrap items-center justify-between gap-4 border-b border-zinc-200/80 pb-5 dark:border-zinc-800">
+                <div className="max-w-2xl">
+                  <div className="flex items-center gap-2 text-[15px] font-bold text-zinc-900 dark:text-zinc-50">
                     <Globe className="h-4 w-4 text-indigo-600 dark:text-indigo-400" />
                     <span>Karya &amp; Komisi Galeri Publik ({creatorTemplates.length})</span>
                   </div>
-                  <p className="mt-1 text-xs text-zinc-500 dark:text-zinc-400">
+                  <p className="mt-1.5 text-[13px] leading-relaxed text-zinc-500 dark:text-zinc-400">
                     Template yang telah disetujui tetap tayang dan terus menghasilkan komisi ke
                     Saldo Akun Anda bahkan bila masa langganan sempat kedaluwarsa.
                   </p>
-                  <p className="mt-1 text-[11px] text-zinc-500 tabular-nums dark:text-zinc-400">
+                  <p className="mt-1 text-xs text-zinc-500 tabular-nums dark:text-zinc-400">
                     Syarat pencairan komisi: min. 5 template publik · 5 undangan baru · 3
                     undangan berlangganan Pro/Instansi.
                   </p>
                 </div>
-                <div className="flex flex-wrap items-center gap-2">
+                <div className="flex flex-wrap items-center gap-2.5">
                   <button
                     type="button"
                     onClick={() => onNavigate('/kreator')}
-                    className="inline-flex h-9 items-center gap-1.5 rounded-lg bg-indigo-600 px-3.5 text-xs font-semibold text-white hover:bg-indigo-700"
+                    className="inline-flex h-10 items-center gap-2 rounded-xl bg-indigo-600 px-4 text-[13px] font-semibold text-white transition-colors hover:bg-indigo-700"
                   >
-                    <BarChart3 className="h-3.5 w-3.5" />
+                    <BarChart3 className="h-4 w-4" />
                     <span>Pencairan Komisi Kreator</span>
                   </button>
                   <button
                     type="button"
                     onClick={() => onNavigate('/galeri')}
-                    className="inline-flex h-9 items-center gap-1.5 rounded-lg border border-zinc-200 bg-zinc-50 px-3.5 text-xs font-semibold text-zinc-800 hover:bg-zinc-100 dark:border-zinc-700 dark:bg-zinc-800 dark:text-zinc-100"
+                    className="inline-flex h-10 items-center gap-2 rounded-xl border border-zinc-200/90 bg-zinc-50 px-4 text-[13px] font-semibold text-zinc-800 transition-colors hover:bg-zinc-100 dark:border-zinc-700 dark:bg-zinc-800 dark:text-zinc-100"
                   >
                     <span>Buka Galeri Publik</span>
                     <ExternalLink className="h-3.5 w-3.5" />
@@ -654,48 +666,48 @@ export function WalletReferralPage({ onNavigate }: WalletReferralPageProps) {
               </div>
 
               {creatorTemplates.length === 0 ? (
-                <p className="mt-4 text-xs text-zinc-500 dark:text-zinc-400">
+                <p className="mt-5 text-[13px] leading-relaxed text-zinc-500 dark:text-zinc-400">
                   Anda belum membagikan template ke Galeri Publik. Buka Dashboard Studio lalu klik
                   ikon bola dunia (Bagikan ke Galeri) pada kartu template orisinal Anda.
                 </p>
               ) : (
-                <div className="mt-4 divide-y divide-zinc-200 text-xs dark:divide-zinc-800">
+                <div className="mt-4 divide-y divide-zinc-200/80 text-[13px] dark:divide-zinc-800">
                   {creatorTemplates.map((ct) => (
                     <div
                       key={ct.id}
-                      className="flex flex-col gap-3 py-3 sm:flex-row sm:items-center sm:justify-between"
+                      className="flex flex-col gap-3 py-4 sm:flex-row sm:items-center sm:justify-between"
                     >
-                      <div className="flex items-center gap-3 min-w-0">
+                      <div className="flex min-w-0 items-center gap-3.5">
                         {ct.thumbnailDataUrl && (
                           <img
                             src={ct.thumbnailDataUrl}
                             alt={ct.title}
-                            className="h-12 w-16 shrink-0 rounded border border-zinc-200 bg-zinc-50 object-contain dark:border-zinc-700"
+                            className="h-12 w-16 shrink-0 rounded-lg border border-zinc-200 bg-zinc-50 object-contain dark:border-zinc-700"
                           />
                         )}
                         <div className="min-w-0">
                           <div className="truncate font-semibold text-zinc-900 dark:text-zinc-100">
                             {ct.title}
                           </div>
-                          <div className="mt-0.5 text-[11px] text-zinc-500">
+                          <div className="mt-0.5 text-xs text-zinc-500">
                             {ct.accessType === 'paid'
                               ? `Berbayar ${formatIdr(ct.priceIdr)}`
                               : 'Gratis (Insentif Platform)'}{' '}
                             · Dipakai {ct.usageCount}× · Terjual {ct.purchaseCount}×
                           </div>
                           {ct.status === 'rejected' && ct.rejectionReason && (
-                            <div className="mt-0.5 text-[11px] text-red-600 dark:text-red-400">
+                            <div className="mt-1 text-xs text-red-600 dark:text-red-400">
                               Catatan Kurator: {ct.rejectionReason}
                             </div>
                           )}
                         </div>
                       </div>
-                      <div className="flex shrink-0 items-center justify-between gap-4 sm:flex-col sm:items-end sm:gap-0.5">
+                      <div className="flex shrink-0 items-center justify-between gap-4 sm:flex-col sm:items-end sm:gap-1">
                         <span className="font-mono font-semibold text-emerald-600 tabular-nums dark:text-emerald-400">
                           +{formatIdr(ct.totalEarnedIdr)}
                         </span>
                         <span
-                          className={`text-[11px] font-semibold ${
+                          className={`text-xs font-semibold ${
                             ct.status === 'approved'
                               ? 'text-emerald-600 dark:text-emerald-400'
                               : ct.status === 'rejected'
@@ -721,14 +733,14 @@ export function WalletReferralPage({ onNavigate }: WalletReferralPageProps) {
             </section>
 
             {/* UU PDP Account Deletion Section */}
-            <section className="rounded-xl border border-zinc-200 bg-white p-6 dark:border-zinc-800 dark:bg-zinc-900">
-              <div className="flex flex-col gap-4 sm:flex-row sm:items-center sm:justify-between">
+            <section className="studio-surface rounded-2xl p-6 sm:p-7">
+              <div className="flex flex-col gap-5 sm:flex-row sm:items-center sm:justify-between">
                 <div className="max-w-2xl">
-                  <div className="flex items-center gap-2 text-sm font-bold text-zinc-900 dark:text-zinc-100">
+                  <div className="flex items-center gap-2 text-[15px] font-bold text-zinc-900 dark:text-zinc-50">
                     <Trash2 className="h-4 w-4 text-red-600 dark:text-red-400" />
                     <span>Hak Penghapusan Akun &amp; Data Cloud (UU PDP No. 27/2022)</span>
                   </div>
-                  <p className="mt-1 text-xs leading-relaxed text-zinc-500 dark:text-zinc-400">
+                  <p className="mt-1.5 text-[13px] leading-relaxed text-zinc-500 dark:text-zinc-400">
                     Anda berhak meminta penghapusan permanen atas profil akun, template Cloud, dan
                     data batch sertifikat Anda. Admin akan memverifikasi dan memproses permohonan
                     maksimal dalam <strong>1×24 jam kerja</strong>.
@@ -736,15 +748,15 @@ export function WalletReferralPage({ onNavigate }: WalletReferralPageProps) {
                 </div>
 
                 {pendingDeletion ? (
-                  <div className="flex flex-col items-start gap-2 sm:items-end">
+                  <div className="flex flex-col items-start gap-2.5 sm:items-end">
                     <div className="flex items-center gap-1.5 text-xs font-semibold text-amber-600 dark:text-amber-400">
-                      <Clock className="h-3.5 w-3.5" />
+                      <Clock className="h-4 w-4" />
                       <span>Pengajuan Hapus Sedang Diverifikasi (1×24 Jam)</span>
                     </div>
                     <button
                       type="button"
                       onClick={() => handleCancelDeletion(pendingDeletion.id)}
-                      className="h-8 rounded-lg border border-zinc-200 px-3 text-xs font-medium text-zinc-700 hover:bg-zinc-50 dark:border-zinc-700 dark:text-zinc-300"
+                      className="h-9 rounded-xl border border-zinc-200 px-3.5 text-xs font-semibold text-zinc-700 transition-colors hover:bg-zinc-50 dark:border-zinc-700 dark:text-zinc-300"
                     >
                       Batalkan Pengajuan
                     </button>
@@ -753,7 +765,7 @@ export function WalletReferralPage({ onNavigate }: WalletReferralPageProps) {
                   <button
                     type="button"
                     onClick={() => setDeleteOpen(true)}
-                    className="h-9 shrink-0 rounded-lg border border-red-200 bg-red-50 px-4 text-xs font-semibold text-red-700 hover:bg-red-100 dark:border-red-900/50 dark:bg-red-950/30 dark:text-red-300"
+                    className="h-10 shrink-0 rounded-xl border border-red-200 bg-red-50 px-4 text-[13px] font-semibold text-red-700 transition-colors hover:bg-red-100 dark:border-red-900/50 dark:bg-red-950/30 dark:text-red-300"
                   >
                     Ajukan Hapus Akun
                   </button>

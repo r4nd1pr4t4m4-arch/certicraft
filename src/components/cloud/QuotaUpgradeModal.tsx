@@ -1,9 +1,9 @@
-import { useState } from 'react';
-import { Crown, Lock, LogIn, HardDrive, ArrowRight } from 'lucide-react';
+import { useEffect, useState } from 'react';
+import { Crown, Lock, LogIn, HardDrive, ArrowRight, Loader2 } from 'lucide-react';
 import { Modal } from '@/src/components/ui/Modal';
 import { useAccountStore } from '@/src/store/useAccountStore';
 import { useUiStore } from '@/src/store/useThemeStore';
-import { FREE_DAILY_DOWNLOAD_LIMIT, formatIdr } from '@/src/lib/cloud/pricing-engine';
+import { FREE_DAILY_DOWNLOAD_LIMIT, formatIdr, formatMb } from '@/src/lib/cloud/pricing-engine';
 
 export type UpgradeReason =
   | 'guest_daily_limit'
@@ -25,24 +25,48 @@ export function QuotaUpgradeModal({
   onClose,
   onNavigatePricing,
 }: QuotaUpgradeModalProps) {
-  const { pricing, signInWithGoogle } = useAccountStore();
-  const { toast } = useUiStore();
-  const [signingIn, setSigningIn] = useState(false);
+  const pricing = useAccountStore((s) => s.pricing);
+  const storeSigningIn = useAccountStore((s) => s.signingIn);
+  const signInWithGoogle = useAccountStore((s) => s.signInWithGoogle);
+  const toast = useUiStore((s) => s.toast);
+  const [localSigningIn, setLocalSigningIn] = useState(false);
+
+  useEffect(() => {
+    if (!reason) {
+      setLocalSigningIn(false);
+    }
+  }, [reason]);
 
   if (!reason) return null;
 
+  const isBusy = localSigningIn || storeSigningIn;
+
   const handleLogin = async () => {
-    setSigningIn(true);
+    if (isBusy) return;
+    setLocalSigningIn(true);
     try {
-      await signInWithGoogle();
-      toast('Berhasil masuk. Pilih paket Pro atau Instansi untuk unduhan tanpa batas.', 'success');
-      onClose();
-    } catch {
-      toast('Login Google dibatalkan atau gagal.', 'error');
+      const signedInUser = await signInWithGoogle();
+      if (signedInUser) {
+        toast(
+          'Berhasil masuk. Pilih paket Pro atau Instansi untuk unduhan tanpa batas.',
+          'success'
+        );
+        onClose();
+      }
+    } catch (err) {
+      toast(
+        err instanceof Error && err.message
+          ? err.message
+          : 'Login Google dibatalkan atau gagal.',
+        'error'
+      );
     } finally {
-      setSigningIn(false);
+      setLocalSigningIn(false);
     }
   };
+
+  const proStorageLabel = formatMb(pricing.proCloudStorageMb ?? 100);
+  const instStorageLabel = formatMb(pricing.instCloudStorageMb ?? 1024);
 
   const configMap: Record<
     UpgradeReason,
@@ -58,7 +82,7 @@ export function QuotaUpgradeModal({
     free_daily_limit: {
       title: `Kuota Gratis Hari Ini Habis (${FREE_DAILY_DOWNLOAD_LIMIT}/${FREE_DAILY_DOWNLOAD_LIMIT})`,
       subtitle: 'Akun Gratis mendapatkan 2 unduhan satuan 300 DPI setiap hari.',
-      body: `Tingkatkan ke paket Pro mulai ${formatIdr(pricing.proMonthlyIdr)}/bulan untuk membuka unduhan satuan & massal tanpa batas, QR Verifikasi, Portal Peserta, dan Penyimpanan Cloud hingga ${pricing.proCloudStorageMb} MB.`,
+      body: `Tingkatkan ke paket Pro mulai ${formatIdr(pricing.proMonthlyIdr)}/bulan untuk membuka unduhan satuan & massal tanpa batas, QR Verifikasi, Portal Peserta, dan Penyimpanan Cloud hingga ${proStorageLabel}.`,
       showLogin: false,
       cta: 'Tingkatkan ke Pro / Instansi',
     },
@@ -105,6 +129,7 @@ export function QuotaUpgradeModal({
     <Modal
       open={Boolean(reason)}
       onClose={onClose}
+      disableClose={isBusy}
       title={cfg.title}
       subtitle={cfg.subtitle}
       maxWidthClass="max-w-lg"
@@ -112,29 +137,35 @@ export function QuotaUpgradeModal({
         <>
           <button
             type="button"
+            disabled={isBusy}
             onClick={onClose}
-            className="h-9 rounded-lg border border-zinc-200 px-3.5 text-xs font-medium text-zinc-700 hover:bg-zinc-100 dark:border-zinc-700 dark:text-zinc-300 dark:hover:bg-zinc-800"
+            className="h-10 rounded-xl border border-zinc-200 px-3.5 text-xs font-medium text-zinc-700 hover:bg-zinc-100 disabled:opacity-50 sm:h-9 dark:border-zinc-700 dark:text-zinc-300 dark:hover:bg-zinc-800"
           >
             Nanti Saja
           </button>
           {cfg.showLogin && (
             <button
               type="button"
-              disabled={signingIn}
-              onClick={handleLogin}
-              className="inline-flex h-9 items-center gap-1.5 rounded-lg border border-indigo-600 px-3.5 text-xs font-semibold text-indigo-600 hover:bg-indigo-50 disabled:opacity-50 dark:border-indigo-400 dark:text-indigo-400 dark:hover:bg-indigo-950/40"
+              disabled={isBusy}
+              onClick={() => void handleLogin()}
+              className="inline-flex h-10 items-center gap-1.5 rounded-xl border border-indigo-600 px-3.5 text-xs font-semibold text-indigo-600 hover:bg-indigo-50 disabled:opacity-50 sm:h-9 dark:border-indigo-400 dark:text-indigo-400 dark:hover:bg-indigo-950/40"
             >
-              <LogIn className="h-3.5 w-3.5" />
-              <span>{signingIn ? 'Memuat...' : 'Masuk Google'}</span>
+              {isBusy ? (
+                <Loader2 className="h-3.5 w-3.5 animate-spin" />
+              ) : (
+                <LogIn className="h-3.5 w-3.5" />
+              )}
+              <span>{isBusy ? 'Memuat...' : 'Masuk Google'}</span>
             </button>
           )}
           <button
             type="button"
+            disabled={isBusy}
             onClick={() => {
               onClose();
               onNavigatePricing();
             }}
-            className="inline-flex h-9 items-center gap-1.5 rounded-lg bg-indigo-600 px-4 text-xs font-semibold text-white hover:bg-indigo-700"
+            className="inline-flex h-10 items-center gap-1.5 rounded-xl bg-indigo-600 px-4 text-xs font-semibold text-white hover:bg-indigo-700 disabled:opacity-50 sm:h-9"
           >
             <Crown className="h-3.5 w-3.5" />
             <span>{cfg.cta}</span>
@@ -144,7 +175,7 @@ export function QuotaUpgradeModal({
       }
     >
       <div className="space-y-4">
-        <div className="flex items-start gap-3 rounded-lg border border-zinc-200 bg-zinc-50 p-3.5 dark:border-zinc-800 dark:bg-zinc-950">
+        <div className="flex items-start gap-3 rounded-xl border border-zinc-200 bg-zinc-50 p-3.5 dark:border-zinc-800 dark:bg-zinc-950">
           {reason === 'cloud_full' ? (
             <HardDrive className="mt-0.5 h-5 w-5 shrink-0 text-amber-600 dark:text-amber-400" />
           ) : (
@@ -153,11 +184,11 @@ export function QuotaUpgradeModal({
           <p className="text-xs leading-relaxed text-zinc-700 dark:text-zinc-300">{cfg.body}</p>
         </div>
 
-        <div className="grid grid-cols-2 gap-3 text-xs">
-          <div className="rounded-lg border border-zinc-200 p-3 dark:border-zinc-800">
+        <div className="grid grid-cols-1 gap-3 text-xs sm:grid-cols-2">
+          <div className="rounded-xl border border-zinc-200 p-3.5 dark:border-zinc-800">
             <div className="font-semibold text-zinc-900 dark:text-zinc-100">Pro (Individu)</div>
             <div className="mt-0.5 flex flex-wrap items-baseline gap-x-1.5">
-              {pricing.proMonthlyOriginalIdr > pricing.proMonthlyIdr && (
+              {(pricing.proMonthlyOriginalIdr ?? 0) > pricing.proMonthlyIdr && (
                 <span className="font-mono text-[11px] text-zinc-400 line-through tabular-nums dark:text-zinc-500">
                   {formatIdr(pricing.proMonthlyOriginalIdr)}
                 </span>
@@ -167,17 +198,17 @@ export function QuotaUpgradeModal({
                 <span className="text-[11px] font-normal text-zinc-500">/bln</span>
               </span>
             </div>
-            <div className="mt-1.5 text-[11px] text-zinc-500 dark:text-zinc-400">
-              Ekspor Massal · {pricing.proCloudStorageMb} MB Cloud · Hapus BG{' '}
-              {pricing.proDailyBgQuota ?? 5}/hr · Kalkulator Cetak Mode Lengkap &amp; CRM
+            <div className="mt-1.5 text-[11px] leading-relaxed text-zinc-500 dark:text-zinc-400">
+              Ekspor Massal · {proStorageLabel} Cloud · Hapus BG {pricing.proDailyBgQuota ?? 5}/hr ·
+              Kalkulator Cetak Mode Lengkap &amp; CRM
             </div>
           </div>
-          <div className="rounded-lg border border-zinc-200 p-3 dark:border-zinc-800">
+          <div className="rounded-xl border border-zinc-200 p-3.5 dark:border-zinc-800">
             <div className="font-semibold text-zinc-900 dark:text-zinc-100">
               Instansi / Percetakan
             </div>
             <div className="mt-0.5 flex flex-wrap items-baseline gap-x-1.5">
-              {pricing.instMonthlyOriginalIdr > pricing.instMonthlyIdr && (
+              {(pricing.instMonthlyOriginalIdr ?? 0) > pricing.instMonthlyIdr && (
                 <span className="font-mono text-[11px] text-zinc-400 line-through tabular-nums dark:text-zinc-500">
                   {formatIdr(pricing.instMonthlyOriginalIdr)}
                 </span>
@@ -187,9 +218,9 @@ export function QuotaUpgradeModal({
                 <span className="text-[11px] font-normal text-zinc-500">/bln</span>
               </span>
             </div>
-            <div className="mt-1.5 text-[11px] text-zinc-500 dark:text-zinc-400">
-              1 GB Cloud · Tim RBAC &amp; Domain · Hapus BG {pricing.instDailyBgQuota ?? 12}/hr ·
-              POS HPP, PIN &amp; Mode Kustom
+            <div className="mt-1.5 text-[11px] leading-relaxed text-zinc-500 dark:text-zinc-400">
+              {instStorageLabel} Cloud · Tim RBAC &amp; Domain · Hapus BG{' '}
+              {pricing.instDailyBgQuota ?? 12}/hr · POS HPP, PIN &amp; Mode Kustom
             </div>
           </div>
         </div>

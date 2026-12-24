@@ -1,7 +1,6 @@
 import { useEffect, useMemo, useState } from 'react';
 import {
   Search,
-  Sparkles,
   CheckCircle2,
   AlertTriangle,
   Upload,
@@ -10,6 +9,10 @@ import {
   Image as ImageIcon,
   FolderOpen,
   ArrowRight,
+  ChevronLeft,
+  ChevronRight,
+  Loader2,
+  Link2,
 } from 'lucide-react';
 import { useEditorStore } from '@/src/store/useEditorStore';
 import { useSessionStore } from '@/src/store/useSessionStore';
@@ -47,22 +50,23 @@ interface UnmappedItem {
   kind: 'missing' | 'empty';
 }
 
+const PARTICIPANTS_PER_PAGE = 40;
+const MAX_SINGLE_UPLOAD_BYTES = 25 * 1024 * 1024;
+
 export function PhotoMapperModal({
   open,
   onClose,
   duplicateWarnings = [],
   skippedSummary = null,
 }: PhotoMapperModalProps) {
-  const { template } = useEditorStore();
-  const {
-    bulkRows,
-    bulkPhotoMap,
-    bulkPhotoNames,
-    updateBulkCell,
-    addBulkPhotoEntries,
-    setPreviewIndex,
-  } = useSessionStore();
-  const { toast } = useUiStore();
+  const template = useEditorStore((s) => s.template);
+  const bulkRows = useSessionStore((s) => s.bulkRows);
+  const bulkPhotoMap = useSessionStore((s) => s.bulkPhotoMap);
+  const bulkPhotoNames = useSessionStore((s) => s.bulkPhotoNames);
+  const updateBulkCell = useSessionStore((s) => s.updateBulkCell);
+  const addBulkPhotoEntries = useSessionStore((s) => s.addBulkPhotoEntries);
+  const setPreviewIndex = useSessionStore((s) => s.setPreviewIndex);
+  const toast = useUiStore((s) => s.toast);
 
   const [activeTab, setActiveTab] = useState<'unmapped' | 'matched'>('unmapped');
   const [varFilter, setVarFilter] = useState<string>('all');
@@ -71,6 +75,28 @@ export function PhotoMapperModal({
   const [showUsedPhotos, setShowUsedPhotos] = useState(false);
   const [selectedSlotKey, setSelectedSlotKey] = useState<string | null>(null);
   const [replacingMatchedKey, setReplacingMatchedKey] = useState<string | null>(null);
+  const [uploadingSlotKey, setUploadingSlotKey] = useState<string | null>(null);
+  const [listPage, setListPage] = useState(1);
+
+  // Reset all transient modal states cleanly when closed
+  useEffect(() => {
+    if (!open) {
+      setActiveTab('unmapped');
+      setVarFilter('all');
+      setParticipantQuery('');
+      setPhotoQuery('');
+      setShowUsedPhotos(false);
+      setSelectedSlotKey(null);
+      setReplacingMatchedKey(null);
+      setUploadingSlotKey(null);
+      setListPage(1);
+    }
+  }, [open]);
+
+  // Reset participant pagination when filter/tab/query changes
+  useEffect(() => {
+    setListPage(1);
+  }, [activeTab, varFilter, participantQuery]);
 
   // Manage thumbnail Object URLs cleanly without memory leaks
   const [thumbUrls, setThumbUrls] = useState<Record<string, string>>({});
@@ -168,6 +194,27 @@ export function PhotoMapperModal({
     });
   }, [summary.matched, varFilter, participantQuery]);
 
+  const currentListCount =
+    activeTab === 'unmapped' ? filteredUnmapped.length : filteredMatched.length;
+  const totalPages = Math.max(1, Math.ceil(currentListCount / PARTICIPANTS_PER_PAGE));
+  const safePage = Math.min(listPage, totalPages);
+
+  useEffect(() => {
+    if (listPage > totalPages) {
+      setListPage(totalPages);
+    }
+  }, [listPage, totalPages]);
+
+  const pagedUnmapped = useMemo(() => {
+    const start = (safePage - 1) * PARTICIPANTS_PER_PAGE;
+    return filteredUnmapped.slice(start, start + PARTICIPANTS_PER_PAGE);
+  }, [filteredUnmapped, safePage]);
+
+  const pagedMatched = useMemo(() => {
+    const start = (safePage - 1) * PARTICIPANTS_PER_PAGE;
+    return filteredMatched.slice(start, start + PARTICIPANTS_PER_PAGE);
+  }, [filteredMatched, safePage]);
+
   // Keep a sensible default target selected in Unmapped tab
   useEffect(() => {
     if (!open) return;
@@ -195,6 +242,29 @@ export function PhotoMapperModal({
       })
       .sort((a, b) => (bulkPhotoNames[a] || a).localeCompare(bulkPhotoNames[b] || b));
   }, [showUsedPhotos, bulkPhotoMap, summary.unusedPhotoKeys, photoQuery, bulkPhotoNames]);
+
+  const candidatePoolForSuggestions = useMemo(
+    () => (showUsedPhotos ? Object.keys(bulkPhotoMap) : summary.unusedPhotoKeys),
+    [showUsedPhotos, bulkPhotoMap, summary.unusedPhotoKeys]
+  );
+
+  // Compute fuzzy suggestions ONLY for the currently visible page of unmapped items
+  const pageSuggestionsMap = useMemo(() => {
+    const map = new Map<string, ReturnType<typeof suggestPhotosForSlot>[0] | undefined>();
+    if (!open || activeTab !== 'unmapped' || candidatePoolForSuggestions.length === 0) {
+      return map;
+    }
+    for (const item of pagedUnmapped) {
+      const suggestions = suggestPhotosForSlot(
+        item.expectedFilename,
+        item.recipientLabel,
+        candidatePoolForSuggestions,
+        bulkPhotoNames
+      );
+      map.set(item.slotKey, suggestions[0]);
+    }
+    return map;
+  }, [open, activeTab, pagedUnmapped, candidatePoolForSuggestions, bulkPhotoNames]);
 
   const activeTarget = useMemo(() => {
     if (activeTab === 'matched' && replacingMatchedKey) {
@@ -263,12 +333,19 @@ export function PhotoMapperModal({
   };
 
   const handleUploadSingleForSlot = async (
+    slotKey: string,
     rowId: string,
     rowIndex: number,
     variableKey: string,
     expectedFilename: string,
     file: File
   ) => {
+    if (uploadingSlotKey) return;
+    if (file.size > MAX_SINGLE_UPLOAD_BYTES) {
+      toast('Ukuran foto melebihi batas maksimal 25 MB.', 'error');
+      return;
+    }
+    setUploadingSlotKey(slotKey);
     try {
       const targetName = expectedFilename.trim() || file.name.trim();
       const optimized = await optimizeParticipantPhotoBlob(file, file.name);
@@ -276,33 +353,44 @@ export function PhotoMapperModal({
       updateBulkCell(rowId, variableKey, targetName);
       setPreviewIndex(rowIndex);
       toast(`Foto "${targetName}" diunggah dan langsung dipasangkan.`, 'success');
-    } catch {
-      toast('File gambar tidak dapat dibaca atau rusak.', 'error');
+    } catch (err) {
+      toast(
+        err instanceof Error ? err.message : 'File gambar tidak dapat dibaca atau rusak.',
+        'error'
+      );
+    } finally {
+      setUploadingSlotKey(null);
     }
   };
 
   const totalGalleryCount = Object.keys(bulkPhotoMap).length;
-  const candidatePoolForSuggestions = showUsedPhotos
-    ? Object.keys(bulkPhotoMap)
-    : summary.unusedPhotoKeys;
 
   return (
     <Modal
       open={open}
       onClose={onClose}
+      disableClose={Boolean(uploadingSlotKey)}
       title="Studio Pemetaan Foto Peserta"
       subtitle="Pasangkan foto dari galeri .zip ke peserta yang belum cocok. Nama file pada tabel otomatis disinkronkan."
       maxWidthClass="max-w-5xl"
       footer={
         <div className="flex w-full flex-wrap items-center justify-between gap-2">
           <span className="text-xs text-zinc-500 tabular-nums dark:text-zinc-400">
-            Status: <strong className="text-zinc-900 dark:text-zinc-100">{summary.matched.length}/{summary.totalSlots}</strong> slot cocok ·{' '}
-            <strong className="text-zinc-900 dark:text-zinc-100">{summary.unusedPhotoKeys.length}</strong> foto belum terpakai
+            Status:{' '}
+            <strong className="text-zinc-900 dark:text-zinc-100">
+              {summary.matched.length}/{summary.totalSlots}
+            </strong>{' '}
+            slot cocok ·{' '}
+            <strong className="text-zinc-900 dark:text-zinc-100">
+              {summary.unusedPhotoKeys.length}
+            </strong>{' '}
+            foto belum terpakai
           </span>
           <button
             type="button"
+            disabled={Boolean(uploadingSlotKey)}
             onClick={onClose}
-            className="h-9 rounded-lg bg-indigo-600 px-4 text-xs font-semibold text-white hover:bg-indigo-700"
+            className="h-9 rounded-lg bg-indigo-600 px-4 text-xs font-semibold text-white hover:bg-indigo-700 disabled:opacity-50"
           >
             Selesai &amp; Tutup
           </button>
@@ -331,6 +419,7 @@ export function PhotoMapperModal({
 
           {imageVars.length > 1 && (
             <select
+              aria-label="Filter variabel foto"
               value={varFilter}
               onChange={(e) => setVarFilter(e.target.value)}
               className="h-8 rounded-md border border-zinc-200 bg-white px-2 text-xs text-zinc-800 dark:border-zinc-700 dark:bg-zinc-900 dark:text-zinc-200"
@@ -354,9 +443,9 @@ export function PhotoMapperModal({
                 {duplicateWarnings.length} nama file duplikat antar sub-folder di dalam .zip disimpan tanpa menimpa:
               </span>
             </div>
-            <ul className="mt-1.5 max-h-20 space-y-0.5 overflow-y-auto pl-5 text-[11px] list-disc">
+            <ul className="mt-1.5 max-h-20 list-disc space-y-0.5 overflow-y-auto pl-5 text-[11px]">
               {duplicateWarnings.map((d, i) => (
-                <li key={i} className="font-mono">
+                <li key={i} className="break-all font-mono">
                   {d.originalPath} → <strong>{d.renamedAs}</strong>
                 </li>
               ))}
@@ -392,8 +481,9 @@ export function PhotoMapperModal({
               <div className="grid grid-cols-2 gap-1 rounded-lg bg-zinc-100 p-1 text-xs font-semibold dark:bg-zinc-900">
                 <button
                   type="button"
+                  aria-pressed={activeTab === 'unmapped'}
                   onClick={() => setActiveTab('unmapped')}
-                  className={`h-8 rounded-md tabular-nums transition-colors ${
+                  className={`h-9 sm:h-8 rounded-md tabular-nums transition-colors whitespace-nowrap ${
                     activeTab === 'unmapped'
                       ? 'bg-white text-zinc-900 shadow-xs dark:bg-zinc-800 dark:text-zinc-100'
                       : 'text-zinc-500 hover:text-zinc-900 dark:text-zinc-400'
@@ -403,8 +493,9 @@ export function PhotoMapperModal({
                 </button>
                 <button
                   type="button"
+                  aria-pressed={activeTab === 'matched'}
                   onClick={() => setActiveTab('matched')}
-                  className={`h-8 rounded-md tabular-nums transition-colors ${
+                  className={`h-9 sm:h-8 rounded-md tabular-nums transition-colors whitespace-nowrap ${
                     activeTab === 'matched'
                       ? 'bg-white text-zinc-900 shadow-xs dark:bg-zinc-800 dark:text-zinc-100'
                       : 'text-zinc-500 hover:text-zinc-900 dark:text-zinc-400'
@@ -418,23 +509,24 @@ export function PhotoMapperModal({
                 <Search className="pointer-events-none absolute top-1/2 left-2.5 h-3.5 w-3.5 -translate-y-1/2 text-zinc-400" />
                 <input
                   type="search"
+                  aria-label="Cari peserta atau nama file acuan"
                   value={participantQuery}
                   onChange={(e) => setParticipantQuery(e.target.value)}
                   placeholder="Cari nama peserta atau nama file acuan..."
-                  className="h-8 w-full rounded-lg border border-zinc-200 bg-zinc-50 pr-2.5 pl-8 text-xs text-zinc-900 placeholder:text-zinc-400 focus:border-indigo-500 focus:bg-white focus:outline-none dark:border-zinc-700 dark:bg-zinc-900 dark:text-zinc-100"
+                  className="h-9 sm:h-8 w-full rounded-lg border border-zinc-200 bg-zinc-50 pr-2.5 pl-8 text-xs text-zinc-900 placeholder:text-zinc-400 focus:border-indigo-500 focus:bg-white focus:outline-none dark:border-zinc-700 dark:bg-zinc-900 dark:text-zinc-100"
                 />
               </div>
             </div>
 
             {/* Participant List */}
-            <div className="max-h-[260px] flex-1 divide-y divide-zinc-200 overflow-y-auto lg:max-h-[420px] dark:divide-zinc-800">
+            <div className="max-h-[280px] flex-1 divide-y divide-zinc-200 overflow-y-auto lg:max-h-[420px] dark:divide-zinc-800">
               {bulkRows.length === 0 ? (
                 <div className="p-8 text-center text-xs text-zinc-500 dark:text-zinc-400">
                   Belum ada data peserta. Unggah file Excel atau klik{' '}
                   <strong>+ Tambah Peserta Manual</strong> di Tab Data, lalu pasangkan foto dari galeri di sebelah kanan.
                 </div>
               ) : activeTab === 'unmapped' ? (
-                filteredUnmapped.length === 0 ? (
+                pagedUnmapped.length === 0 ? (
                   <div className="flex flex-col items-center justify-center gap-2 p-8 text-center">
                     <CheckCircle2 className="h-7 w-7 text-emerald-500" />
                     <p className="text-xs font-semibold text-zinc-900 dark:text-zinc-100">
@@ -444,15 +536,10 @@ export function PhotoMapperModal({
                     </p>
                   </div>
                 ) : (
-                  filteredUnmapped.map((item) => {
+                  pagedUnmapped.map((item) => {
                     const isSelected = selectedSlotKey === item.slotKey;
-                    const suggestions = suggestPhotosForSlot(
-                      item.expectedFilename,
-                      item.recipientLabel,
-                      candidatePoolForSuggestions,
-                      bulkPhotoNames
-                    );
-                    const topSuggestion = suggestions[0];
+                    const isUploadingThis = uploadingSlotKey === item.slotKey;
+                    const topSuggestion = pageSuggestionsMap.get(item.slotKey);
 
                     return (
                       <div
@@ -499,17 +586,25 @@ export function PhotoMapperModal({
                             )}
                             <label
                               onClick={(e) => e.stopPropagation()}
-                              className="inline-flex h-7 cursor-pointer items-center gap-1 rounded-md border border-zinc-200 bg-white px-2 text-[11px] font-medium text-zinc-700 hover:border-indigo-400 hover:text-indigo-700 whitespace-nowrap dark:border-zinc-700 dark:bg-zinc-900 dark:text-zinc-300"
+                              className={`inline-flex h-8 sm:h-7 items-center gap-1 rounded-md border border-zinc-200 bg-white px-2.5 sm:px-2 text-[11px] font-medium text-zinc-700 hover:border-indigo-400 hover:text-indigo-700 whitespace-nowrap dark:border-zinc-700 dark:bg-zinc-900 dark:text-zinc-300 ${
+                                uploadingSlotKey ? 'pointer-events-none opacity-50' : 'cursor-pointer'
+                              }`}
                             >
-                              <Upload className="h-3 w-3" />
-                              <span>Unggah</span>
+                              {isUploadingThis ? (
+                                <Loader2 className="h-3 w-3 animate-spin" />
+                              ) : (
+                                <Upload className="h-3 w-3" />
+                              )}
+                              <span>{isUploadingThis ? 'Memproses...' : 'Unggah'}</span>
                               <input
                                 type="file"
+                                disabled={Boolean(uploadingSlotKey)}
                                 accept="image/png,image/jpeg,image/webp"
                                 onChange={(e) => {
                                   const f = e.target.files?.[0];
                                   if (f) {
                                     void handleUploadSingleForSlot(
+                                      item.slotKey,
                                       item.rowId,
                                       item.rowIndex,
                                       item.variableKey,
@@ -534,12 +629,12 @@ export function PhotoMapperModal({
                                   src={thumbUrls[topSuggestion.normalizedKey]}
                                   alt={topSuggestion.displayName}
                                   referrerPolicy="no-referrer"
-                                  className="h-8 w-8 shrink-0 rounded object-cover border border-zinc-200 dark:border-zinc-700"
+                                  className="h-8 w-8 shrink-0 rounded border border-zinc-200 object-cover dark:border-zinc-700"
                                 />
                               )}
                               <div className="min-w-0">
                                 <div className="flex items-center gap-1 text-[11px] font-semibold text-indigo-700 dark:text-indigo-300">
-                                  <Sparkles className="h-3 w-3 shrink-0" />
+                                  <Link2 className="h-3 w-3 shrink-0" />
                                   <span className="truncate font-mono">
                                     {topSuggestion.displayName}
                                   </span>
@@ -560,7 +655,7 @@ export function PhotoMapperModal({
                                   topSuggestion.normalizedKey
                                 );
                               }}
-                              className="h-7 shrink-0 rounded-md bg-indigo-600 px-2.5 text-[11px] font-semibold text-white hover:bg-indigo-700 whitespace-nowrap"
+                              className="h-8 sm:h-7 shrink-0 rounded-md bg-indigo-600 px-2.5 text-[11px] font-semibold text-white hover:bg-indigo-700 whitespace-nowrap"
                             >
                               Pasangkan
                             </button>
@@ -570,24 +665,24 @@ export function PhotoMapperModal({
                     );
                   })
                 )
-              ) : filteredMatched.length === 0 ? (
+              ) : pagedMatched.length === 0 ? (
                 <div className="p-8 text-center text-xs text-zinc-500 dark:text-zinc-400">
                   Belum ada peserta yang cocok dengan foto di galeri.
                 </div>
               ) : (
-                filteredMatched.map((m) => {
+                pagedMatched.map((m) => {
                   const slotKey = `${m.rowId}::${m.variableKey}`;
                   const isReplacing = replacingMatchedKey === slotKey;
                   return (
                     <div
                       key={slotKey}
-                      className={`flex items-center justify-between gap-2.5 p-2.5 transition-colors ${
+                      className={`flex flex-wrap items-center justify-between gap-2.5 p-2.5 transition-colors sm:flex-nowrap ${
                         isReplacing
                           ? 'bg-indigo-50/80 dark:bg-indigo-950/40'
                           : 'hover:bg-zinc-50 dark:hover:bg-zinc-900/50'
                       }`}
                     >
-                      <div className="flex min-w-0 items-center gap-2.5">
+                      <div className="flex min-w-0 flex-1 items-center gap-2.5">
                         {thumbUrls[m.normalizedKey] ? (
                           <img
                             src={thumbUrls[m.normalizedKey]}
@@ -624,7 +719,7 @@ export function PhotoMapperModal({
                           onClick={() =>
                             setReplacingMatchedKey(isReplacing ? null : slotKey)
                           }
-                          className={`inline-flex h-7 items-center gap-1 rounded-md border px-2 text-[11px] font-medium transition-colors whitespace-nowrap ${
+                          className={`inline-flex h-8 sm:h-7 items-center gap-1 rounded-md border px-2 text-[11px] font-medium transition-colors whitespace-nowrap ${
                             isReplacing
                               ? 'border-indigo-500 bg-indigo-600 text-white'
                               : 'border-zinc-200 bg-white text-zinc-700 hover:bg-zinc-50 dark:border-zinc-700 dark:bg-zinc-900 dark:text-zinc-300'
@@ -639,7 +734,7 @@ export function PhotoMapperModal({
                             handleUnmapPhoto(m.rowId, m.variableKey, m.recipientLabel)
                           }
                           title="Lepas foto dari peserta ini"
-                          className="inline-flex h-7 items-center gap-1 rounded-md border border-zinc-200 bg-white px-2 text-[11px] font-medium text-zinc-600 hover:border-red-300 hover:bg-red-50 hover:text-red-600 whitespace-nowrap dark:border-zinc-700 dark:bg-zinc-900 dark:text-zinc-400"
+                          className="inline-flex h-8 sm:h-7 items-center gap-1 rounded-md border border-zinc-200 bg-white px-2 text-[11px] font-medium text-zinc-600 hover:border-red-300 hover:bg-red-50 hover:text-red-600 whitespace-nowrap dark:border-zinc-700 dark:bg-zinc-900 dark:text-zinc-400"
                         >
                           <Unlink2 className="h-3 w-3" />
                           <span>Lepas</span>
@@ -650,13 +745,42 @@ export function PhotoMapperModal({
                 })
               )}
             </div>
+
+            {/* Participant Pagination Footer (for large datasets) */}
+            {totalPages > 1 && (
+              <div className="flex items-center justify-between gap-2 border-t border-zinc-200 px-3 py-2 text-[11px] text-zinc-500 tabular-nums dark:border-zinc-800 dark:text-zinc-400">
+                <span>
+                  Hal. {safePage}/{totalPages} ({currentListCount} slot)
+                </span>
+                <div className="flex items-center gap-1">
+                  <button
+                    type="button"
+                    disabled={safePage <= 1}
+                    onClick={() => setListPage((p) => Math.max(1, p - 1))}
+                    aria-label="Halaman peserta sebelumnya"
+                    className="flex h-7 w-7 items-center justify-center rounded border border-zinc-200 text-zinc-700 hover:bg-zinc-50 disabled:opacity-40 dark:border-zinc-700 dark:text-zinc-300 dark:hover:bg-zinc-800"
+                  >
+                    <ChevronLeft className="h-3.5 w-3.5" />
+                  </button>
+                  <button
+                    type="button"
+                    disabled={safePage >= totalPages}
+                    onClick={() => setListPage((p) => Math.min(totalPages, p + 1))}
+                    aria-label="Halaman peserta berikutnya"
+                    className="flex h-7 w-7 items-center justify-center rounded border border-zinc-200 text-zinc-700 hover:bg-zinc-50 disabled:opacity-40 dark:border-zinc-700 dark:text-zinc-300 dark:hover:bg-zinc-800"
+                  >
+                    <ChevronRight className="h-3.5 w-3.5" />
+                  </button>
+                </div>
+              </div>
+            )}
           </div>
 
           {/* RIGHT PANE: Visual Photo Gallery from ZIP / Uploads */}
           <div className="flex flex-col rounded-xl border border-zinc-200 bg-white lg:col-span-5 dark:border-zinc-800 dark:bg-zinc-950">
             <div className="space-y-2 border-b border-zinc-200 p-3 dark:border-zinc-800">
               <div className="flex items-center justify-between gap-2">
-                <h4 className="text-xs font-semibold text-zinc-900 dark:text-zinc-100">
+                <h4 className="text-xs font-semibold text-zinc-900 tabular-nums dark:text-zinc-100">
                   Galeri Foto ({galleryKeys.length})
                 </h4>
                 <label className="inline-flex cursor-pointer items-center gap-1.5 text-[11px] text-zinc-600 dark:text-zinc-400">
@@ -690,10 +814,11 @@ export function PhotoMapperModal({
                 <Search className="pointer-events-none absolute top-1/2 left-2.5 h-3.5 w-3.5 -translate-y-1/2 text-zinc-400" />
                 <input
                   type="search"
+                  aria-label="Cari nama file foto di galeri"
                   value={photoQuery}
                   onChange={(e) => setPhotoQuery(e.target.value)}
                   placeholder="Cari nama file foto..."
-                  className="h-8 w-full rounded-lg border border-zinc-200 bg-zinc-50 pr-2.5 pl-8 text-xs text-zinc-900 placeholder:text-zinc-400 focus:border-indigo-500 focus:bg-white focus:outline-none dark:border-zinc-700 dark:bg-zinc-900 dark:text-zinc-100"
+                  className="h-9 sm:h-8 w-full rounded-lg border border-zinc-200 bg-zinc-50 pr-2.5 pl-8 text-xs text-zinc-900 placeholder:text-zinc-400 focus:border-indigo-500 focus:bg-white focus:outline-none dark:border-zinc-700 dark:bg-zinc-900 dark:text-zinc-100"
                 />
               </div>
             </div>

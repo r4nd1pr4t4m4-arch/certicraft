@@ -86,26 +86,26 @@ import {
   adminProcessCreatorPayout,
   syncMidtransStatusToOrder,
 } from '@/src/lib/cloud/v3-service';
-
-type AdminTab =
-  | 'payments'
-  | 'payouts'
-  | 'gallery'
-  | 'vouchers'
-  | 'pricing'
-  | 'legal'
-  | 'referrals'
-  | 'customers';
+import {
+  buildAdminRoute,
+  type AdminTab,
+  type AppNavigate,
+} from '@/src/lib/routing/app-routes';
 
 interface AdminPageProps {
-  onNavigate: (path: string) => void;
+  routeTab?: AdminTab;
+  onNavigate: AppNavigate;
 }
 
-export function AdminPage({ onNavigate }: AdminPageProps) {
+export function AdminPage({ routeTab = 'payments', onNavigate }: AdminPageProps) {
   const { user, isAdmin, pricing, legal, refreshConfig } = useAccountStore();
   const { toast } = useUiStore();
 
-  const [activeTab, setActiveTab] = useState<AdminTab>('payments');
+  const activeTab: AdminTab = routeTab;
+  const handleSelectTab = (tab: AdminTab) => {
+    if (tab === activeTab) return;
+    onNavigate(buildAdminRoute(tab), { preserveScroll: true });
+  };
   const [loading, setLoading] = useState(false);
 
   // Data states
@@ -275,7 +275,7 @@ export function AdminPage({ onNavigate }: AdminPageProps) {
   if (!user || !isAdmin) {
     return (
       <div className="min-h-screen bg-[#F6F6F4] text-zinc-900 dark:bg-[#0D1015] dark:text-zinc-100">
-        <AppHeader currentPath="/admin" onNavigate={onNavigate} />
+        <AppHeader currentPath={buildAdminRoute(activeTab)} onNavigate={onNavigate} />
         <main className="mx-auto max-w-2xl px-4 py-20 text-center">
           <Shield className="mx-auto h-10 w-10 text-zinc-400" />
           <h1 className="mt-4 text-lg font-bold">Akses Terbatas — Khusus Admin</h1>
@@ -284,7 +284,7 @@ export function AdminPage({ onNavigate }: AdminPageProps) {
           </p>
           <button
             type="button"
-            onClick={() => onNavigate('/')}
+            onClick={() => onNavigate('/studio')}
             className="mt-6 h-9 rounded-lg bg-indigo-600 px-4 text-xs font-semibold text-white hover:bg-indigo-700"
           >
             Kembali ke Studio
@@ -592,14 +592,16 @@ export function AdminPage({ onNavigate }: AdminPageProps) {
   });
 
   return (
-    <div className="min-h-screen bg-[#F6F6F4] text-zinc-900 dark:bg-[#0D1015] dark:text-zinc-100">
-      <AppHeader currentPath="/admin" onNavigate={onNavigate} />
+    <div className="studio-page min-h-screen">
+      <AppHeader currentPath={buildAdminRoute(activeTab)} onNavigate={onNavigate} />
 
-      <main className="mx-auto max-w-7xl px-4 py-8 sm:px-6 lg:px-8">
-        <div className="flex flex-wrap items-center justify-between gap-4 border-b border-zinc-200 pb-5 dark:border-zinc-800">
+      <main className="mx-auto max-w-7xl px-4 py-10 sm:px-6 sm:py-12 lg:px-8">
+        <div className="flex flex-wrap items-end justify-between gap-4 border-b border-zinc-200/85 pb-8 dark:border-zinc-800/80">
           <div>
-            <h1 className="text-2xl font-bold tracking-tight">Panel Admin myCertiCraft</h1>
-            <p className="mt-1 text-xs text-zinc-500 dark:text-zinc-400">
+            <h1 className="text-2xl font-bold tracking-[-0.025em] text-zinc-900 sm:text-[1.875rem] dark:text-zinc-50">
+              Panel Admin myCertiCraft
+            </h1>
+            <p className="mt-2 max-w-2xl text-sm leading-relaxed text-zinc-600 dark:text-zinc-400">
               Kelola pembayaran, voucher, kupon promo, tarif paket, kuota Cloud, identitas legal,
               penghapusan akun UU PDP, dan bonus pelanggan.
             </p>
@@ -608,15 +610,15 @@ export function AdminPage({ onNavigate }: AdminPageProps) {
             type="button"
             disabled={loading}
             onClick={() => void loadAllAdminData()}
-            className="inline-flex h-9 items-center gap-1.5 rounded-lg border border-zinc-200 bg-white px-3.5 text-xs font-semibold text-zinc-800 hover:bg-zinc-50 dark:border-zinc-700 dark:bg-zinc-900 dark:text-zinc-100"
+            className="inline-flex h-10 items-center gap-2 rounded-xl border border-zinc-200/90 bg-white px-4 text-[13px] font-semibold text-zinc-800 shadow-xs transition-colors hover:bg-zinc-50 dark:border-zinc-700/80 dark:bg-[#131720] dark:text-zinc-100 dark:hover:bg-zinc-800"
           >
-            <RefreshCw className={`h-3.5 w-3.5 ${loading ? 'animate-spin' : ''}`} />
+            <RefreshCw className={`h-4 w-4 ${loading ? 'animate-spin' : ''}`} />
             <span>Segarkan</span>
           </button>
         </div>
 
         {/* Tab Bar */}
-        <div className="mt-5 flex gap-1.5 overflow-x-auto border-b border-zinc-200 pb-2 dark:border-zinc-800">
+        <div className="mt-7 flex gap-2 overflow-x-auto border-b border-zinc-200/85 pb-4 dark:border-zinc-800/80">
           {tabs.map((t) => {
             const Icon = t.icon;
             const active = activeTab === t.id;
@@ -624,18 +626,18 @@ export function AdminPage({ onNavigate }: AdminPageProps) {
               <button
                 key={t.id}
                 type="button"
-                onClick={() => setActiveTab(t.id)}
-                className={`inline-flex h-9 shrink-0 items-center gap-1.5 rounded-lg px-3.5 text-xs font-semibold whitespace-nowrap transition-colors ${
+                onClick={() => handleSelectTab(t.id)}
+                className={`inline-flex h-10 shrink-0 items-center gap-2 rounded-xl px-4 text-[13px] font-semibold whitespace-nowrap transition-colors ${
                   active
-                    ? 'bg-indigo-600 text-white'
-                    : 'text-zinc-600 hover:bg-zinc-200/70 hover:text-zinc-900 dark:text-zinc-400 dark:hover:bg-zinc-800 dark:hover:text-zinc-100'
+                    ? 'bg-indigo-600 text-white shadow-xs'
+                    : 'border border-zinc-200/90 bg-white text-zinc-700 hover:bg-zinc-50 hover:text-zinc-900 dark:border-zinc-800 dark:bg-[#131720] dark:text-zinc-300 dark:hover:bg-zinc-800/70 dark:hover:text-zinc-100'
                 }`}
               >
-                <Icon className="h-3.5 w-3.5" />
+                <Icon className="h-4 w-4" />
                 <span>{t.label}</span>
                 {t.badge && t.badge > 0 ? (
                   <span
-                    className={`ml-0.5 font-mono text-[11px] font-bold ${
+                    className={`ml-0.5 font-mono text-xs font-bold tabular-nums ${
                       active ? 'text-indigo-100' : 'text-amber-600 dark:text-amber-400'
                     }`}
                   >
@@ -649,38 +651,38 @@ export function AdminPage({ onNavigate }: AdminPageProps) {
 
         {/* TAB 1: PAYMENTS */}
         {activeTab === 'payments' && (
-          <section className="mt-6 rounded-xl border border-zinc-200 bg-white p-5 dark:border-zinc-800 dark:bg-zinc-900">
+          <section className="studio-surface mt-8 rounded-2xl p-6">
             <div className="flex flex-wrap items-center justify-between gap-3">
-              <h2 className="text-sm font-bold">
+              <h2 className="text-[15px] font-bold text-zinc-900 dark:text-zinc-50">
                 Antrean Pesanan Langganan, Add-On &amp; Top-Up ({payments.length})
               </h2>
               <button
                 type="button"
                 disabled={syncingMidtransAll}
                 onClick={() => void handleSyncAllMidtrans()}
-                className="inline-flex h-8 items-center gap-1.5 rounded-lg border border-indigo-200 bg-indigo-50 px-3 text-xs font-semibold text-indigo-700 hover:bg-indigo-100 disabled:opacity-50 dark:border-indigo-900/60 dark:bg-indigo-950/40 dark:text-indigo-300"
+                className="inline-flex h-9 items-center gap-1.5 rounded-xl border border-indigo-200/90 bg-indigo-50 px-3.5 text-xs font-semibold text-indigo-700 transition-colors hover:bg-indigo-100 disabled:opacity-50 dark:border-indigo-900/60 dark:bg-indigo-950/40 dark:text-indigo-300"
               >
                 <RefreshCw className={`h-3.5 w-3.5 ${syncingMidtransAll ? 'animate-spin' : ''}`} />
                 <span>{syncingMidtransAll ? 'Menyinkronkan...' : 'Sinkronkan Semua Midtrans'}</span>
               </button>
             </div>
             {payments.length === 0 ? (
-              <p className="mt-4 text-xs text-zinc-500">Belum ada transaksi tercatat.</p>
+              <p className="mt-5 text-[13px] text-zinc-500">Belum ada transaksi tercatat.</p>
             ) : (
-              <div className="mt-4 overflow-x-auto">
-                <table className="w-full min-w-[820px] border-collapse text-left text-xs">
+              <div className="mt-5 overflow-x-auto">
+                <table className="w-full min-w-[820px] border-collapse text-left text-[13px]">
                   <thead>
-                    <tr className="border-b border-zinc-200 text-zinc-500 dark:border-zinc-800">
-                      <th className="pb-2.5 font-semibold">ID &amp; Waktu</th>
-                      <th className="pb-2.5 font-semibold">Pelanggan</th>
-                      <th className="pb-2.5 font-semibold">Jenis Pesanan</th>
-                      <th className="pb-2.5 font-semibold">Nominal</th>
-                      <th className="pb-2.5 font-semibold">Metode &amp; Ref</th>
-                      <th className="pb-2.5 font-semibold">Status</th>
-                      <th className="pb-2.5 text-right font-semibold">Aksi</th>
+                    <tr className="border-b border-zinc-200/85 text-xs text-zinc-500 dark:border-zinc-800/80 dark:text-zinc-400">
+                      <th className="pb-3 font-semibold">ID &amp; Waktu</th>
+                      <th className="pb-3 font-semibold">Pelanggan</th>
+                      <th className="pb-3 font-semibold">Jenis Pesanan</th>
+                      <th className="pb-3 font-semibold">Nominal</th>
+                      <th className="pb-3 font-semibold">Metode &amp; Ref</th>
+                      <th className="pb-3 font-semibold">Status</th>
+                      <th className="pb-3 text-right font-semibold">Aksi</th>
                     </tr>
                   </thead>
-                  <tbody className="divide-y divide-zinc-200 dark:divide-zinc-800">
+                  <tbody className="divide-y divide-zinc-200/80 dark:divide-zinc-800/80">
                     {payments.map((p) => {
                       const mtStatus = (p.midtransTransactionStatus || '').toLowerCase();
                       const isMidtransSettled = mtStatus === 'settlement' || mtStatus === 'capture';
@@ -689,8 +691,11 @@ export function AdminPage({ onNavigate }: AdminPageProps) {
                         p.status === 'pending' &&
                         !p.paymentProofDataUrl;
                       return (
-                        <tr key={p.id}>
-                          <td className="py-3 pr-3 font-mono text-[11px]">
+                        <tr
+                          key={p.id}
+                          className="transition-colors hover:bg-zinc-50/70 dark:hover:bg-zinc-800/30"
+                        >
+                          <td className="py-3.5 pr-3 font-mono text-[11.5px]">
                             <div>{p.id}</div>
                             <div className="text-zinc-500">
                               {new Date(p.createdAt).toLocaleString('id-ID')}
@@ -861,17 +866,17 @@ export function AdminPage({ onNavigate }: AdminPageProps) {
 
         {/* TAB 1A: CREATOR PAYOUTS */}
         {activeTab === 'payouts' && (
-          <section className="mt-6 rounded-xl border border-zinc-200 bg-white p-5 dark:border-zinc-800 dark:bg-zinc-900">
-            <h2 className="text-sm font-bold">
+          <section className="studio-surface mt-8 rounded-2xl p-6">
+            <h2 className="text-[15px] font-bold text-zinc-900 dark:text-zinc-50">
               Antrean Pencairan Komisi Kreator ({payouts.length})
             </h2>
-            <p className="mt-0.5 text-xs text-zinc-500 dark:text-zinc-400">
+            <p className="mt-1 text-[13px] text-zinc-500 dark:text-zinc-400">
               Jika tiket ditolak, sistem secara atomik mengembalikan saldo utuh ke Dompet kreator.
             </p>
             {payouts.length === 0 ? (
-              <p className="mt-4 text-xs text-zinc-500">Belum ada pengajuan pencairan komisi.</p>
+              <p className="mt-5 text-[13px] text-zinc-500">Belum ada pengajuan pencairan komisi.</p>
             ) : (
-              <div className="mt-4 divide-y divide-zinc-200 text-xs dark:divide-zinc-800">
+              <div className="mt-5 divide-y divide-zinc-200/80 text-xs dark:divide-zinc-800/80">
                 {payouts.map((py) => {
                   const elig = evaluateCreatorPayoutEligibility({
                     templates: publicTemplates,
@@ -986,18 +991,18 @@ export function AdminPage({ onNavigate }: AdminPageProps) {
 
         {/* TAB 1B: GALLERY MODERATION */}
         {activeTab === 'gallery' && (
-          <section className="mt-6 rounded-xl border border-zinc-200 bg-white p-5 dark:border-zinc-800 dark:bg-zinc-900">
-            <div className="flex flex-col gap-3 border-b border-zinc-200 pb-4 sm:flex-row sm:items-center sm:justify-between dark:border-zinc-800">
+          <section className="studio-surface mt-8 rounded-2xl p-6">
+            <div className="flex flex-col gap-4 border-b border-zinc-200/85 pb-5 sm:flex-row sm:items-center sm:justify-between dark:border-zinc-800/80">
               <div>
-                <h2 className="text-sm font-bold">
+                <h2 className="text-[15px] font-bold text-zinc-900 dark:text-zinc-50">
                   Kurasi &amp; Moderasi Galeri Template Publik ({publicTemplates.length})
                 </h2>
-                <p className="mt-0.5 text-xs text-zinc-500 dark:text-zinc-400">
+                <p className="mt-1 text-[13px] text-zinc-500 dark:text-zinc-400">
                   Tinjau kualitas desain, kelayakan harga, dan orisinalitas template sebelum tayang ke
                   seluruh pengguna.
                 </p>
               </div>
-              <div className="flex flex-wrap gap-1.5 text-xs">
+              <div className="flex flex-wrap gap-2 text-xs">
                 {(
                   [
                     ['pending_review', 'Menunggu Review'],
@@ -1016,10 +1021,10 @@ export function AdminPage({ onNavigate }: AdminPageProps) {
                       key={st}
                       type="button"
                       onClick={() => setGalleryFilter(st)}
-                      className={`h-8 rounded-lg px-2.5 text-xs font-semibold transition-colors ${
+                      className={`h-9 rounded-xl px-3 text-xs font-semibold transition-colors ${
                         galleryFilter === st
-                          ? 'bg-indigo-600 text-white'
-                          : 'border border-zinc-200 bg-zinc-50 text-zinc-700 hover:bg-zinc-100 dark:border-zinc-700 dark:bg-zinc-800 dark:text-zinc-300'
+                          ? 'bg-indigo-600 text-white shadow-xs'
+                          : 'border border-zinc-200/90 bg-zinc-50/70 text-zinc-700 hover:bg-zinc-100 dark:border-zinc-700/80 dark:bg-zinc-800/70 dark:text-zinc-300'
                       }`}
                     >
                       {lbl} ({cnt})
@@ -1030,11 +1035,11 @@ export function AdminPage({ onNavigate }: AdminPageProps) {
             </div>
 
             {filteredGallery.length === 0 ? (
-              <p className="py-10 text-center text-xs text-zinc-500">
+              <p className="py-12 text-center text-[13px] text-zinc-500">
                 Tidak ada template publik pada filter ini.
               </p>
             ) : (
-              <div className="mt-4 grid grid-cols-1 gap-4 md:grid-cols-2">
+              <div className="mt-5 grid grid-cols-1 gap-5 md:grid-cols-2">
                 {filteredGallery.map((tpl) => {
                   const catLabel =
                     PUBLIC_TEMPLATE_CATEGORIES.find((c) => c.id === tpl.category)?.label ??
@@ -1042,7 +1047,7 @@ export function AdminPage({ onNavigate }: AdminPageProps) {
                   return (
                     <div
                       key={tpl.id}
-                      className="flex flex-col gap-3 rounded-xl border border-zinc-200 p-4 dark:border-zinc-800"
+                      className="flex flex-col gap-3 rounded-2xl border border-zinc-200/90 bg-zinc-50/40 p-5 dark:border-zinc-800/80 dark:bg-[#0C0F14]/50"
                     >
                       <div className="flex gap-3">
                         <div className="h-24 w-32 shrink-0 overflow-hidden rounded-lg border border-zinc-200 bg-zinc-100 dark:border-zinc-800 dark:bg-zinc-950">
@@ -1166,37 +1171,39 @@ export function AdminPage({ onNavigate }: AdminPageProps) {
 
         {/* TAB 2: VOUCHERS & COUPONS */}
         {activeTab === 'vouchers' && (
-          <section className="mt-6 grid grid-cols-1 gap-6 lg:grid-cols-12">
+          <section className="mt-8 grid grid-cols-1 gap-6 lg:grid-cols-12">
             {/* Vouchers */}
-            <div className="space-y-5 lg:col-span-6">
+            <div className="space-y-6 lg:col-span-6">
               <form
                 onSubmit={handleCreateVouchers}
-                className="rounded-xl border border-zinc-200 bg-white p-5 dark:border-zinc-800 dark:bg-zinc-900"
+                className="studio-surface rounded-2xl p-6"
               >
-                <h2 className="text-sm font-bold">Buat Batch Voucher Aktivasi</h2>
-                <div className="mt-3 grid grid-cols-2 gap-3 text-xs">
-                  <label className="space-y-1">
-                    <span className="text-zinc-500">Prefix</span>
+                <h2 className="text-[15px] font-bold text-zinc-900 dark:text-zinc-50">
+                  Buat Batch Voucher Aktivasi
+                </h2>
+                <div className="mt-4 grid grid-cols-2 gap-3.5 text-xs">
+                  <label className="space-y-1.5">
+                    <span className="font-medium text-zinc-500 dark:text-zinc-400">Prefix</span>
                     <input
                       type="text"
                       value={vPrefix}
                       onChange={(e) => setVPrefix(e.target.value.toUpperCase())}
-                      className="h-9 w-full rounded-lg border border-zinc-200 bg-white px-2.5 font-mono uppercase dark:border-zinc-700 dark:bg-zinc-950"
+                      className="h-10 w-full rounded-xl border border-zinc-200/90 bg-white px-3 font-mono uppercase dark:border-zinc-700/80 dark:bg-[#0C0F14]"
                     />
                   </label>
-                  <label className="space-y-1">
-                    <span className="text-zinc-500">Paket</span>
+                  <label className="space-y-1.5">
+                    <span className="font-medium text-zinc-500 dark:text-zinc-400">Paket</span>
                     <select
                       value={vTier}
                       onChange={(e) => setVTier(e.target.value as 'pro' | 'institution')}
-                      className="h-9 w-full rounded-lg border border-zinc-200 bg-white px-2.5 dark:border-zinc-700 dark:bg-zinc-950"
+                      className="h-10 w-full rounded-xl border border-zinc-200/90 bg-white px-3 dark:border-zinc-700/80 dark:bg-[#0C0F14]"
                     >
                       <option value="pro">Pro (Individu)</option>
                       <option value="institution">Instansi / Percetakan</option>
                     </select>
                   </label>
-                  <label className="space-y-1">
-                    <span className="text-zinc-500">Siklus</span>
+                  <label className="space-y-1.5">
+                    <span className="font-medium text-zinc-500 dark:text-zinc-400">Siklus</span>
                     <select
                       value={vCycle}
                       onChange={(e) => {
@@ -1204,33 +1211,33 @@ export function AdminPage({ onNavigate }: AdminPageProps) {
                         setVCycle(c);
                         setVDays(c === 'yearly' ? 365 : 30);
                       }}
-                      className="h-9 w-full rounded-lg border border-zinc-200 bg-white px-2.5 dark:border-zinc-700 dark:bg-zinc-950"
+                      className="h-10 w-full rounded-xl border border-zinc-200/90 bg-white px-3 dark:border-zinc-700/80 dark:bg-[#0C0F14]"
                     >
                       <option value="monthly">Bulanan</option>
                       <option value="yearly">Tahunan</option>
                     </select>
                   </label>
-                  <div className="grid grid-cols-2 gap-2">
-                    <label className="space-y-1">
-                      <span className="text-zinc-500">Hari</span>
+                  <div className="grid grid-cols-2 gap-2.5">
+                    <label className="space-y-1.5">
+                      <span className="font-medium text-zinc-500 dark:text-zinc-400">Hari</span>
                       <input
                         type="number"
                         min={1}
                         max={3650}
                         value={vDays}
                         onChange={(e) => setVDays(Number(e.target.value) || 30)}
-                        className="h-9 w-full rounded-lg border border-zinc-200 bg-white px-2 font-mono dark:border-zinc-700 dark:bg-zinc-950"
+                        className="h-10 w-full rounded-xl border border-zinc-200/90 bg-white px-2.5 font-mono dark:border-zinc-700/80 dark:bg-[#0C0F14]"
                       />
                     </label>
-                    <label className="space-y-1">
-                      <span className="text-zinc-500">Jumlah</span>
+                    <label className="space-y-1.5">
+                      <span className="font-medium text-zinc-500 dark:text-zinc-400">Jumlah</span>
                       <input
                         type="number"
                         min={1}
                         max={30}
                         value={vCount}
                         onChange={(e) => setVCount(Number(e.target.value) || 1)}
-                        className="h-9 w-full rounded-lg border border-zinc-200 bg-white px-2 font-mono dark:border-zinc-700 dark:bg-zinc-950"
+                        className="h-10 w-full rounded-xl border border-zinc-200/90 bg-white px-2.5 font-mono dark:border-zinc-700/80 dark:bg-[#0C0F14]"
                       />
                     </label>
                   </div>
@@ -1240,21 +1247,23 @@ export function AdminPage({ onNavigate }: AdminPageProps) {
                   value={vNote}
                   onChange={(e) => setVNote(e.target.value)}
                   placeholder="Catatan internal (opsional)"
-                  className="mt-3 h-9 w-full rounded-lg border border-zinc-200 bg-white px-3 text-xs dark:border-zinc-700 dark:bg-zinc-950"
+                  className="mt-3.5 h-10 w-full rounded-xl border border-zinc-200/90 bg-white px-3.5 text-[13px] dark:border-zinc-700/80 dark:bg-[#0C0F14]"
                 />
                 <button
                   type="submit"
                   disabled={busyId === 'create-vouchers'}
-                  className="mt-3 inline-flex h-9 items-center gap-1.5 rounded-lg bg-indigo-600 px-4 text-xs font-semibold text-white hover:bg-indigo-700 disabled:opacity-50"
+                  className="mt-4 inline-flex h-10 items-center gap-1.5 rounded-xl bg-indigo-600 px-5 text-[13px] font-semibold text-white shadow-xs transition-colors hover:bg-indigo-700 disabled:opacity-50"
                 >
-                  <Plus className="h-3.5 w-3.5" />
+                  <Plus className="h-4 w-4" />
                   <span>Generate {vCount} Voucher</span>
                 </button>
               </form>
 
-              <div className="rounded-xl border border-zinc-200 bg-white p-5 dark:border-zinc-800 dark:bg-zinc-900">
-                <h3 className="text-xs font-bold">Daftar Voucher ({vouchers.length})</h3>
-                <div className="mt-3 max-h-96 divide-y divide-zinc-200 overflow-y-auto text-xs dark:divide-zinc-800">
+              <div className="studio-surface rounded-2xl p-6">
+                <h3 className="text-[14px] font-bold text-zinc-900 dark:text-zinc-50">
+                  Daftar Voucher ({vouchers.length})
+                </h3>
+                <div className="mt-3 max-h-96 divide-y divide-zinc-200/80 overflow-y-auto text-xs dark:divide-zinc-800/80">
                   {vouchers.map((v) => (
                     <div key={v.code} className="flex items-center justify-between gap-2 py-2.5">
                       <div>
@@ -1296,90 +1305,94 @@ export function AdminPage({ onNavigate }: AdminPageProps) {
             </div>
 
             {/* Promo Coupons */}
-            <div className="space-y-5 lg:col-span-6">
+            <div className="space-y-6 lg:col-span-6">
               <form
                 onSubmit={handleSaveCoupon}
-                className="rounded-xl border border-zinc-200 bg-white p-5 dark:border-zinc-800 dark:bg-zinc-900"
+                className="studio-surface rounded-2xl p-6"
               >
-                <h2 className="text-sm font-bold">Buat Kupon Diskon Promo</h2>
-                <div className="mt-3 grid grid-cols-2 gap-3 text-xs">
-                  <label className="space-y-1">
-                    <span className="text-zinc-500">Kode Kupon</span>
+                <h2 className="text-[15px] font-bold text-zinc-900 dark:text-zinc-50">
+                  Buat Kupon Diskon Promo
+                </h2>
+                <div className="mt-4 grid grid-cols-2 gap-3.5 text-xs">
+                  <label className="space-y-1.5">
+                    <span className="font-medium text-zinc-500 dark:text-zinc-400">Kode Kupon</span>
                     <input
                       type="text"
                       required
                       value={cCode}
                       onChange={(e) => setCCode(e.target.value.toUpperCase())}
                       placeholder="PROMO20"
-                      className="h-9 w-full rounded-lg border border-zinc-200 bg-white px-2.5 font-mono uppercase dark:border-zinc-700 dark:bg-zinc-950"
+                      className="h-10 w-full rounded-xl border border-zinc-200/90 bg-white px-3 font-mono uppercase dark:border-zinc-700/80 dark:bg-[#0C0F14]"
                     />
                   </label>
-                  <label className="space-y-1">
-                    <span className="text-zinc-500">Tipe Diskon</span>
+                  <label className="space-y-1.5">
+                    <span className="font-medium text-zinc-500 dark:text-zinc-400">Tipe Diskon</span>
                     <select
                       value={cType}
                       onChange={(e) => setCType(e.target.value as 'percent' | 'fixed')}
-                      className="h-9 w-full rounded-lg border border-zinc-200 bg-white px-2.5 dark:border-zinc-700 dark:bg-zinc-950"
+                      className="h-10 w-full rounded-xl border border-zinc-200/90 bg-white px-3 dark:border-zinc-700/80 dark:bg-[#0C0F14]"
                     >
                       <option value="percent">Persen (%)</option>
                       <option value="fixed">Nominal Tetap (Rp)</option>
                     </select>
                   </label>
-                  <label className="space-y-1">
-                    <span className="text-zinc-500">Nilai Diskon</span>
+                  <label className="space-y-1.5">
+                    <span className="font-medium text-zinc-500 dark:text-zinc-400">Nilai Diskon</span>
                     <input
                       type="number"
                       min={1}
                       value={cVal}
                       onChange={(e) => setCVal(Number(e.target.value) || 1)}
-                      className="h-9 w-full rounded-lg border border-zinc-200 bg-white px-2.5 font-mono dark:border-zinc-700 dark:bg-zinc-950"
+                      className="h-10 w-full rounded-xl border border-zinc-200/90 bg-white px-3 font-mono dark:border-zinc-700/80 dark:bg-[#0C0F14]"
                     />
                   </label>
-                  <label className="space-y-1">
-                    <span className="text-zinc-500">Berlaku Untuk</span>
+                  <label className="space-y-1.5">
+                    <span className="font-medium text-zinc-500 dark:text-zinc-400">Berlaku Untuk</span>
                     <select
                       value={cTier}
                       onChange={(e) => setCTier(e.target.value as 'all' | 'pro' | 'institution')}
-                      className="h-9 w-full rounded-lg border border-zinc-200 bg-white px-2.5 dark:border-zinc-700 dark:bg-zinc-950"
+                      className="h-10 w-full rounded-xl border border-zinc-200/90 bg-white px-3 dark:border-zinc-700/80 dark:bg-[#0C0F14]"
                     >
                       <option value="all">Semua Paket</option>
                       <option value="pro">Khusus Pro</option>
                       <option value="institution">Khusus Instansi</option>
                     </select>
                   </label>
-                  <label className="space-y-1">
-                    <span className="text-zinc-500">Maks. Pemakaian</span>
+                  <label className="space-y-1.5">
+                    <span className="font-medium text-zinc-500 dark:text-zinc-400">Maks. Pemakaian</span>
                     <input
                       type="number"
                       min={1}
                       value={cMax}
                       onChange={(e) => setCMax(Number(e.target.value) || 1)}
-                      className="h-9 w-full rounded-lg border border-zinc-200 bg-white px-2.5 font-mono dark:border-zinc-700 dark:bg-zinc-950"
+                      className="h-10 w-full rounded-xl border border-zinc-200/90 bg-white px-3 font-mono dark:border-zinc-700/80 dark:bg-[#0C0F14]"
                     />
                   </label>
-                  <label className="space-y-1">
-                    <span className="text-zinc-500">Kedaluwarsa (Opsional)</span>
+                  <label className="space-y-1.5">
+                    <span className="font-medium text-zinc-500 dark:text-zinc-400">Kedaluwarsa (Opsional)</span>
                     <input
                       type="date"
                       value={cExp}
                       onChange={(e) => setCExp(e.target.value)}
-                      className="h-9 w-full rounded-lg border border-zinc-200 bg-white px-2.5 dark:border-zinc-700 dark:bg-zinc-950"
+                      className="h-10 w-full rounded-xl border border-zinc-200/90 bg-white px-3 dark:border-zinc-700/80 dark:bg-[#0C0F14]"
                     />
                   </label>
                 </div>
                 <button
                   type="submit"
                   disabled={busyId === 'create-coupon' || !cCode.trim()}
-                  className="mt-3 inline-flex h-9 items-center gap-1.5 rounded-lg bg-indigo-600 px-4 text-xs font-semibold text-white hover:bg-indigo-700 disabled:opacity-50"
+                  className="mt-4 inline-flex h-10 items-center gap-1.5 rounded-xl bg-indigo-600 px-5 text-[13px] font-semibold text-white shadow-xs transition-colors hover:bg-indigo-700 disabled:opacity-50"
                 >
-                  <Plus className="h-3.5 w-3.5" />
+                  <Plus className="h-4 w-4" />
                   <span>Simpan Kupon Promo</span>
                 </button>
               </form>
 
-              <div className="rounded-xl border border-zinc-200 bg-white p-5 dark:border-zinc-800 dark:bg-zinc-900">
-                <h3 className="text-xs font-bold">Daftar Kupon Promo ({coupons.length})</h3>
-                <div className="mt-3 max-h-96 divide-y divide-zinc-200 overflow-y-auto text-xs dark:divide-zinc-800">
+              <div className="studio-surface rounded-2xl p-6">
+                <h3 className="text-[14px] font-bold text-zinc-900 dark:text-zinc-50">
+                  Daftar Kupon Promo ({coupons.length})
+                </h3>
+                <div className="mt-3 max-h-96 divide-y divide-zinc-200/80 overflow-y-auto text-xs dark:divide-zinc-800/80">
                   {coupons.map((c) => (
                     <div key={c.code} className="flex items-center justify-between gap-2 py-2.5">
                       <div>
@@ -1426,9 +1439,9 @@ export function AdminPage({ onNavigate }: AdminPageProps) {
         {activeTab === 'pricing' && (
           <form
             onSubmit={handleSavePricing}
-            className="mt-6 space-y-6 rounded-xl border border-zinc-200 bg-white p-6 dark:border-zinc-800 dark:bg-zinc-900"
+            className="studio-surface mt-8 space-y-8 rounded-2xl p-6 sm:p-7"
           >
-            <div className="grid grid-cols-1 gap-6 lg:grid-cols-3">
+            <div className="grid grid-cols-1 gap-7 lg:grid-cols-3">
               {/* Tarif Paket */}
               <div className="space-y-3 text-xs">
                 <div>
@@ -2075,15 +2088,15 @@ export function AdminPage({ onNavigate }: AdminPageProps) {
 
         {/* TAB 4: LEGAL IDENTITY & UU PDP DELETION QUEUE */}
         {activeTab === 'legal' && (
-          <section className="mt-6 grid grid-cols-1 gap-6 lg:grid-cols-12">
+          <section className="mt-8 grid grid-cols-1 gap-6 lg:grid-cols-12">
             <form
               onSubmit={handleSaveLegal}
-              className="space-y-3 rounded-xl border border-zinc-200 bg-white p-6 text-xs lg:col-span-6 dark:border-zinc-800 dark:bg-zinc-900"
+              className="studio-surface space-y-4 rounded-2xl p-6 text-xs lg:col-span-6"
             >
-              <h2 className="text-sm font-bold">
+              <h2 className="text-[15px] font-bold text-zinc-900 dark:text-zinc-50">
                 Identitas Pengelola &amp; Kontak Resmi Halaman Legal
               </h2>
-              <p className="text-[11px] text-zinc-500">
+              <p className="text-xs text-zinc-500 dark:text-zinc-400">
                 Perubahan otomatis tampil di halaman Syarat &amp; Ketentuan, Kebijakan Privasi, dan
                 Keamanan Data.
               </p>
@@ -2125,21 +2138,23 @@ export function AdminPage({ onNavigate }: AdminPageProps) {
               <button
                 type="submit"
                 disabled={savingConfig}
-                className="inline-flex h-9 items-center gap-1.5 rounded-lg bg-indigo-600 px-4 text-xs font-semibold text-white hover:bg-indigo-700 disabled:opacity-50"
+                className="inline-flex h-10 items-center gap-2 rounded-xl bg-indigo-600 px-5 text-[13px] font-semibold text-white shadow-xs transition-colors hover:bg-indigo-700 disabled:opacity-50"
               >
-                {savingConfig && <Loader2 className="h-3.5 w-3.5 animate-spin" />}
+                {savingConfig && <Loader2 className="h-4 w-4 animate-spin" />}
                 <span>Simpan Identitas Legal</span>
               </button>
             </form>
 
-            <div className="rounded-xl border border-zinc-200 bg-white p-6 lg:col-span-6 dark:border-zinc-800 dark:bg-zinc-900">
-              <h2 className="text-sm font-bold">
+            <div className="studio-surface rounded-2xl p-6 lg:col-span-6">
+              <h2 className="text-[15px] font-bold text-zinc-900 dark:text-zinc-50">
                 Antrean Pengajuan Hapus Akun — UU PDP (SLA 1×24 Jam)
               </h2>
               {deletions.length === 0 ? (
-                <p className="mt-4 text-xs text-zinc-500">Belum ada permohonan penghapusan akun.</p>
+                <p className="mt-5 text-[13px] text-zinc-500">
+                  Belum ada permohonan penghapusan akun.
+                </p>
               ) : (
-                <div className="mt-4 divide-y divide-zinc-200 text-xs dark:divide-zinc-800">
+                <div className="mt-4 divide-y divide-zinc-200/80 text-xs dark:divide-zinc-800/80">
                   {deletions.map((d) => (
                     <div key={d.id} className="py-3">
                       <div className="flex items-start justify-between gap-2">
@@ -2202,28 +2217,35 @@ export function AdminPage({ onNavigate }: AdminPageProps) {
 
         {/* TAB 5: REFERRALS */}
         {activeTab === 'referrals' && (
-          <section className="mt-6 rounded-xl border border-zinc-200 bg-white p-5 dark:border-zinc-800 dark:bg-zinc-900">
-            <h2 className="text-sm font-bold">Monitor Program Referral ({referrals.length})</h2>
+          <section className="studio-surface mt-8 rounded-2xl p-6">
+            <h2 className="text-[15px] font-bold text-zinc-900 dark:text-zinc-50">
+              Monitor Program Referral ({referrals.length})
+            </h2>
             {referrals.length === 0 ? (
-              <p className="mt-4 text-xs text-zinc-500">Belum ada pendaftaran melalui kode referral.</p>
+              <p className="mt-5 text-[13px] text-zinc-500">
+                Belum ada pendaftaran melalui kode referral.
+              </p>
             ) : (
-              <div className="mt-4 overflow-x-auto">
-                <table className="w-full min-w-[600px] border-collapse text-left text-xs">
+              <div className="mt-5 overflow-x-auto">
+                <table className="w-full min-w-[600px] border-collapse text-left text-[13px]">
                   <thead>
-                    <tr className="border-b border-zinc-200 text-zinc-500 dark:border-zinc-800">
-                      <th className="pb-2.5 font-semibold">Kode Referral</th>
-                      <th className="pb-2.5 font-semibold">Pengguna Diundang</th>
-                      <th className="pb-2.5 font-semibold">Status</th>
-                      <th className="pb-2.5 font-semibold">Komisi Masuk Saldo</th>
-                      <th className="pb-2.5 font-semibold">Tanggal</th>
+                    <tr className="border-b border-zinc-200/85 text-xs text-zinc-500 dark:border-zinc-800/80 dark:text-zinc-400">
+                      <th className="pb-3 font-semibold">Kode Referral</th>
+                      <th className="pb-3 font-semibold">Pengguna Diundang</th>
+                      <th className="pb-3 font-semibold">Status</th>
+                      <th className="pb-3 font-semibold">Komisi Masuk Saldo</th>
+                      <th className="pb-3 font-semibold">Tanggal</th>
                     </tr>
                   </thead>
-                  <tbody className="divide-y divide-zinc-200 dark:divide-zinc-800">
+                  <tbody className="divide-y divide-zinc-200/80 dark:divide-zinc-800/80">
                     {referrals.map((r) => (
-                      <tr key={r.id}>
-                        <td className="py-3 font-mono font-semibold">{r.referralCode}</td>
-                        <td className="py-3">{r.referredName || r.referredUid}</td>
-                        <td className="py-3">
+                      <tr
+                        key={r.id}
+                        className="transition-colors hover:bg-zinc-50/70 dark:hover:bg-zinc-800/30"
+                      >
+                        <td className="py-3.5 font-mono font-semibold">{r.referralCode}</td>
+                        <td className="py-3.5">{r.referredName || r.referredUid}</td>
+                        <td className="py-3.5">
                           <span
                             className={
                               r.status === 'converted'
@@ -2234,10 +2256,10 @@ export function AdminPage({ onNavigate }: AdminPageProps) {
                             {r.status === 'converted' ? 'Berlangganan (Cair)' : 'Terdaftar'}
                           </span>
                         </td>
-                        <td className="py-3 font-mono font-semibold tabular-nums">
+                        <td className="py-3.5 font-mono font-semibold tabular-nums">
                           {formatIdr(r.commissionIdr)}
                         </td>
-                        <td className="py-3 text-zinc-500">
+                        <td className="py-3.5 text-zinc-500">
                           {new Date(r.createdAt).toLocaleDateString('id-ID')}
                         </td>
                       </tr>
@@ -2251,9 +2273,9 @@ export function AdminPage({ onNavigate }: AdminPageProps) {
 
         {/* TAB 6: CUSTOMERS, SUBSCRIPTIONS, WALLET & CLOUD BONUS */}
         {activeTab === 'customers' && (
-          <section className="mt-6 rounded-xl border border-zinc-200 bg-white p-5 dark:border-zinc-800 dark:bg-zinc-900">
-            <div className="flex flex-wrap items-center justify-between gap-3">
-              <h2 className="text-sm font-bold">
+          <section className="studio-surface mt-8 rounded-2xl p-6">
+            <div className="flex flex-wrap items-center justify-between gap-4">
+              <h2 className="text-[15px] font-bold text-zinc-900 dark:text-zinc-50">
                 Daftar Pelanggan, Saldo &amp; Bonus Kuota Cloud ({customers.length})
               </h2>
               <input
@@ -2261,60 +2283,65 @@ export function AdminPage({ onNavigate }: AdminPageProps) {
                 value={custSearch}
                 onChange={(e) => setCustSearch(e.target.value)}
                 placeholder="Cari nama, email, atau kode ref..."
-                className="h-9 w-64 rounded-lg border border-zinc-200 bg-white px-3 text-xs dark:border-zinc-700 dark:bg-zinc-950"
+                className="h-10 w-64 rounded-xl border border-zinc-200/90 bg-white px-3.5 text-[13px] focus:border-indigo-500 focus:outline-none dark:border-zinc-700/80 dark:bg-[#0C0F14]"
               />
             </div>
 
-            <div className="mt-4 overflow-x-auto">
-              <table className="w-full min-w-[740px] border-collapse text-left text-xs">
+            <div className="mt-5 overflow-x-auto">
+              <table className="w-full min-w-[740px] border-collapse text-left text-[13px]">
                 <thead>
-                  <tr className="border-b border-zinc-200 text-zinc-500 dark:border-zinc-800">
-                    <th className="pb-2.5 font-semibold">Pelanggan</th>
-                    <th className="pb-2.5 font-semibold">Paket &amp; Masa Aktif</th>
-                    <th className="pb-2.5 font-semibold">Cloud (Terpakai / Kuota)</th>
-                    <th className="pb-2.5 font-semibold">Saldo Akun</th>
-                    <th className="pb-2.5 text-right font-semibold">Kelola</th>
+                  <tr className="border-b border-zinc-200/85 text-xs text-zinc-500 dark:border-zinc-800/80 dark:text-zinc-400">
+                    <th className="pb-3 font-semibold">Pelanggan</th>
+                    <th className="pb-3 font-semibold">Paket &amp; Masa Aktif</th>
+                    <th className="pb-3 font-semibold">Cloud (Terpakai / Kuota)</th>
+                    <th className="pb-3 font-semibold">Saldo Akun</th>
+                    <th className="pb-3 text-right font-semibold">Kelola</th>
                   </tr>
                 </thead>
-                <tbody className="divide-y divide-zinc-200 dark:divide-zinc-800">
+                <tbody className="divide-y divide-zinc-200/80 dark:divide-zinc-800/80">
                   {filteredCustomers.map((c) => {
                     const quotaMb = getEffectiveCloudQuotaMb(c.subscription, pricing);
                     return (
-                      <tr key={c.profile.uid}>
-                        <td className="py-3 pr-3">
-                          <div className="font-semibold">{c.profile.displayName}</div>
-                          <div className="text-[11px] text-zinc-500">{c.profile.email}</div>
+                      <tr
+                        key={c.profile.uid}
+                        className="transition-colors hover:bg-zinc-50/70 dark:hover:bg-zinc-800/30"
+                      >
+                        <td className="py-3.5 pr-3">
+                          <div className="font-semibold text-zinc-900 dark:text-zinc-100">
+                            {c.profile.displayName}
+                          </div>
+                          <div className="text-xs text-zinc-500">{c.profile.email}</div>
                         </td>
-                        <td className="py-3 pr-3">
+                        <td className="py-3.5 pr-3">
                           <div className="font-semibold capitalize">
                             {c.subscription?.tier ?? 'free'} ({c.subscription?.status ?? 'active'})
                           </div>
                           {c.subscription?.expiresAt && (
-                            <div className="text-[11px] text-zinc-500">
+                            <div className="text-xs text-zinc-500">
                               s.d. {new Date(c.subscription.expiresAt).toLocaleDateString('id-ID')}
                             </div>
                           )}
                         </td>
-                        <td className="py-3 pr-3 font-mono tabular-nums">
+                        <td className="py-3.5 pr-3 font-mono tabular-nums">
                           <div>
                             {formatBytes(c.cloudUsage?.totalBytes ?? 0)} / {formatMb(quotaMb)}
                           </div>
-                          <div className="text-[10px] text-zinc-500">
+                          <div className="text-[11px] text-zinc-500">
                             Add-On +{c.subscription?.permanentAddonMb ?? 0} MB · Bonus +
                             {c.subscription?.adminBonusMb ?? 0} MB
                           </div>
-                          <div className="text-[10px] text-indigo-600 dark:text-indigo-400">
+                          <div className="text-[11px] text-indigo-600 dark:text-indigo-400">
                             Hapus BG Add-On: {c.subscription?.bgAddonQuotaRemaining ?? 0}/150
                           </div>
                         </td>
-                        <td className="py-3 pr-3 font-mono font-semibold tabular-nums">
+                        <td className="py-3.5 pr-3 font-mono font-semibold tabular-nums">
                           {formatIdr(c.wallet?.balanceIdr ?? 0)}
                         </td>
-                        <td className="py-3 text-right">
+                        <td className="py-3.5 text-right">
                           <button
                             type="button"
                             onClick={() => openCustomerModal(c)}
-                            className="h-8 rounded-lg border border-zinc-200 px-3 text-xs font-semibold hover:bg-zinc-50 dark:border-zinc-700 dark:hover:bg-zinc-800"
+                            className="h-9 rounded-xl border border-zinc-200/90 bg-white px-3.5 text-xs font-semibold text-zinc-800 transition-colors hover:bg-zinc-50 dark:border-zinc-700/80 dark:bg-[#131720] dark:text-zinc-200 dark:hover:bg-zinc-800"
                           >
                             Ubah Paket / Kuota
                           </button>
@@ -2343,7 +2370,7 @@ export function AdminPage({ onNavigate }: AdminPageProps) {
             <button
               type="button"
               onClick={() => setEditCust(null)}
-              className="h-9 rounded-lg border border-zinc-200 px-3.5 text-xs font-medium dark:border-zinc-700"
+              className="h-10 rounded-xl border border-zinc-200/90 px-4 text-[13px] font-medium text-zinc-700 hover:bg-zinc-50 dark:border-zinc-700/80 dark:text-zinc-200 dark:hover:bg-zinc-800"
             >
               Batal
             </button>
@@ -2351,7 +2378,7 @@ export function AdminPage({ onNavigate }: AdminPageProps) {
               type="button"
               disabled={Boolean(busyId)}
               onClick={handleSaveCustomer}
-              className="h-9 rounded-lg bg-indigo-600 px-4 text-xs font-semibold text-white hover:bg-indigo-700 disabled:opacity-50"
+              className="h-10 rounded-xl bg-indigo-600 px-5 text-[13px] font-semibold text-white shadow-xs transition-colors hover:bg-indigo-700 disabled:opacity-50"
             >
               Simpan Perubahan
             </button>
@@ -2594,14 +2621,14 @@ function NumInput({
   onChange: (v: number) => void;
 }) {
   return (
-    <label className="block space-y-1">
-      <span className="text-zinc-500 dark:text-zinc-400">{label}</span>
+    <label className="block space-y-1.5">
+      <span className="font-medium text-zinc-600 dark:text-zinc-400">{label}</span>
       <input
         type="number"
         min={0}
         value={value}
         onChange={(e) => onChange(Math.max(0, Number(e.target.value) || 0))}
-        className="h-9 w-full rounded-lg border border-zinc-200 bg-white px-3 font-mono text-xs tabular-nums dark:border-zinc-700 dark:bg-zinc-950"
+        className="h-10 w-full rounded-xl border border-zinc-200/90 bg-white px-3.5 font-mono text-[13px] tabular-nums focus:border-indigo-500 focus:outline-none dark:border-zinc-700/80 dark:bg-[#0C0F14]"
       />
     </label>
   );
@@ -2617,13 +2644,13 @@ function TextInput({
   onChange: (v: string) => void;
 }) {
   return (
-    <label className="block space-y-1">
-      <span className="text-zinc-500 dark:text-zinc-400">{label}</span>
+    <label className="block space-y-1.5">
+      <span className="font-medium text-zinc-600 dark:text-zinc-400">{label}</span>
       <input
         type="text"
         value={value}
         onChange={(e) => onChange(e.target.value)}
-        className="h-9 w-full rounded-lg border border-zinc-200 bg-white px-3 text-xs dark:border-zinc-700 dark:bg-zinc-950"
+        className="h-10 w-full rounded-xl border border-zinc-200/90 bg-white px-3.5 text-[13px] focus:border-indigo-500 focus:outline-none dark:border-zinc-700/80 dark:bg-[#0C0F14]"
       />
     </label>
   );

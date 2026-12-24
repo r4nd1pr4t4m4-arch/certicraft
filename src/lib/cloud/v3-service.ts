@@ -4,6 +4,7 @@ import {
   doc,
   getDoc,
   getDocs,
+  limit,
   query,
   runTransaction,
   setDoc,
@@ -531,22 +532,53 @@ export async function recordCertificateDownload(certCode: string): Promise<void>
 // 4. BRAND KIT (PRO & INSTANSI)
 // ============================================================================
 
+const SAFE_BRAND_IMAGE_DATA_URL_RE = /^data:image\/(png|jpe?g|webp|gif);base64,[A-Za-z0-9+/=]+$/i;
+const MAX_CLOUD_TEMPLATE_VERSION_LIMIT = 50;
+const MAX_CLOUD_VERSION_BYTES = 920_000;
+
+export function isSafeBrandAssetDataUrl(url: string | undefined | null): boolean {
+  if (!url || typeof url !== 'string') return false;
+  return SAFE_BRAND_IMAGE_DATA_URL_RE.test(url.trim());
+}
+
+function assertVerifiedUid(uid: string, actionLabel: string): void {
+  const current = auth.currentUser;
+  if (!current || current.uid !== uid) {
+    throw new Error('Sesi akun tidak valid atau telah berakhir. Silakan masuk kembali.');
+  }
+  if (!current.emailVerified) {
+    throw new Error(`Verifikasi email akun Anda terlebih dahulu sebelum ${actionLabel}.`);
+  }
+}
+
 export async function fetchMyBrandKit(uid: string): Promise<BrandKitRecord | null> {
+  if (!auth.currentUser || auth.currentUser.uid !== uid) return null;
   const kitId = `kit_${uid}`;
   try {
     const snap = await getDoc(doc(db, 'brandKits', kitId));
-    return snap.exists() ? (snap.data() as BrandKitRecord) : null;
+    if (!snap.exists()) return null;
+    const raw = snap.data() as BrandKitRecord;
+    return {
+      ...raw,
+      assets: Array.isArray(raw.assets)
+        ? raw.assets.filter((a) => Boolean(a?.id) && isSafeBrandAssetDataUrl(a?.dataUrl))
+        : [],
+    };
   } catch {
     return null;
   }
 }
 
 export async function saveBrandKit(kit: BrandKitRecord): Promise<BrandKitRecord> {
+  assertVerifiedUid(kit.ownerUid, 'menyimpan Brand Kit ke Cloud');
+  const safeAssets = Array.isArray(kit.assets)
+    ? kit.assets.filter((a) => Boolean(a?.id) && isSafeBrandAssetDataUrl(a?.dataUrl)).slice(0, 24)
+    : [];
   const clean: BrandKitRecord = stripUndefined({
     ...kit,
     id: `kit_${kit.ownerUid}`,
     orgName: kit.orgName.trim().slice(0, 160) || 'Instansi Saya',
-    assets: kit.assets.slice(0, 24),
+    assets: safeAssets,
     updatedAt: new Date().toISOString(),
   });
   try {
@@ -950,19 +982,25 @@ export async function listCloudTemplateVersions(
   uid: string,
   templateId: string
 ): Promise<TemplateVersionRecord[]> {
+  if (!auth.currentUser || auth.currentUser.uid !== uid) {
+    throw new Error('Sesi akun tidak valid. Silakan masuk kembali untuk memuat versi Cloud.');
+  }
+  const cleanTplId = templateId.replace(/[^a-zA-Z0-9_-]/g, '');
+  if (!cleanTplId) return [];
+  const path = `users/${uid}/templateVersions`;
   try {
-    const cleanTplId = templateId.replace(/[^a-zA-Z0-9_-]/g, '');
     const snap = await getDocs(
       query(
         collection(db, 'users', uid, 'templateVersions'),
-        where('templateId', '==', cleanTplId)
+        where('templateId', '==', cleanTplId),
+        limit(MAX_CLOUD_TEMPLATE_VERSION_LIMIT)
       )
     );
     return snap.docs
       .map((d) => d.data() as TemplateVersionRecord)
-      .sort((a, b) => b.createdAt.localeCompare(a.createdAt));
-  } catch {
-    return [];
+      .sort((a, b) => (b.createdAt || '').localeCompare(a.createdAt || ''));
+  } catch (err) {
+    handleFirestoreError(err, OperationType.LIST, path);
   }
 }
 
@@ -972,12 +1010,25 @@ export async function saveCloudTemplateVersion(params: {
   label: string;
   note?: string;
 }): Promise<TemplateVersionRecord> {
+  assertVerifiedUid(params.uid, 'menyimpan snapshot versi ke Cloud');
   const now = new Date().toISOString();
   const id = safeId('ver');
   const cleanTplId = params.template.id.replace(/[^a-zA-Z0-9_-]/g, '');
+  if (!cleanTplId) {
+    throw new Error('ID template tidak valid.');
+  }
   const elementCount = params.template.pages.reduce((acc, p) => acc + p.elements.length, 0);
 
-  const serialized = JSON.parse(JSON.stringify(params.template)) as Record<string, unknown>;
+  const jsonStr = JSON.stringify(params.template);
+  const estimatedBytes =
+    typeof TextEncoder !== 'undefined' ? new TextEncoder().encode(jsonStr).byteLength : jsonStr.length;
+  if (estimatedBytes > MAX_CLOUD_VERSION_BYTES) {
+    throw new Error(
+      'Ukuran data template terlalu besar untuk snapshot Cloud (maks ~900 KB). Simpan sebagai snapshot lokal saja.'
+    );
+  }
+
+  const serialized = JSON.parse(jsonStr) as Record<string, unknown>;
   const record: TemplateVersionRecord = stripUndefined({
     id,
     templateId: cleanTplId,
@@ -999,10 +1050,19 @@ export async function saveCloudTemplateVersion(params: {
 }
 
 export async function deleteCloudTemplateVersion(uid: string, versionId: string): Promise<void> {
+  assertVerifiedUid(uid, 'menghapus snapshot versi Cloud');
+  const cleanVersionId = versionId.replace(/[^a-zA-Z0-9_-]/g, '');
+  if (!cleanVersionId) {
+    throw new Error('ID snapshot versi tidak valid.');
+  }
   try {
-    await deleteDoc(doc(db, 'users', uid, 'templateVersions', versionId));
+    await deleteDoc(doc(db, 'users', uid, 'templateVersions', cleanVersionId));
   } catch (err) {
-    handleFirestoreError(err, OperationType.DELETE, `users/${uid}/templateVersions/${versionId}`);
+    handleFirestoreError(
+      err,
+      OperationType.DELETE,
+      `users/${uid}/templateVersions/${cleanVersionId}`
+    );
   }
 }
 

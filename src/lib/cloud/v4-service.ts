@@ -415,11 +415,22 @@ export async function fetchGoogleSheetCsv(url: string): Promise<{
   rowHint: number;
   fetchedAt: string;
 }> {
+  const currentUser = auth.currentUser;
+  if (!currentUser) {
+    throw new Error('Sesi login tidak ditemukan. Silakan masuk kembali.');
+  }
+  if (!currentUser.emailVerified) {
+    throw new Error('Verifikasi email akun Google Anda terlebih dahulu untuk mengimpor Google Sheets.');
+  }
+  const cleanUrl = url.trim();
+  if (!cleanUrl) {
+    throw new Error('Masukkan tautan Google Sheets yang valid terlebih dahulu.');
+  }
   const headers = await getBearerHeaders();
   const res = await fetch('/api/sheets/fetch-csv', {
     method: 'POST',
     headers,
-    body: JSON.stringify({ url: url.trim() }),
+    body: JSON.stringify({ url: cleanUrl }),
   });
   const data = (await res.json().catch(() => ({}))) as {
     csv?: string;
@@ -428,12 +439,23 @@ export async function fetchGoogleSheetCsv(url: string): Promise<{
     fetchedAt?: string;
     error?: string;
   };
+  if (res.status === 401) {
+    throw new Error(
+      data.error || 'Sesi login telah berakhir atau tidak valid. Silakan masuk ulang lalu coba lagi.'
+    );
+  }
+  if (res.status === 403) {
+    throw new Error(
+      data.error ||
+        'Akses ditolak. Pastikan akun memiliki paket Pro/Instansi aktif dan tautan Google Sheets dapat dilihat siapa saja.'
+    );
+  }
   if (!res.ok || typeof data.csv !== 'string') {
     throw new Error(data.error || 'Gagal mengambil data CSV dari Google Sheets.');
   }
   return {
     csv: data.csv,
-    sourceUrl: data.sourceUrl || url.trim(),
+    sourceUrl: data.sourceUrl || cleanUrl,
     rowHint: data.rowHint ?? 0,
     fetchedAt: data.fetchedAt || new Date().toISOString(),
   };

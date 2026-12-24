@@ -111,23 +111,23 @@ export const ManualPaymentPanel: React.FC<ManualPaymentPanelProps> = ({
   };
 
   return (
-    <div className="space-y-3">
+    <div className="space-y-3.5">
       {/* 1. Dropdown Pilih Tujuan Transfer Manual (Hanya Nama Bank / QRIS) */}
       <div className="space-y-1.5">
         <div className="flex items-center justify-between gap-2">
           <label
             htmlFor="manual-transfer-channel-select"
-            className="text-xs font-semibold text-slate-700 dark:text-slate-200"
+            className="text-[13px] font-semibold text-zinc-800 dark:text-zinc-200"
           >
             Pilih Tujuan Transfer Manual
           </label>
-          <span className="text-[11px] text-slate-500 dark:text-slate-400">
+          <span className="text-xs text-zinc-500 dark:text-zinc-400">
             {activeBanks.length} Bank{qrisAvailable ? ' · QRIS' : ''}
           </span>
         </div>
 
         {activeBanks.length === 0 && !qrisAvailable ? (
-          <div className="rounded-xl border border-amber-300 bg-amber-50 p-3 text-xs text-amber-800 dark:border-amber-700 dark:bg-amber-950/30 dark:text-amber-300">
+          <div className="rounded-xl border border-amber-300 bg-amber-50 p-3.5 text-xs text-amber-800 dark:border-amber-700 dark:bg-amber-950/30 dark:text-amber-300">
             Admin belum mengaktifkan rekening bank atau QRIS tujuan transfer manual.
           </div>
         ) : (
@@ -135,7 +135,7 @@ export const ManualPaymentPanel: React.FC<ManualPaymentPanelProps> = ({
             id="manual-transfer-channel-select"
             value={dropdownValue}
             onChange={(e) => handleSelectChange(e.target.value)}
-            className="h-10 w-full rounded-xl border border-slate-300 bg-white px-3 text-xs font-medium text-slate-900 outline-none transition-colors focus:border-indigo-500 focus:ring-2 focus:ring-indigo-500/20 dark:border-slate-700 dark:bg-slate-900 dark:text-slate-100"
+            className="h-10 w-full rounded-xl border border-zinc-300 bg-white px-3.5 text-[13px] font-medium text-zinc-900 outline-none transition-colors focus:border-indigo-500 focus:ring-2 focus:ring-indigo-500/20 dark:border-zinc-700 dark:bg-zinc-900 dark:text-zinc-100"
           >
             <option value="">-- Pilih Bank / QRIS Tujuan --</option>
             {activeBanks.map((bank) => (
@@ -152,7 +152,7 @@ export const ManualPaymentPanel: React.FC<ManualPaymentPanelProps> = ({
         )}
 
         {!selectedBank && !isQrisSelected && (activeBanks.length > 0 || qrisAvailable) && (
-          <p className="text-[11px] text-slate-500 dark:text-slate-400">
+          <p className="text-xs text-zinc-500 dark:text-zinc-400">
             Pilih bank atau QRIS tujuan di atas untuk melihat rincian rekening dan biaya transaksi
             yang dikenakan.
           </p>
@@ -427,23 +427,23 @@ export const ManualTransferExactConfirmModal: React.FC<ManualTransferExactConfir
 
   return (
     <div
-      className="fixed inset-0 z-[95] flex items-center justify-center bg-slate-950/70 p-4 backdrop-blur-xs"
+      className="fixed inset-0 z-[95] flex items-center justify-center bg-zinc-950/60 p-4 backdrop-blur-[3px] sm:p-6"
       onClick={() => !submitting && onCancel()}
     >
       <div
-        className="flex max-h-[92vh] w-full max-w-md flex-col overflow-hidden rounded-2xl border border-slate-200 bg-white shadow-2xl dark:border-slate-800 dark:bg-slate-900"
+        className="animate-modal-enter flex max-h-[90vh] w-full max-w-md flex-col overflow-hidden rounded-2xl border border-zinc-200/90 bg-white shadow-2xl shadow-zinc-950/20 dark:border-zinc-800 dark:bg-[#131720] dark:shadow-black/60"
         onClick={(e) => e.stopPropagation()}
       >
         {/* Header */}
-        <div className="flex items-start gap-3 border-b border-slate-200 px-5 py-4 dark:border-slate-800">
+        <div className="flex items-start gap-3.5 border-b border-zinc-200/80 px-5 py-4 sm:px-6 sm:py-5 dark:border-zinc-800">
           <div className="flex h-10 w-10 shrink-0 items-center justify-center rounded-xl bg-amber-100 text-amber-700 dark:bg-amber-950/70 dark:text-amber-400">
             <AlertTriangle className="h-5 w-5" />
           </div>
           <div className="min-w-0 flex-1">
-            <h3 className="text-sm font-bold leading-snug text-slate-900 dark:text-white">
+            <h3 className="text-[15px] font-bold leading-snug text-zinc-900 dark:text-zinc-50">
               Wajib Transfer Sama Persis Hingga Digit Terakhir
             </h3>
-            <p className="mt-0.5 text-[11px] text-slate-500 dark:text-slate-400">
+            <p className="mt-1 text-xs leading-relaxed text-zinc-500 dark:text-zinc-400">
               Mohon periksa ketentuan pembayaran Transfer Manual sebelum pesanan dibuat.
             </p>
           </div>
@@ -451,7 +451,7 @@ export const ManualTransferExactConfirmModal: React.FC<ManualTransferExactConfir
             type="button"
             disabled={submitting}
             onClick={onCancel}
-            className="rounded-lg p-1 text-slate-400 hover:bg-slate-100 hover:text-slate-700 disabled:opacity-40 dark:hover:bg-slate-800 dark:hover:text-slate-200"
+            className="flex h-8 w-8 shrink-0 items-center justify-center rounded-xl text-zinc-400 transition-colors hover:bg-zinc-100 hover:text-zinc-700 disabled:opacity-40 dark:hover:bg-zinc-800 dark:hover:text-zinc-200"
             aria-label="Tutup konfirmasi"
           >
             <X className="h-4 w-4" />
@@ -523,12 +523,12 @@ export const ManualTransferExactConfirmModal: React.FC<ManualTransferExactConfir
         </div>
 
         {/* Footer */}
-        <div className="flex items-center justify-end gap-2 border-t border-slate-200 bg-slate-50 px-5 py-3.5 dark:border-slate-800 dark:bg-slate-900/60">
+        <div className="flex items-center justify-end gap-2.5 border-t border-zinc-200/80 bg-zinc-50/80 px-5 py-4 sm:px-6 dark:border-zinc-800 dark:bg-zinc-900/50">
           <button
             type="button"
             disabled={submitting}
             onClick={onCancel}
-            className="h-9 rounded-lg border border-slate-300 bg-white px-4 text-xs font-semibold text-slate-700 hover:bg-slate-50 disabled:opacity-50 dark:border-slate-700 dark:bg-slate-800 dark:text-slate-200 dark:hover:bg-slate-700"
+            className="h-10 rounded-xl border border-zinc-300 bg-white px-4 text-[13px] font-semibold text-zinc-700 transition-colors hover:bg-zinc-50 disabled:opacity-50 dark:border-zinc-700 dark:bg-zinc-800 dark:text-zinc-200 dark:hover:bg-zinc-700"
           >
             Batal
           </button>
@@ -536,12 +536,12 @@ export const ManualTransferExactConfirmModal: React.FC<ManualTransferExactConfir
             type="button"
             disabled={submitting}
             onClick={onConfirm}
-            className="inline-flex h-9 items-center gap-1.5 rounded-lg bg-indigo-600 px-4 text-xs font-semibold text-white hover:bg-indigo-700 disabled:opacity-50"
+            className="inline-flex h-10 items-center gap-1.5 rounded-xl bg-indigo-600 px-4 text-[13px] font-semibold text-white transition-colors hover:bg-indigo-700 disabled:opacity-50"
           >
             {submitting ? (
-              <Loader2 className="h-3.5 w-3.5 animate-spin" />
+              <Loader2 className="h-4 w-4 animate-spin" />
             ) : (
-              <ArrowRight className="h-3.5 w-3.5" />
+              <ArrowRight className="h-4 w-4" />
             )}
             <span>{submitting ? 'Membuat Pesanan...' : 'Lanjut Buat Pesanan'}</span>
           </button>
@@ -671,20 +671,20 @@ export const PaymentGuideAndProofModal: React.FC<PaymentGuideAndProofModalProps>
 
   return (
     <div
-      className="fixed inset-0 z-[95] flex items-center justify-center bg-slate-950/75 p-4 backdrop-blur-xs"
+      className="fixed inset-0 z-[95] flex items-center justify-center bg-zinc-950/60 p-4 backdrop-blur-[3px] sm:p-6"
       onClick={() => !saving && onClose()}
     >
       <div
-        className="flex max-h-[92vh] w-full max-w-xl flex-col overflow-hidden rounded-2xl border border-slate-200 bg-white shadow-2xl dark:border-slate-800 dark:bg-slate-900"
+        className="animate-modal-enter flex max-h-[90vh] w-full max-w-xl flex-col overflow-hidden rounded-2xl border border-zinc-200/90 bg-white shadow-2xl shadow-zinc-950/20 dark:border-zinc-800 dark:bg-[#131720] dark:shadow-black/60"
         onClick={(e) => e.stopPropagation()}
       >
         {/* Header */}
-        <div className="flex items-start justify-between gap-3 border-b border-slate-200 px-5 py-4 dark:border-slate-800">
+        <div className="flex items-start justify-between gap-3 border-b border-zinc-200/80 px-5 py-4 sm:px-6 sm:py-5 dark:border-zinc-800">
           <div className="min-w-0">
-            <h3 className="truncate text-sm font-bold text-slate-900 dark:text-white">
+            <h3 className="truncate text-base font-bold text-zinc-900 dark:text-zinc-50">
               Panduan Bayar &amp; Unggah Bukti Transfer
             </h3>
-            <p className="mt-0.5 truncate text-[11px] text-slate-500 dark:text-slate-400">
+            <p className="mt-1 truncate text-xs text-zinc-500 dark:text-zinc-400">
               {getOrderKindTitle(order)} · <span className="font-mono">{order.id}</span>
             </p>
           </div>
@@ -692,14 +692,14 @@ export const PaymentGuideAndProofModal: React.FC<PaymentGuideAndProofModalProps>
             type="button"
             disabled={saving}
             onClick={onClose}
-            className="rounded-lg p-1.5 text-slate-500 hover:bg-slate-100 disabled:opacity-40 dark:hover:bg-slate-800"
+            className="flex h-8 w-8 shrink-0 items-center justify-center rounded-xl text-zinc-500 transition-colors hover:bg-zinc-100 disabled:opacity-40 dark:hover:bg-zinc-800"
           >
             <X className="h-4 w-4" />
           </button>
         </div>
 
         {/* Body */}
-        <div className="space-y-4 overflow-y-auto px-5 py-4 text-xs">
+        <div className="space-y-4 overflow-y-auto px-5 py-5 text-xs sm:px-6">
           {/* Zona 1: Nominal Exact + Rincian Tujuan Pembayaran */}
           <div className="rounded-xl border border-indigo-200 bg-indigo-50/50 p-4 dark:border-indigo-900/60 dark:bg-indigo-950/25">
             <div className="flex flex-wrap items-center justify-between gap-2">
@@ -1001,12 +1001,12 @@ export const PaymentGuideAndProofModal: React.FC<PaymentGuideAndProofModalProps>
         </div>
 
         {/* Footer */}
-        <div className="flex items-center justify-end gap-2 border-t border-slate-200 bg-slate-50 px-5 py-3.5 dark:border-slate-800 dark:bg-slate-900/60">
+        <div className="flex items-center justify-end gap-2.5 border-t border-zinc-200/80 bg-zinc-50/80 px-5 py-4 sm:px-6 dark:border-zinc-800 dark:bg-zinc-900/50">
           <button
             type="button"
             disabled={saving}
             onClick={onClose}
-            className="h-9 rounded-lg border border-slate-300 bg-white px-3.5 text-xs font-semibold text-slate-700 hover:bg-slate-50 disabled:opacity-50 dark:border-slate-700 dark:bg-slate-800 dark:text-slate-200"
+            className="h-10 rounded-xl border border-zinc-300 bg-white px-4 text-[13px] font-semibold text-zinc-700 transition-colors hover:bg-zinc-50 disabled:opacity-50 dark:border-zinc-700 dark:bg-zinc-800 dark:text-zinc-200"
           >
             Tutup
           </button>
@@ -1015,12 +1015,12 @@ export const PaymentGuideAndProofModal: React.FC<PaymentGuideAndProofModalProps>
               type="button"
               disabled={saving || compressing || !proofUrl}
               onClick={handleSave}
-              className="inline-flex h-9 items-center gap-1.5 rounded-lg bg-indigo-600 px-4 text-xs font-semibold text-white hover:bg-indigo-700 disabled:opacity-50"
+              className="inline-flex h-10 items-center gap-1.5 rounded-xl bg-indigo-600 px-4 text-[13px] font-semibold text-white transition-colors hover:bg-indigo-700 disabled:opacity-50"
             >
               {saving ? (
-                <Loader2 className="h-3.5 w-3.5 animate-spin" />
+                <Loader2 className="h-4 w-4 animate-spin" />
               ) : (
-                <Upload className="h-3.5 w-3.5" />
+                <Upload className="h-4 w-4" />
               )}
               <span>
                 {saving
@@ -1105,23 +1105,23 @@ export const PaymentProofLightboxModal: React.FC<PaymentProofLightboxModalProps>
 
   return (
     <div
-      className="fixed inset-0 z-[95] flex items-center justify-center bg-slate-950/75 p-4 backdrop-blur-xs"
+      className="fixed inset-0 z-[95] flex items-center justify-center bg-zinc-950/60 p-4 backdrop-blur-[3px] sm:p-6"
       onClick={onClose}
     >
       <div
-        className="flex max-h-[92vh] w-full max-w-2xl flex-col overflow-hidden rounded-2xl border border-slate-200 bg-white shadow-2xl dark:border-slate-700 dark:bg-slate-900"
+        className="animate-modal-enter flex max-h-[90vh] w-full max-w-2xl flex-col overflow-hidden rounded-2xl border border-zinc-200/90 bg-white shadow-2xl shadow-zinc-950/20 dark:border-zinc-800 dark:bg-[#131720] dark:shadow-black/60"
         onClick={(e) => e.stopPropagation()}
       >
-        <div className="flex items-center justify-between gap-3 border-b border-slate-200 px-5 py-3.5 dark:border-slate-800">
+        <div className="flex items-center justify-between gap-3 border-b border-zinc-200/80 px-5 py-4 sm:px-6 dark:border-zinc-800">
           <div className="min-w-0">
-            <h3 className="truncate text-sm font-bold text-slate-900 dark:text-white">
+            <h3 className="truncate text-base font-bold text-zinc-900 dark:text-zinc-50">
               Bukti Transfer — Pesanan #{order.id.slice(-8)}
             </h3>
-            <p className="truncate text-[11px] text-slate-500 dark:text-slate-400">
+            <p className="mt-0.5 truncate text-xs text-zinc-500 dark:text-zinc-400">
               {order.userName || order.userEmail} ({order.userEmail})
             </p>
           </div>
-          <div className="flex shrink-0 items-center gap-1.5">
+          <div className="flex shrink-0 items-center gap-2">
             {order.paymentProofDataUrl && (
               <button
                 type="button"
@@ -1131,7 +1131,7 @@ export const PaymentProofLightboxModal: React.FC<PaymentProofLightboxModalProps>
                     order.paymentProofFileName || `bukti-${order.id.slice(-8)}.jpg`
                   )
                 }
-                className="inline-flex items-center gap-1 rounded-lg bg-slate-100 px-2.5 py-1.5 text-xs font-semibold text-slate-700 hover:bg-slate-200 dark:bg-slate-800 dark:text-slate-200 dark:hover:bg-slate-700"
+                className="inline-flex h-9 items-center gap-1.5 rounded-xl border border-zinc-200 bg-zinc-50 px-3 text-xs font-semibold text-zinc-700 transition-colors hover:bg-zinc-100 dark:border-zinc-700 dark:bg-zinc-800 dark:text-zinc-200 dark:hover:bg-zinc-700"
               >
                 <Download className="h-3.5 w-3.5" />
                 Unduh
@@ -1140,7 +1140,7 @@ export const PaymentProofLightboxModal: React.FC<PaymentProofLightboxModalProps>
             <button
               type="button"
               onClick={onClose}
-              className="rounded-lg p-1.5 text-slate-500 hover:bg-slate-100 dark:hover:bg-slate-800"
+              className="flex h-9 w-9 items-center justify-center rounded-xl text-zinc-500 transition-colors hover:bg-zinc-100 dark:hover:bg-zinc-800"
             >
               <X className="h-4 w-4" />
             </button>

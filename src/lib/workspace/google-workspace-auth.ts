@@ -13,8 +13,6 @@ export const WORKSPACE_SCOPES = [
   'https://www.googleapis.com/auth/gmail.send',
 ] as const;
 
-export type WorkspaceScope = (typeof WORKSPACE_SCOPES)[number];
-
 export class WorkspaceAuthError extends Error {
   status: number;
   constructor(message: string, status = 401) {
@@ -58,10 +56,6 @@ export function getWorkspaceAuthSnapshot(): WorkspaceAuthSnapshot {
 
 export function getWorkspaceAccessToken(): string | null {
   return snapshot.accessToken;
-}
-
-export function hasWorkspaceAccessToken(): boolean {
-  return Boolean(snapshot.accessToken);
 }
 
 export function clearWorkspaceAccessToken(): void {

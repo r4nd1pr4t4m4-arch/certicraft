@@ -9,7 +9,7 @@ import {
   setDoc,
   updateDoc,
 } from 'firebase/firestore';
-import { db, handleFirestoreError, OperationType } from '@/src/firebase';
+import { auth, db, handleFirestoreError, OperationType } from '@/src/firebase';
 import type {
   CustomBackgroundMimeType,
   CustomBackgroundRecord,
@@ -160,7 +160,31 @@ export function sanitizeBackgroundName(rawName: string): string {
   return (collapsed || 'Background Kustom').slice(0, 120);
 }
 
+const SAFE_BG_DATA_URL_RE = /^data:image\/(png|jpe?g|webp);base64,[A-Za-z0-9+/=]+$/i;
+
+export function isSafeCustomBackgroundDataUrl(url: string | undefined | null): boolean {
+  if (!url || typeof url !== 'string') return false;
+  return SAFE_BG_DATA_URL_RE.test(url.trim());
+}
+
+function assertSignedInOwner(uid: string): void {
+  const current = auth.currentUser;
+  if (!current || current.uid !== uid) {
+    throw new Error('Sesi login tidak valid atau telah berakhir. Silakan masuk kembali.');
+  }
+}
+
+function assertVerifiedOwner(uid: string): void {
+  assertSignedInOwner(uid);
+  if (!auth.currentUser?.emailVerified) {
+    throw new Error(
+      'Verifikasi email akun Anda terlebih dahulu sebelum menyimpan atau mengubah background di Cloud.'
+    );
+  }
+}
+
 export async function listCustomBackgrounds(uid: string): Promise<CustomBackgroundRecord[]> {
+  assertSignedInOwner(uid);
   const path = `users/${uid}/customBackgrounds`;
   try {
     const q = query(
@@ -169,7 +193,9 @@ export async function listCustomBackgrounds(uid: string): Promise<CustomBackgrou
       limit(MAX_CUSTOM_BG_QUERY_LIMIT)
     );
     const snap = await getDocs(q);
-    return snap.docs.map((d) => d.data() as CustomBackgroundRecord);
+    return snap.docs
+      .map((d) => d.data() as CustomBackgroundRecord)
+      .filter((item) => Boolean(item?.id) && isSafeCustomBackgroundDataUrl(item?.dataUrl));
   } catch (err) {
     handleFirestoreError(err, OperationType.LIST, path);
   }
@@ -197,6 +223,8 @@ export async function saveCustomBackgroundToCloud(params: {
     pricing,
     currentUsageBytes,
   } = params;
+
+  assertVerifiedOwner(uid);
 
   const isExpiredPaid = Boolean(
     subscription && subscription.tier !== 'free' && !isPaidSubscriptionActive(subscription)
@@ -254,11 +282,15 @@ export async function renameCustomBackground(
   bgId: string,
   rawName: string
 ): Promise<string> {
+  assertVerifiedOwner(uid);
   const nextName = rawName.trim().replace(/\s+/g, ' ').slice(0, 120);
   if (!nextName) {
     throw new Error('Nama background tidak boleh kosong.');
   }
   const cleanId = bgId.replace(/[^a-zA-Z0-9_-]/g, '');
+  if (!cleanId) {
+    throw new Error('ID background tidak valid.');
+  }
   const now = new Date().toISOString();
   const docPath = `users/${uid}/customBackgrounds/${cleanId}`;
   try {
@@ -276,7 +308,11 @@ export async function deleteCustomBackground(
   uid: string,
   bgId: string
 ): Promise<{ totalUsageBytes: number }> {
+  assertVerifiedOwner(uid);
   const cleanId = bgId.replace(/[^a-zA-Z0-9_-]/g, '');
+  if (!cleanId) {
+    throw new Error('ID background tidak valid.');
+  }
   const docPath = `users/${uid}/customBackgrounds/${cleanId}`;
   try {
     await deleteDoc(doc(db, 'users', uid, 'customBackgrounds', cleanId));

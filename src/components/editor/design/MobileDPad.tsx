@@ -10,7 +10,12 @@ import {
 import { useEditorStore } from '@/src/store/useEditorStore';
 
 export function MobileDPad() {
-  const { template, activePageIndex, selectedIds, nudgeSelected, updateElement } = useEditorStore();
+  const template = useEditorStore((s) => s.template);
+  const activePageIndex = useEditorStore((s) => s.activePageIndex);
+  const selectedIds = useEditorStore((s) => s.selectedIds);
+  const nudgeSelected = useEditorStore((s) => s.nudgeSelected);
+  const updateElement = useEditorStore((s) => s.updateElement);
+
   const [step, setStep] = useState<1 | 5>(1);
 
   if (!template || selectedIds.length === 0) return null;
@@ -24,6 +29,7 @@ export function MobileDPad() {
         <button
           type="button"
           onClick={() => setStep(step === 1 ? 5 : 1)}
+          aria-label={`Langkah geser ${step} piksel, klik untuk mengubah`}
           className="h-9 rounded-lg border border-zinc-200 bg-zinc-50 px-2.5 font-mono text-xs font-semibold text-zinc-700 tabular-nums dark:border-zinc-700 dark:bg-zinc-800 dark:text-zinc-200"
           title="Ubah langkah geser halus"
         >
@@ -32,6 +38,8 @@ export function MobileDPad() {
 
         <button
           type="button"
+          aria-pressed={Boolean(primary.locked)}
+          aria-label={primary.locked ? 'Buka kunci layer' : 'Kunci layer'}
           onClick={() => updateElement(primary.id, { locked: !primary.locked })}
           className={`flex h-9 w-9 items-center justify-center rounded-lg border transition-colors ${
             primary.locked

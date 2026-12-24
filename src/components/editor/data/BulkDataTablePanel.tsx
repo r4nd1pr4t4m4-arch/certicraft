@@ -1,5 +1,15 @@
-import { useMemo, useState } from 'react';
-import { Search, AlertTriangle, Trash2, Eye, UserPlus, CheckCircle2, Sparkles } from 'lucide-react';
+import { useEffect, useMemo, useState } from 'react';
+import {
+  Search,
+  AlertTriangle,
+  Trash2,
+  Eye,
+  UserPlus,
+  CheckCircle2,
+  Type,
+  ChevronLeft,
+  ChevronRight,
+} from 'lucide-react';
 import { useEditorStore } from '@/src/store/useEditorStore';
 import { useSessionStore } from '@/src/store/useSessionStore';
 import { useUiStore } from '@/src/store/useThemeStore';
@@ -11,21 +21,24 @@ import {
 } from '@/src/lib/excel/validator';
 import { isLikelyNameKey, normalizeIndonesianName } from '@/src/lib/utils/indonesian-name';
 
+const ROWS_PER_PAGE = 50;
+
 export function BulkDataTablePanel() {
-  const { template } = useEditorStore();
-  const {
-    bulkRows,
-    bulkPhotoMap,
-    previewIndex,
-    setPreviewIndex,
-    addBulkRow,
-    updateBulkCell,
-    deleteBulkRow,
-  } = useSessionStore();
-  const { toast } = useUiStore();
+  const template = useEditorStore((s) => s.template);
+  const bulkRows = useSessionStore((s) => s.bulkRows);
+  const bulkPhotoMap = useSessionStore((s) => s.bulkPhotoMap);
+  const previewIndex = useSessionStore((s) => s.previewIndex);
+  const setPreviewIndex = useSessionStore((s) => s.setPreviewIndex);
+  const addBulkRow = useSessionStore((s) => s.addBulkRow);
+  const updateBulkCell = useSessionStore((s) => s.updateBulkCell);
+  const updateBulkCellsBatch = useSessionStore((s) => s.updateBulkCellsBatch);
+  const deleteBulkRow = useSessionStore((s) => s.deleteBulkRow);
+  const toast = useUiStore((s) => s.toast);
 
   const [query, setQuery] = useState('');
   const [onlyIssues, setOnlyIssues] = useState(false);
+  const [page, setPage] = useState(0);
+  const [confirmDeleteRowId, setConfirmDeleteRowId] = useState<string | null>(null);
 
   const activeKeys = useMemo(
     () => (template ? getActiveVariableKeys(template) : new Set<string>()),
@@ -47,17 +60,40 @@ export function BulkDataTablePanel() {
     return set;
   }, [template, bulkRows, bulkPhotoMap]);
 
+  // Prevent stuck "Perlu Cek" filter when all issues are resolved
+  useEffect(() => {
+    if (onlyIssues && issueRowIds.size === 0) {
+      setOnlyIssues(false);
+    }
+  }, [onlyIssues, issueRowIds.size]);
+
+  const indexedRows = useMemo(() => {
+    const q = query.trim().toLowerCase();
+    return bulkRows
+      .map((row, idx) => ({ row, idx }))
+      .filter(({ row }) => {
+        if (onlyIssues && !issueRowIds.has(row.rowId)) return false;
+        if (!q) return true;
+        return Object.values(row.values).some((val) => val.toLowerCase().includes(q));
+      });
+  }, [bulkRows, onlyIssues, issueRowIds, query]);
+
+  // Reset pagination on filter/search change
+  useEffect(() => {
+    setPage(0);
+  }, [query, onlyIssues]);
+
+  const totalPages = Math.max(1, Math.ceil(indexedRows.length / ROWS_PER_PAGE));
+
+  useEffect(() => {
+    if (page >= totalPages) {
+      setPage(Math.max(0, totalPages - 1));
+    }
+  }, [page, totalPages]);
+
   if (!template || bulkRows.length === 0) return null;
 
-  const q = query.trim().toLowerCase();
-
-  const indexedRows = bulkRows
-    .map((row, idx) => ({ row, idx }))
-    .filter(({ row }) => {
-      if (onlyIssues && !issueRowIds.has(row.rowId)) return false;
-      if (!q) return true;
-      return Object.values(row.values).some((val) => val.toLowerCase().includes(q));
-    });
+  const pagedRows = indexedRows.slice(page * ROWS_PER_PAGE, (page + 1) * ROWS_PER_PAGE);
 
   const handleAddRow = () => {
     const initial: Record<string, string> = {};
@@ -65,6 +101,11 @@ export function BulkDataTablePanel() {
       initial[v.key] = '';
     }
     addBulkRow(initial);
+    // Jump to last page if unfiltered so the new row is visible
+    if (!query.trim() && !onlyIssues) {
+      const nextTotalPages = Math.max(1, Math.ceil((bulkRows.length + 1) / ROWS_PER_PAGE));
+      setPage(nextTotalPages - 1);
+    }
   };
 
   const handleNormalizeIndonesianNames = () => {
@@ -73,21 +114,25 @@ export function BulkDataTablePanel() {
       nameCols.length > 0 ? nameCols : recipientVars.filter((v) => v.type === 'text').slice(0, 1);
     if (targetCols.length === 0) return;
 
-    let changedCount = 0;
+    const updates: Array<{ rowId: string; variableKey: string; value: string }> = [];
     for (const row of bulkRows) {
       for (const col of targetCols) {
         const current = row.values[col.key] ?? '';
         if (!current.trim()) continue;
         const normalized = normalizeIndonesianName(current);
         if (normalized !== current) {
-          updateBulkCell(row.rowId, col.key, normalized);
-          changedCount += 1;
+          updates.push({ rowId: row.rowId, variableKey: col.key, value: normalized });
         }
       }
     }
+
+    if (updates.length > 0) {
+      updateBulkCellsBatch(updates);
+    }
+
     toast(
-      changedCount > 0
-        ? `${changedCount} nama & gelar Indonesia berhasil dirapikan sesuai kaidah EYD.`
+      updates.length > 0
+        ? `${updates.length} nama & gelar Indonesia berhasil dirapikan sesuai kaidah EYD.`
         : 'Seluruh nama & gelar peserta sudah rapi.',
       'success'
     );
@@ -103,8 +148,9 @@ export function BulkDataTablePanel() {
           {issueRowIds.size > 0 && (
             <button
               type="button"
+              aria-pressed={onlyIssues}
               onClick={() => setOnlyIssues((v) => !v)}
-              className={`inline-flex h-7 items-center gap-1 rounded-md border px-2 text-[11px] font-medium transition-colors whitespace-nowrap ${
+              className={`inline-flex h-8 items-center gap-1 rounded-md border px-2 text-[11px] font-medium transition-colors whitespace-nowrap ${
                 onlyIssues
                   ? 'border-amber-500 bg-amber-50 text-amber-800 dark:bg-amber-950/50 dark:text-amber-200'
                   : 'border-zinc-200 text-zinc-600 hover:bg-zinc-50 dark:border-zinc-700 dark:text-zinc-300'
@@ -118,16 +164,16 @@ export function BulkDataTablePanel() {
             type="button"
             onClick={handleNormalizeIndonesianNames}
             title="Rapikan kapitalisasi nama & gelar akademik Indonesia (Dr., Prof., S.Kom., M.T., Sp.A., dll.)"
-            className="inline-flex h-7 items-center gap-1 rounded-md border border-emerald-200 bg-emerald-50 px-2 text-[11px] font-semibold text-emerald-700 transition-colors hover:bg-emerald-100 whitespace-nowrap dark:border-emerald-900/60 dark:bg-emerald-950/50 dark:text-emerald-300"
+            className="inline-flex h-8 items-center gap-1 rounded-md border border-emerald-200 bg-emerald-50 px-2 text-[11px] font-semibold text-emerald-700 transition-colors hover:bg-emerald-100 whitespace-nowrap dark:border-emerald-900/60 dark:bg-emerald-950/50 dark:text-emerald-300"
           >
-            <Sparkles className="h-3 w-3" />
+            <Type className="h-3 w-3" />
             <span>Rapikan Nama &amp; Gelar</span>
           </button>
           <button
             type="button"
             onClick={handleAddRow}
             title="Tambah baris peserta manual"
-            className="inline-flex h-7 items-center gap-1 rounded-md border border-indigo-200 bg-indigo-50 px-2 text-[11px] font-semibold text-indigo-700 transition-colors hover:bg-indigo-100 whitespace-nowrap dark:border-indigo-900 dark:bg-indigo-950/60 dark:text-indigo-300"
+            className="inline-flex h-8 items-center gap-1 rounded-md border border-indigo-200 bg-indigo-50 px-2 text-[11px] font-semibold text-indigo-700 transition-colors hover:bg-indigo-100 whitespace-nowrap dark:border-indigo-900 dark:bg-indigo-950/60 dark:text-indigo-300"
           >
             <UserPlus className="h-3 w-3" />
             <span>Tambah</span>
@@ -140,6 +186,7 @@ export function BulkDataTablePanel() {
         <Search className="pointer-events-none absolute top-1/2 left-2.5 h-3.5 w-3.5 -translate-y-1/2 text-zinc-400" />
         <input
           type="search"
+          aria-label="Cari peserta berdasarkan nama, nomor sertifikat, atau nama foto"
           value={query}
           onChange={(e) => setQuery(e.target.value)}
           placeholder="Cari nama, nomor sertifikat, atau nama foto..."
@@ -158,23 +205,38 @@ export function BulkDataTablePanel() {
                   {col.displayLabel}
                 </th>
               ))}
-              <th className="w-14 px-2 py-1.5 text-right font-medium">Aksi</th>
+              <th className="w-20 px-2 py-1.5 text-right font-medium">Aksi</th>
             </tr>
           </thead>
           <tbody className="divide-y divide-zinc-200 dark:divide-zinc-800">
-            {indexedRows.length === 0 ? (
+            {pagedRows.length === 0 ? (
               <tr>
                 <td
                   colSpan={recipientVars.length + 2}
                   className="py-6 text-center text-xs text-zinc-500"
                 >
-                  Tidak ada peserta cocok dengan pencarian.
+                  <div className="flex flex-col items-center gap-2">
+                    <span>Tidak ada peserta cocok dengan filter pencarian.</span>
+                    {(query.trim() || onlyIssues) && (
+                      <button
+                        type="button"
+                        onClick={() => {
+                          setQuery('');
+                          setOnlyIssues(false);
+                        }}
+                        className="rounded-md border border-zinc-200 bg-white px-2.5 py-1 text-[11px] font-semibold text-indigo-600 hover:bg-zinc-50 dark:border-zinc-700 dark:bg-zinc-900 dark:text-indigo-400"
+                      >
+                        Reset Filter
+                      </button>
+                    )}
+                  </div>
                 </td>
               </tr>
             ) : (
-              indexedRows.map(({ row, idx }) => {
+              pagedRows.map(({ row, idx }) => {
                 const isSelected = idx === previewIndex;
                 const hasIssue = issueRowIds.has(row.rowId);
+                const isConfirmingDelete = confirmDeleteRowId === row.rowId;
                 return (
                   <tr
                     key={row.rowId}
@@ -207,6 +269,7 @@ export function BulkDataTablePanel() {
                           <div className="relative flex items-center">
                             <input
                               type="text"
+                              aria-label={`${col.displayLabel} peserta #${idx + 1}`}
                               value={val}
                               onClick={(e) => {
                                 e.stopPropagation();
@@ -241,30 +304,57 @@ export function BulkDataTablePanel() {
                       );
                     })}
                     <td className="px-2 py-1 text-right">
-                      <div className="inline-flex items-center gap-0.5">
-                        <button
-                          type="button"
-                          onClick={(e) => {
-                            e.stopPropagation();
-                            setPreviewIndex(idx);
-                          }}
-                          title="Lihat pratinjau"
-                          className="rounded p-1 text-zinc-400 hover:text-indigo-600"
+                      {isConfirmingDelete ? (
+                        <div
+                          className="inline-flex items-center gap-1"
+                          onClick={(e) => e.stopPropagation()}
                         >
-                          <Eye className="h-3.5 w-3.5" />
-                        </button>
-                        <button
-                          type="button"
-                          onClick={(e) => {
-                            e.stopPropagation();
-                            deleteBulkRow(row.rowId);
-                          }}
-                          title="Hapus baris"
-                          className="rounded p-1 text-zinc-400 hover:text-red-600"
-                        >
-                          <Trash2 className="h-3.5 w-3.5" />
-                        </button>
-                      </div>
+                          <button
+                            type="button"
+                            onClick={() => {
+                              deleteBulkRow(row.rowId);
+                              setConfirmDeleteRowId(null);
+                            }}
+                            className="rounded bg-red-600 px-1.5 py-0.5 text-[10px] font-semibold text-white hover:bg-red-700"
+                          >
+                            Hapus
+                          </button>
+                          <button
+                            type="button"
+                            onClick={() => setConfirmDeleteRowId(null)}
+                            className="rounded border border-zinc-200 px-1.5 py-0.5 text-[10px] text-zinc-600 dark:border-zinc-700 dark:text-zinc-300"
+                          >
+                            Batal
+                          </button>
+                        </div>
+                      ) : (
+                        <div className="inline-flex items-center gap-0.5">
+                          <button
+                            type="button"
+                            onClick={(e) => {
+                              e.stopPropagation();
+                              setPreviewIndex(idx);
+                            }}
+                            title="Lihat pratinjau"
+                            aria-label={`Lihat pratinjau peserta #${idx + 1}`}
+                            className="rounded p-1.5 text-zinc-400 hover:text-indigo-600"
+                          >
+                            <Eye className="h-3.5 w-3.5" />
+                          </button>
+                          <button
+                            type="button"
+                            onClick={(e) => {
+                              e.stopPropagation();
+                              setConfirmDeleteRowId(row.rowId);
+                            }}
+                            title="Hapus baris"
+                            aria-label={`Hapus peserta #${idx + 1}`}
+                            className="rounded p-1.5 text-zinc-400 hover:text-red-600"
+                          >
+                            <Trash2 className="h-3.5 w-3.5" />
+                          </button>
+                        </div>
+                      )}
                     </td>
                   </tr>
                 );
@@ -273,6 +363,40 @@ export function BulkDataTablePanel() {
           </tbody>
         </table>
       </div>
+
+      {/* Pagination Bar for Large Batches */}
+      {totalPages > 1 && (
+        <div className="mt-2 flex items-center justify-between gap-2 text-[11px] text-zinc-500 tabular-nums dark:text-zinc-400">
+          <span>
+            Menampilkan {page * ROWS_PER_PAGE + 1}–
+            {Math.min((page + 1) * ROWS_PER_PAGE, indexedRows.length)} dari {indexedRows.length}{' '}
+            peserta
+          </span>
+          <div className="flex items-center gap-1">
+            <button
+              type="button"
+              disabled={page <= 0}
+              onClick={() => setPage((p) => Math.max(0, p - 1))}
+              aria-label="Halaman tabel sebelumnya"
+              className="inline-flex h-7 w-7 items-center justify-center rounded border border-zinc-200 bg-white text-zinc-700 hover:bg-zinc-50 disabled:opacity-40 dark:border-zinc-700 dark:bg-zinc-950 dark:text-zinc-300"
+            >
+              <ChevronLeft className="h-3.5 w-3.5" />
+            </button>
+            <span className="px-1.5 font-mono">
+              {page + 1}/{totalPages}
+            </span>
+            <button
+              type="button"
+              disabled={page >= totalPages - 1}
+              onClick={() => setPage((p) => Math.min(totalPages - 1, p + 1))}
+              aria-label="Halaman tabel berikutnya"
+              className="inline-flex h-7 w-7 items-center justify-center rounded border border-zinc-200 bg-white text-zinc-700 hover:bg-zinc-50 disabled:opacity-40 dark:border-zinc-700 dark:bg-zinc-950 dark:text-zinc-300"
+            >
+              <ChevronRight className="h-3.5 w-3.5" />
+            </button>
+          </div>
+        </div>
+      )}
     </div>
   );
 }

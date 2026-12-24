@@ -4,7 +4,8 @@ const SUPPORTED_IMAGE_EXTS = new Set(['jpg', 'jpeg', 'png', 'webp']);
 const MAX_PHOTO_DIMENSION = 1200;
 const SKIP_OPTIMIZE_MAX_BYTES = 350 * 1024; // 350 KB
 const MAX_ZIP_IMAGE_ENTRIES = 2000;
-const MAX_SINGLE_PHOTO_BYTES = 50 * 1024 * 1024; // 50 MB per foto
+const MAX_ZIP_ARCHIVE_BYTES = 150 * 1024 * 1024; // 150 MB per arsip ZIP
+const MAX_SINGLE_PHOTO_BYTES = 25 * 1024 * 1024; // 25 MB per foto
 
 export interface ExtractedPhotoEntry {
   filename: string; // display filename (possibly renamed if subfolder duplicate)
@@ -105,6 +106,9 @@ export async function optimizeParticipantPhotoBlob(
   rawBlob: Blob,
   filename: string
 ): Promise<Blob> {
+  if (rawBlob.size === 0 || rawBlob.size > MAX_SINGLE_PHOTO_BYTES) {
+    throw new Error('Ukuran file foto melebihi batas aman 25 MB atau berkas kosong.');
+  }
   const ext = getFileExtension(filename);
   const typedBlob =
     rawBlob.type && rawBlob.type.startsWith('image/')
@@ -165,6 +169,9 @@ export async function extractPhotosFromZip(
   zipFile: File,
   onProgress?: (processed: number, total: number, currentName: string) => void
 ): Promise<ZipPhotoExtractionResult> {
+  if (zipFile.size > MAX_ZIP_ARCHIVE_BYTES) {
+    throw new Error('Ukuran arsip ZIP melebihi batas aman 150 MB. Pecah foto menjadi beberapa arsip lebih kecil.');
+  }
   const zip = await JSZip.loadAsync(zipFile);
 
   const imageZipEntries: Array<{ path: string; obj: JSZip.JSZipObject }> = [];

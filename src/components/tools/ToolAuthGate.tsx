@@ -1,4 +1,4 @@
-import React, { useState } from 'react';
+import React, { useEffect, useState } from 'react';
 import { ArrowLeft, CalendarDays, LayoutGrid, Loader2, Calculator } from 'lucide-react';
 import { BrandLogo } from '@/src/components/ui/BrandLogo';
 import { Modal } from '@/src/components/ui/Modal';
@@ -8,7 +8,7 @@ export type GatedToolKind = 'calendar' | 'photo_layout' | 'print_calculator';
 
 const PENDING_TOOL_ROUTE_KEY = 'mycerticraft_pending_tool_route_v1';
 
-export function savePendingToolRoute(path: string): void {
+function savePendingToolRoute(path: string): void {
   if (
     !path.startsWith('/kalender/') &&
     !path.startsWith('/foto/') &&
@@ -23,7 +23,7 @@ export function savePendingToolRoute(path: string): void {
   }
 }
 
-export function clearPendingToolRoute(): void {
+function clearPendingToolRoute(): void {
   try {
     sessionStorage.removeItem(PENDING_TOOL_ROUTE_KEY);
   } catch {
@@ -119,21 +119,31 @@ export function ToolLoginGateModal({
   onClose,
   onAuthenticated,
 }: ToolLoginGateModalProps) {
+  const storeSigningIn = useAccountStore((s) => s.signingIn);
   const signInWithGoogle = useAccountStore((s) => s.signInWithGoogle);
-  const [signingIn, setSigningIn] = useState(false);
+  const [localSigningIn, setLocalSigningIn] = useState(false);
   const [errorMsg, setErrorMsg] = useState<string | null>(null);
 
+  useEffect(() => {
+    if (!open) {
+      setErrorMsg(null);
+      setLocalSigningIn(false);
+    }
+  }, [open]);
+
+  const isBusy = localSigningIn || storeSigningIn;
   const copy = getToolCopy(kind);
   const Icon = copy.Icon;
 
   const handleClose = () => {
-    if (signingIn) return;
+    if (isBusy) return;
     setErrorMsg(null);
     onClose();
   };
 
   const handleSignIn = async () => {
-    setSigningIn(true);
+    if (isBusy) return;
+    setLocalSigningIn(true);
     setErrorMsg(null);
     if (pendingRoute) {
       savePendingToolRoute(pendingRoute);
@@ -142,13 +152,15 @@ export function ToolLoginGateModal({
       const signedInUser = await signInWithGoogle();
       if (signedInUser) {
         clearPendingToolRoute();
-        setSigningIn(false);
+        setLocalSigningIn(false);
         await onAuthenticated();
+      } else {
+        setLocalSigningIn(false);
       }
-      // If signedInUser is null, Firebase initiated a redirect flow; pendingRoute stays in sessionStorage
+      // If signedInUser is null due to redirect flow, pendingRoute stays in sessionStorage
     } catch (err) {
       clearPendingToolRoute();
-      setSigningIn(false);
+      setLocalSigningIn(false);
       setErrorMsg(
         err instanceof Error
           ? err.message
@@ -161,6 +173,7 @@ export function ToolLoginGateModal({
     <Modal
       open={open}
       onClose={handleClose}
+      disableClose={isBusy}
       title={copy.title}
       subtitle="Gratis dengan akun Google — langsung lanjut otomatis setelah masuk."
       maxWidthClass="max-w-md"
@@ -168,19 +181,19 @@ export function ToolLoginGateModal({
         <>
           <button
             type="button"
-            disabled={signingIn}
+            disabled={isBusy}
             onClick={handleClose}
-            className="h-9 rounded-lg border border-zinc-200 px-4 text-xs font-medium text-zinc-700 transition-colors hover:bg-zinc-100 disabled:opacity-50 dark:border-zinc-700 dark:text-zinc-300 dark:hover:bg-zinc-800"
+            className="h-10 rounded-xl border border-zinc-200 px-4 text-xs font-medium text-zinc-700 transition-colors hover:bg-zinc-100 disabled:opacity-50 sm:h-9 dark:border-zinc-700 dark:text-zinc-300 dark:hover:bg-zinc-800"
           >
             Batal
           </button>
           <button
             type="button"
-            disabled={signingIn}
-            onClick={handleSignIn}
-            className="inline-flex h-9 items-center justify-center gap-2 rounded-lg bg-indigo-600 px-4 text-xs font-semibold text-white transition-colors hover:bg-indigo-700 disabled:opacity-60"
+            disabled={isBusy}
+            onClick={() => void handleSignIn()}
+            className="inline-flex h-10 items-center justify-center gap-2 rounded-xl bg-indigo-600 px-4 text-xs font-semibold text-white transition-colors hover:bg-indigo-700 disabled:opacity-60 sm:h-9"
           >
-            {signingIn ? (
+            {isBusy ? (
               <>
                 <Loader2 className="h-3.5 w-3.5 animate-spin" />
                 <span>Memproses login...</span>
@@ -203,7 +216,7 @@ export function ToolLoginGateModal({
             <Icon className="h-5 w-5" />
           </div>
           <div className="min-w-0">
-            <p className="text-xs font-semibold text-zinc-900 dark:text-zinc-100">
+            <p className="break-words text-xs font-semibold text-zinc-900 dark:text-zinc-100">
               {projectName ? `Proyek: ${projectName}` : copy.name}
             </p>
             <p className="mt-1 text-xs leading-relaxed text-zinc-600 dark:text-zinc-400">
@@ -215,7 +228,7 @@ export function ToolLoginGateModal({
         {errorMsg && (
           <div
             role="alert"
-            className="rounded-lg border border-red-200 bg-red-50 px-3 py-2 text-xs text-red-700 dark:border-red-900/60 dark:bg-red-950/40 dark:text-red-300"
+            className="rounded-xl border border-red-200 bg-red-50 px-3 py-2 text-xs text-red-700 dark:border-red-900/60 dark:bg-red-950/40 dark:text-red-300"
           >
             {errorMsg}
           </div>
@@ -232,8 +245,11 @@ interface ToolAuthGateProps {
 }
 
 export function ToolAuthGate({ kind, onBackDashboard, children }: ToolAuthGateProps) {
-  const { authReady, user, signInWithGoogle } = useAccountStore();
-  const [signingIn, setSigningIn] = useState(false);
+  const authReady = useAccountStore((s) => s.authReady);
+  const user = useAccountStore((s) => s.user);
+  const storeSigningIn = useAccountStore((s) => s.signingIn);
+  const signInWithGoogle = useAccountStore((s) => s.signInWithGoogle);
+  const [localSigningIn, setLocalSigningIn] = useState(false);
   const [errorMsg, setErrorMsg] = useState<string | null>(null);
 
   if (!authReady) {
@@ -251,17 +267,19 @@ export function ToolAuthGate({ kind, onBackDashboard, children }: ToolAuthGatePr
     return <>{children}</>;
   }
 
+  const isBusy = localSigningIn || storeSigningIn;
   const copy = getToolCopy(kind);
   const Icon = copy.Icon;
 
   const handleSignIn = async () => {
-    setSigningIn(true);
+    if (isBusy) return;
+    setLocalSigningIn(true);
     setErrorMsg(null);
     try {
       await signInWithGoogle();
-      setSigningIn(false);
+      setLocalSigningIn(false);
     } catch (err) {
-      setSigningIn(false);
+      setLocalSigningIn(false);
       setErrorMsg(
         err instanceof Error
           ? err.message
@@ -290,7 +308,7 @@ export function ToolAuthGate({ kind, onBackDashboard, children }: ToolAuthGatePr
         {errorMsg && (
           <div
             role="alert"
-            className="mt-4 rounded-lg border border-red-200 bg-red-50 px-3 py-2 text-xs text-red-700 dark:border-red-900/60 dark:bg-red-950/40 dark:text-red-300"
+            className="mt-4 rounded-xl border border-red-200 bg-red-50 px-3 py-2 text-xs text-red-700 dark:border-red-900/60 dark:bg-red-950/40 dark:text-red-300"
           >
             {errorMsg}
           </div>
@@ -299,11 +317,11 @@ export function ToolAuthGate({ kind, onBackDashboard, children }: ToolAuthGatePr
         <div className="mt-6 flex flex-col gap-2.5">
           <button
             type="button"
-            disabled={signingIn}
-            onClick={handleSignIn}
-            className="inline-flex h-10 w-full items-center justify-center gap-2.5 rounded-lg bg-indigo-600 px-4 text-sm font-semibold text-white transition-colors hover:bg-indigo-700 disabled:opacity-60"
+            disabled={isBusy}
+            onClick={() => void handleSignIn()}
+            className="inline-flex h-10 w-full items-center justify-center gap-2.5 rounded-xl bg-indigo-600 px-4 text-sm font-semibold text-white transition-colors hover:bg-indigo-700 disabled:opacity-60"
           >
-            {signingIn ? (
+            {isBusy ? (
               <>
                 <Loader2 className="h-4 w-4 animate-spin" />
                 <span>Memproses login...</span>
@@ -320,9 +338,9 @@ export function ToolAuthGate({ kind, onBackDashboard, children }: ToolAuthGatePr
 
           <button
             type="button"
-            disabled={signingIn}
+            disabled={isBusy}
             onClick={onBackDashboard}
-            className="inline-flex h-10 w-full items-center justify-center gap-1.5 rounded-lg border border-zinc-200 bg-white px-4 text-xs font-medium text-zinc-700 transition-colors hover:bg-zinc-50 disabled:opacity-50 dark:border-zinc-700 dark:bg-zinc-950 dark:text-zinc-300 dark:hover:bg-zinc-800"
+            className="inline-flex h-10 w-full items-center justify-center gap-1.5 rounded-xl border border-zinc-200 bg-white px-4 text-xs font-medium text-zinc-700 transition-colors hover:bg-zinc-50 disabled:opacity-50 dark:border-zinc-700 dark:bg-zinc-950 dark:text-zinc-300 dark:hover:bg-zinc-800"
           >
             <ArrowLeft className="h-3.5 w-3.5" />
             <span>Kembali ke Studio</span>

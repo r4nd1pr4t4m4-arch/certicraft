@@ -58,9 +58,10 @@ import {
 } from '@/src/lib/canvas/image-optimizer';
 import { dataUrlToBlob } from '@/src/lib/canvas/signature-clean';
 import { loadGoogleFontOnDemand } from '@/src/lib/fonts/curated-fonts';
-import { fetchMyBrandKit } from '@/src/lib/cloud/v3-service';
+import { fetchMyBrandKit, isSafeBrandAssetDataUrl } from '@/src/lib/cloud/v3-service';
 import {
   deleteCustomBackground,
+  isSafeCustomBackgroundDataUrl,
   listCustomBackgrounds,
   renameCustomBackground,
   saveCustomBackgroundToCloud,
@@ -77,37 +78,40 @@ interface LeftToolPanelProps {
   onActionDone?: () => void;
 }
 
+const MAX_STATIC_IMAGE_BYTES = 25 * 1024 * 1024; // 25 MB
+const MAX_BACKGROUND_IMAGE_BYTES = 25 * 1024 * 1024; // 25 MB
+const MAX_BACKGROUND_PDF_BYTES = 30 * 1024 * 1024; // 30 MB
+
 export function LeftToolPanel({
   onOpenFontManager,
   defaultSubTab = 'elements',
   onActionDone,
 }: LeftToolPanelProps) {
-  const {
-    template,
-    activePageIndex,
-    selectedIds,
-    setSelectedIds,
-    addElement,
-    updateElement,
-    deleteElements,
-    reorderElement,
-    updatePaper,
-    updatePageBackground,
-    applyDuplexBackgrounds,
-    setRichTextSheetElementId,
-  } = useEditorStore();
-  const {
-    user,
-    subscription,
-    pricing,
-    getEffectiveTier,
-    getCloudUsageBytes,
-    refreshAccount,
-  } = useAccountStore();
-  const { toast } = useUiStore();
+  const template = useEditorStore((s) => s.template);
+  const activePageIndex = useEditorStore((s) => s.activePageIndex);
+  const selectedIds = useEditorStore((s) => s.selectedIds);
+  const setSelectedIds = useEditorStore((s) => s.setSelectedIds);
+  const addElement = useEditorStore((s) => s.addElement);
+  const updateElement = useEditorStore((s) => s.updateElement);
+  const deleteElements = useEditorStore((s) => s.deleteElements);
+  const reorderElement = useEditorStore((s) => s.reorderElement);
+  const updatePaper = useEditorStore((s) => s.updatePaper);
+  const updatePageBackground = useEditorStore((s) => s.updatePageBackground);
+  const applyDuplexBackgrounds = useEditorStore((s) => s.applyDuplexBackgrounds);
+  const setRichTextSheetElementId = useEditorStore((s) => s.setRichTextSheetElementId);
+
+  const user = useAccountStore((s) => s.user);
+  const authReady = useAccountStore((s) => s.authReady);
+  const subscription = useAccountStore((s) => s.subscription);
+  const pricing = useAccountStore((s) => s.pricing);
+  const getEffectiveTier = useAccountStore((s) => s.getEffectiveTier);
+  const getCloudUsageBytes = useAccountStore((s) => s.getCloudUsageBytes);
+  const refreshAccount = useAccountStore((s) => s.refreshAccount);
+  const toast = useUiStore((s) => s.toast);
 
   const [subTab, setSubTab] = useState<'elements' | 'background' | 'layers'>(defaultSubTab);
   const [uploadingBg, setUploadingBg] = useState(false);
+  const [uploadingStatic, setUploadingStatic] = useState(false);
   const [saveBgToCloud, setSaveBgToCloud] = useState(true);
   const [customBackgrounds, setCustomBackgrounds] = useState<CustomBackgroundRecord[]>([]);
   const [applyingCustomBgId, setApplyingCustomBgId] = useState<string | null>(null);
@@ -121,6 +125,10 @@ export function LeftToolPanel({
   const [ornamentQuery, setOrnamentQuery] = useState('');
   const [frameCategory, setFrameCategory] = useState<'all' | FrameCategory>('all');
   const [frameQuery, setFrameQuery] = useState('');
+
+  useEffect(() => {
+    setSubTab(defaultSubTab);
+  }, [defaultSubTab]);
 
   const filteredOrnaments = useMemo(() => {
     const q = ornamentQuery.trim().toLowerCase();
@@ -148,7 +156,8 @@ export function LeftToolPanel({
   }, [frameCategory, frameQuery]);
 
   const tier = getEffectiveTier();
-  const hasBrandKitAccess = Boolean(user && (tier === 'pro' || tier === 'institution'));
+  const hasBrandKitAccess = Boolean(authReady && user && (tier === 'pro' || tier === 'institution'));
+  const canWriteCloudBg = Boolean(authReady && user && user.emailVerified);
 
   useEffect(() => {
     if (!hasBrandKitAccess || !user) {
@@ -156,15 +165,19 @@ export function LeftToolPanel({
       return;
     }
     let active = true;
-    fetchMyBrandKit(user.uid).then((kit) => {
-      if (active) setBrandKit(kit);
-    });
+    fetchMyBrandKit(user.uid)
+      .then((kit) => {
+        if (active) setBrandKit(kit);
+      })
+      .catch(() => {
+        if (active) setBrandKit(null);
+      });
     return () => {
       active = false;
     };
   }, [hasBrandKitAccess, user, brandKitRefreshKey]);
 
-  const currentUid = user?.uid ?? null;
+  const currentUid = authReady ? (user?.uid ?? null) : null;
   useEffect(() => {
     if (!currentUid) {
       setCustomBackgrounds([]);
@@ -253,7 +266,12 @@ export function LeftToolPanel({
   const handleUploadStaticImage = async (e: React.ChangeEvent<HTMLInputElement>) => {
     const file = e.target.files?.[0];
     e.target.value = '';
-    if (!file) return;
+    if (!file || uploadingStatic) return;
+    if (file.size > MAX_STATIC_IMAGE_BYTES) {
+      toast('Ukuran file gambar terlalu besar (maksimal 25 MB).', 'error');
+      return;
+    }
+    setUploadingStatic(true);
     try {
       const opt = await optimizeUploadedImage(file, 2000);
       const assetId = createId();
@@ -295,6 +313,8 @@ export function LeftToolPanel({
       onActionDone?.();
     } catch (err) {
       toast(err instanceof Error ? err.message : 'Gagal memuat gambar', 'error');
+    } finally {
+      setUploadingStatic(false);
     }
   };
 
@@ -493,11 +513,21 @@ export function LeftToolPanel({
   const handleUploadBackground = async (e: React.ChangeEvent<HTMLInputElement>) => {
     const file = e.target.files?.[0];
     e.target.value = '';
-    if (!file) return;
+    if (!file || uploadingBg) return;
+
+    const isPdf = file.type === 'application/pdf' || file.name.toLowerCase().endsWith('.pdf');
+    if (isPdf && file.size > MAX_BACKGROUND_PDF_BYTES) {
+      toast('Ukuran file PDF terlalu besar (maksimal 30 MB).', 'error');
+      return;
+    }
+    if (!isPdf && file.size > MAX_BACKGROUND_IMAGE_BYTES) {
+      toast('Ukuran gambar background terlalu besar (maksimal 25 MB).', 'error');
+      return;
+    }
 
     setUploadingBg(true);
     try {
-      if (file.type === 'application/pdf' || file.name.toLowerCase().endsWith('.pdf')) {
+      if (isPdf) {
         const info = await inspectUploadedPdf(file);
         if (info.numPages === 1) {
           await applySinglePdfPage(info, 1);
@@ -548,7 +578,7 @@ export function LeftToolPanel({
           file.type === 'image/jpeg' ||
           /\.(png|jpe?g)$/i.test(file.name);
 
-        if (user && saveBgToCloud && isPngOrJpg) {
+        if (canWriteCloudBg && user && saveBgToCloud && isPngOrJpg) {
           try {
             const { record } = await saveCustomBackgroundToCloud({
               uid: user.uid,
@@ -572,6 +602,11 @@ export function LeftToolPanel({
               'error'
             );
           }
+        } else if (user && !user.emailVerified && saveBgToCloud && isPngOrJpg) {
+          toast(
+            'Background dipasang lokal. Verifikasi email akun Anda untuk menyimpan salinan ke Cloud.',
+            'info'
+          );
         } else if (user && !saveBgToCloud && isPngOrJpg) {
           toast('Background dipasang secara lokal (tidak disimpan ke Cloud).', 'success');
         } else {
@@ -586,6 +621,11 @@ export function LeftToolPanel({
   };
 
   const handleApplyCustomBackground = async (item: CustomBackgroundRecord) => {
+    if (applyingCustomBgId) return;
+    if (!isSafeCustomBackgroundDataUrl(item.dataUrl)) {
+      toast('Format gambar background kustom tidak valid.', 'error');
+      return;
+    }
     setApplyingCustomBgId(item.id);
     try {
       const blob = await dataUrlToBlob(item.dataUrl);
@@ -628,7 +668,10 @@ export function LeftToolPanel({
   };
 
   const handleRenameCustomBackground = async (id: string, nextName: string) => {
-    if (!user) return;
+    if (!user || !canWriteCloudBg) {
+      toast('Verifikasi email akun Anda untuk mengubah nama background Cloud.', 'info');
+      return;
+    }
     try {
       const savedName = await renameCustomBackground(user.uid, id, nextName);
       setCustomBackgrounds((prev) =>
@@ -644,7 +687,10 @@ export function LeftToolPanel({
   };
 
   const handleDeleteCustomBackground = async (id: string) => {
-    if (!user) return;
+    if (!user || !canWriteCloudBg) {
+      toast('Verifikasi email akun Anda untuk menghapus background Cloud.', 'info');
+      return;
+    }
     try {
       await deleteCustomBackground(user.uid, id);
       setCustomBackgrounds((prev) => prev.filter((item) => item.id !== id));
@@ -756,7 +802,9 @@ export function LeftToolPanel({
   };
 
   const handleChangePaperPreset = (preset: PaperPreset, orientation: PaperOrientation) => {
-    const next = createPaperConfig(preset, orientation, customMmW, customMmH);
+    const clampedW = Math.max(40, Math.min(1000, Math.round(Number.isFinite(customMmW) ? customMmW : 297)));
+    const clampedH = Math.max(40, Math.min(1000, Math.round(Number.isFinite(customMmH) ? customMmH : 210)));
+    const next = createPaperConfig(preset, orientation, clampedW, clampedH);
     setCustomMmW(next.widthMm);
     setCustomMmH(next.heightMm);
     updatePaper(next);
@@ -768,6 +816,7 @@ export function LeftToolPanel({
       <div className="grid grid-cols-3 border-b border-zinc-200 p-1.5 text-xs font-medium dark:border-zinc-800">
         <button
           type="button"
+          aria-pressed={subTab === 'elements'}
           onClick={() => setSubTab('elements')}
           className={`flex h-8 items-center justify-center gap-1 rounded-md transition-colors ${
             subTab === 'elements'
@@ -780,6 +829,7 @@ export function LeftToolPanel({
         </button>
         <button
           type="button"
+          aria-pressed={subTab === 'background'}
           onClick={() => setSubTab('background')}
           className={`flex h-8 items-center justify-center gap-1 rounded-md transition-colors ${
             subTab === 'background'
@@ -792,6 +842,7 @@ export function LeftToolPanel({
         </button>
         <button
           type="button"
+          aria-pressed={subTab === 'layers'}
           onClick={() => setSubTab('layers')}
           className={`flex h-8 items-center justify-center gap-1 rounded-md transition-colors ${
             subTab === 'layers'
@@ -1138,7 +1189,11 @@ export function LeftToolPanel({
                           ? page.elements.find((e) => e.id === targetId)
                           : undefined;
                         if (targetEl?.type === 'text') {
-                          await loadGoogleFontOnDemand(f.fam);
+                          try {
+                            await loadGoogleFontOnDemand(f.fam);
+                          } catch {
+                            // Tetap terapkan font meskipun offline
+                          }
                           updateElement(targetEl.id, { fontFamily: f.fam } as Partial<TextElement>);
                           toast(`Font ${f.fam} diterapkan ke teks.`, 'info');
                         } else {
@@ -1158,76 +1213,83 @@ export function LeftToolPanel({
                 {/* Aset Logo / Stempel / Tanda Tangan */}
                 {brandKit.assets.length > 0 && (
                   <div className="grid grid-cols-3 gap-1.5">
-                    {brandKit.assets.slice(0, 9).map((item: BrandKitAsset) => (
-                      <button
-                        key={item.id}
-                        type="button"
-                        onClick={async () => {
-                          try {
-                            const blob = await dataUrlToBlob(item.dataUrl);
-                            const img = await new Promise<HTMLImageElement>((resolve, reject) => {
-                              const i = new Image();
-                              i.onload = () => resolve(i);
-                              i.onerror = reject;
-                              i.src = item.dataUrl;
-                            });
-                            const assetId = createId();
-                            await storageRepo.saveAsset({
-                              id: assetId,
-                              templateId: template.id,
-                              kind: 'image',
-                              mimeType: blob.type || 'image/png',
-                              width: img.naturalWidth || 300,
-                              height: img.naturalHeight || 150,
-                              blob,
-                              sizeBytes: blob.size,
-                              createdAt: new Date().toISOString(),
-                            });
-                            const maxW = item.kind === 'logo' ? 160 : 210;
-                            const aspect =
-                              (img.naturalHeight || 120) / Math.max(1, img.naturalWidth || 200);
-                            const drawW = Math.min(maxW, Math.max(80, img.naturalWidth || maxW));
-                            const drawH = Math.max(36, Math.round(drawW * aspect));
-                            addElement({
-                              id: createId(),
-                              name: item.label || 'Aset Brand Kit',
-                              type: 'image',
-                              mode: 'static',
-                              assetId,
-                              x: Math.max(40, Math.round(cx - drawW / 2)),
-                              y: Math.max(40, Math.round(cy - drawH / 2)),
-                              width: drawW,
-                              height: drawH,
-                              rotation: 0,
-                              opacity: 1,
-                              locked: false,
-                              visible: true,
-                              keepAspectRatio: true,
-                              frameShape: 'free',
-                              emptyBehavior: 'outline',
-                              borderColor: '#0F172A',
-                              borderWidth: 0,
-                            });
-                            toast(`"${item.label}" dipasang ke kanvas.`, 'success');
-                            onActionDone?.();
-                          } catch {
-                            toast('Gagal memasang aset Brand Kit.', 'error');
-                          }
-                        }}
-                        title={`Klik untuk pasang ${item.label}`}
-                        className="flex flex-col items-center gap-1 rounded-lg border border-zinc-200 bg-white p-1.5 text-center transition-colors hover:border-indigo-500 dark:border-zinc-800 dark:bg-zinc-900"
-                      >
-                        <img
-                          src={item.dataUrl}
-                          alt={item.label}
-                          referrerPolicy="no-referrer"
-                          className="h-9 w-full object-contain"
-                        />
-                        <span className="line-clamp-1 text-[10px] font-medium text-zinc-700 dark:text-zinc-300">
-                          {item.label}
-                        </span>
-                      </button>
-                    ))}
+                    {brandKit.assets
+                      .filter((item: BrandKitAsset) => isSafeBrandAssetDataUrl(item.dataUrl))
+                      .slice(0, 9)
+                      .map((item: BrandKitAsset) => (
+                        <button
+                          key={item.id}
+                          type="button"
+                          onClick={async () => {
+                            if (!isSafeBrandAssetDataUrl(item.dataUrl)) {
+                              toast('Format aset Brand Kit tidak valid.', 'error');
+                              return;
+                            }
+                            try {
+                              const blob = await dataUrlToBlob(item.dataUrl);
+                              const img = await new Promise<HTMLImageElement>((resolve, reject) => {
+                                const i = new Image();
+                                i.onload = () => resolve(i);
+                                i.onerror = reject;
+                                i.src = item.dataUrl;
+                              });
+                              const assetId = createId();
+                              await storageRepo.saveAsset({
+                                id: assetId,
+                                templateId: template.id,
+                                kind: 'image',
+                                mimeType: blob.type || 'image/png',
+                                width: img.naturalWidth || 300,
+                                height: img.naturalHeight || 150,
+                                blob,
+                                sizeBytes: blob.size,
+                                createdAt: new Date().toISOString(),
+                              });
+                              const maxW = item.kind === 'logo' ? 160 : 210;
+                              const aspect =
+                                (img.naturalHeight || 120) / Math.max(1, img.naturalWidth || 200);
+                              const drawW = Math.min(maxW, Math.max(80, img.naturalWidth || maxW));
+                              const drawH = Math.max(36, Math.round(drawW * aspect));
+                              addElement({
+                                id: createId(),
+                                name: item.label || 'Aset Brand Kit',
+                                type: 'image',
+                                mode: 'static',
+                                assetId,
+                                x: Math.max(40, Math.round(cx - drawW / 2)),
+                                y: Math.max(40, Math.round(cy - drawH / 2)),
+                                width: drawW,
+                                height: drawH,
+                                rotation: 0,
+                                opacity: 1,
+                                locked: false,
+                                visible: true,
+                                keepAspectRatio: true,
+                                frameShape: 'free',
+                                emptyBehavior: 'outline',
+                                borderColor: '#0F172A',
+                                borderWidth: 0,
+                              });
+                              toast(`"${item.label}" dipasang ke kanvas.`, 'success');
+                              onActionDone?.();
+                            } catch {
+                              toast('Gagal memasang aset Brand Kit.', 'error');
+                            }
+                          }}
+                          title={`Klik untuk pasang ${item.label}`}
+                          className="flex flex-col items-center gap-1 rounded-lg border border-zinc-200 bg-white p-1.5 text-center transition-colors hover:border-indigo-500 dark:border-zinc-800 dark:bg-zinc-900"
+                        >
+                          <img
+                            src={item.dataUrl}
+                            alt={item.label}
+                            referrerPolicy="no-referrer"
+                            className="h-9 w-full object-contain"
+                          />
+                          <span className="line-clamp-1 text-[10px] font-medium text-zinc-700 dark:text-zinc-300">
+                            {item.label}
+                          </span>
+                        </button>
+                      ))}
                   </div>
                 )}
               </div>
@@ -1364,16 +1426,19 @@ export function LeftToolPanel({
                 <label className="mt-2.5 flex cursor-pointer items-start gap-2 rounded-lg border border-zinc-200 bg-zinc-50/70 px-2.5 py-2 text-[11px] text-zinc-700 transition-colors hover:bg-zinc-50 dark:border-zinc-800 dark:bg-zinc-900/60 dark:text-zinc-300 dark:hover:bg-zinc-900">
                   <input
                     type="checkbox"
-                    checked={saveBgToCloud}
+                    disabled={!canWriteCloudBg}
+                    checked={canWriteCloudBg && saveBgToCloud}
                     onChange={(e) => setSaveBgToCloud(e.target.checked)}
-                    className="mt-0.5 h-3.5 w-3.5 shrink-0 accent-indigo-600"
+                    className="mt-0.5 h-3.5 w-3.5 shrink-0 accent-indigo-600 disabled:opacity-50"
                   />
                   <span className="leading-snug">
                     <span className="font-medium text-zinc-800 dark:text-zinc-200">
                       Simpan ke Background Kustom (Cloud)
                     </span>
                     <span className="block text-[10px] text-zinc-500 dark:text-zinc-400">
-                      Hanya PNG/JPG yang disimpan sesuai kuota Cloud paket Anda.
+                      {canWriteCloudBg
+                        ? 'Hanya PNG/JPG yang disimpan sesuai kuota Cloud paket Anda.'
+                        : 'Verifikasi email akun Anda untuk mengaktifkan simpan ke Cloud.'}
                     </span>
                   </span>
                 </label>
@@ -1387,6 +1452,7 @@ export function LeftToolPanel({
                       <button
                         key={fit}
                         type="button"
+                        aria-pressed={page.background.type === 'asset' && page.background.fit === fit}
                         onClick={() =>
                           updatePageBackground(activePageIndex, {
                             type: 'asset',
@@ -1412,6 +1478,7 @@ export function LeftToolPanel({
               <CustomBackgroundsSection
                 items={customBackgrounds}
                 applyingId={applyingCustomBgId}
+                canMutate={canWriteCloudBg}
                 onApply={(item) => void handleApplyCustomBackground(item)}
                 onRename={handleRenameCustomBackground}
                 onDelete={handleDeleteCustomBackground}
@@ -1614,6 +1681,7 @@ export function LeftToolPanel({
                       type="button"
                       onClick={() => reorderElement(el.id, 'up')}
                       title="Naikkan layer"
+                      aria-label={`Naikkan layer ${el.name}`}
                       className="p-1 text-zinc-400 hover:text-zinc-800 dark:hover:text-zinc-100"
                     >
                       <ArrowUp className="h-3.5 w-3.5" />
@@ -1622,14 +1690,17 @@ export function LeftToolPanel({
                       type="button"
                       onClick={() => reorderElement(el.id, 'down')}
                       title="Turunkan layer"
+                      aria-label={`Turunkan layer ${el.name}`}
                       className="p-1 text-zinc-400 hover:text-zinc-800 dark:hover:text-zinc-100"
                     >
                       <ArrowDown className="h-3.5 w-3.5" />
                     </button>
                     <button
                       type="button"
+                      aria-pressed={Boolean(el.locked)}
                       onClick={() => updateElement(el.id, { locked: !el.locked })}
                       title={el.locked ? 'Buka kunci' : 'Kunci layer'}
+                      aria-label={el.locked ? `Buka kunci ${el.name}` : `Kunci layer ${el.name}`}
                       className={`p-1 ${
                         el.locked
                           ? 'text-amber-600 dark:text-amber-400'
@@ -1640,8 +1711,10 @@ export function LeftToolPanel({
                     </button>
                     <button
                       type="button"
+                      aria-pressed={!el.visible}
                       onClick={() => updateElement(el.id, { visible: !el.visible })}
                       title={el.visible ? 'Sembunyikan' : 'Tampilkan'}
+                      aria-label={el.visible ? `Sembunyikan ${el.name}` : `Tampilkan ${el.name}`}
                       className="p-1 text-zinc-400 hover:text-zinc-800 dark:hover:text-zinc-100"
                     >
                       {el.visible ? <Eye className="h-3.5 w-3.5" /> : <EyeOff className="h-3.5 w-3.5" />}
@@ -1650,6 +1723,7 @@ export function LeftToolPanel({
                       type="button"
                       onClick={() => deleteElements([el.id])}
                       title="Hapus"
+                      aria-label={`Hapus layer ${el.name}`}
                       className="p-1 text-zinc-400 hover:text-red-600"
                     >
                       <Trash2 className="h-3.5 w-3.5" />
@@ -1666,6 +1740,7 @@ export function LeftToolPanel({
       <Modal
         open={Boolean(pdfModal)}
         onClose={() => setPdfModal(null)}
+        disableClose={uploadingBg}
         title="Pilih Halaman Background PDF"
         subtitle={
           pdfModal
@@ -1673,6 +1748,21 @@ export function LeftToolPanel({
             : ''
         }
         maxWidthClass="max-w-2xl"
+        footer={
+          <div className="flex items-center justify-between gap-2">
+            <span className="text-[11px] text-zinc-500 dark:text-zinc-400">
+              {uploadingBg ? 'Merasterisasi halaman PDF...' : 'Klik salah satu halaman untuk memasang.'}
+            </span>
+            <button
+              type="button"
+              disabled={uploadingBg}
+              onClick={() => setPdfModal(null)}
+              className="inline-flex h-9 items-center rounded-lg border border-zinc-200 bg-white px-3.5 text-xs font-semibold text-zinc-700 hover:bg-zinc-50 disabled:opacity-50 dark:border-zinc-700 dark:bg-zinc-800 dark:text-zinc-200"
+            >
+              Batal
+            </button>
+          </div>
+        }
       >
         {pdfModal && (
           <div className="space-y-4">

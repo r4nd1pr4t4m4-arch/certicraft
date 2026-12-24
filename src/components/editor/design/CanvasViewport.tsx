@@ -67,41 +67,39 @@ function buildStressTestSampleValues(template: TemplateRecord): Record<string, s
 }
 
 export function CanvasViewport() {
-  const {
-    template,
-    activePageIndex,
-    selectedIds,
-    zoom,
-    showSafeMargin,
-    showGrid,
-    showRulers,
-    customGuides,
-    designPreviewSample,
-    setZoom,
-    setSelectedIds,
-    setActivePageIndex,
-    addPage,
-    removePage,
-    updateElement,
-    updateMultipleElements,
-    setRichTextSheetElementId,
-    deleteElements,
-    duplicateElements,
-    copySelected,
-    pasteClipboard,
-    nudgeSelected,
-    groupSelected,
-    ungroupSelected,
-    toggleSafeMargin,
-    toggleGrid,
-    toggleRulers,
-    addCustomGuide,
-    removeCustomGuide,
-    clearCustomGuides,
-    toggleDesignPreviewSample,
-  } = useEditorStore();
-  const { getEffectiveTier } = useAccountStore();
-  const { toast } = useUiStore();
+  const template = useEditorStore((s) => s.template);
+  const activePageIndex = useEditorStore((s) => s.activePageIndex);
+  const selectedIds = useEditorStore((s) => s.selectedIds);
+  const zoom = useEditorStore((s) => s.zoom);
+  const showSafeMargin = useEditorStore((s) => s.showSafeMargin);
+  const showGrid = useEditorStore((s) => s.showGrid);
+  const showRulers = useEditorStore((s) => s.showRulers);
+  const customGuides = useEditorStore((s) => s.customGuides);
+  const designPreviewSample = useEditorStore((s) => s.designPreviewSample);
+  const setZoom = useEditorStore((s) => s.setZoom);
+  const setSelectedIds = useEditorStore((s) => s.setSelectedIds);
+  const setActivePageIndex = useEditorStore((s) => s.setActivePageIndex);
+  const addPage = useEditorStore((s) => s.addPage);
+  const removePage = useEditorStore((s) => s.removePage);
+  const updateElement = useEditorStore((s) => s.updateElement);
+  const updateMultipleElements = useEditorStore((s) => s.updateMultipleElements);
+  const setRichTextSheetElementId = useEditorStore((s) => s.setRichTextSheetElementId);
+  const deleteElements = useEditorStore((s) => s.deleteElements);
+  const duplicateElements = useEditorStore((s) => s.duplicateElements);
+  const copySelected = useEditorStore((s) => s.copySelected);
+  const pasteClipboard = useEditorStore((s) => s.pasteClipboard);
+  const nudgeSelected = useEditorStore((s) => s.nudgeSelected);
+  const groupSelected = useEditorStore((s) => s.groupSelected);
+  const ungroupSelected = useEditorStore((s) => s.ungroupSelected);
+  const toggleSafeMargin = useEditorStore((s) => s.toggleSafeMargin);
+  const toggleGrid = useEditorStore((s) => s.toggleGrid);
+  const toggleRulers = useEditorStore((s) => s.toggleRulers);
+  const addCustomGuide = useEditorStore((s) => s.addCustomGuide);
+  const removeCustomGuide = useEditorStore((s) => s.removeCustomGuide);
+  const clearCustomGuides = useEditorStore((s) => s.clearCustomGuides);
+  const toggleDesignPreviewSample = useEditorStore((s) => s.toggleDesignPreviewSample);
+  const getEffectiveTier = useAccountStore((s) => s.getEffectiveTier);
+  const toast = useUiStore((s) => s.toast);
 
   const containerRef = useRef<HTMLDivElement>(null);
   const canvasElRef = useRef<HTMLCanvasElement>(null);
@@ -123,9 +121,17 @@ export function CanvasViewport() {
   const bottomBarRef = useRef<HTMLDivElement>(null);
   const activePageBtnRef = useRef<HTMLButtonElement>(null);
   const suppressNextBarClickRef = useRef(false);
+  const bottomBarDragCleanupRef = useRef<(() => void) | null>(null);
   const [canScrollBarLeft, setCanScrollBarLeft] = useState(false);
   const [canScrollBarRight, setCanScrollBarRight] = useState(false);
   const [isDraggingBottomBar, setIsDraggingBottomBar] = useState(false);
+
+  useEffect(() => {
+    return () => {
+      bottomBarDragCleanupRef.current?.();
+      bottomBarDragCleanupRef.current = null;
+    };
+  }, []);
 
   const updateBottomBarScrollState = useCallback(() => {
     const el = bottomBarRef.current;
@@ -215,6 +221,9 @@ export function CanvasViewport() {
       window.removeEventListener('pointermove', onPointerMove);
       window.removeEventListener('pointerup', cleanup);
       window.removeEventListener('pointercancel', cleanup);
+      if (bottomBarDragCleanupRef.current === cleanup) {
+        bottomBarDragCleanupRef.current = null;
+      }
       if (dragged) {
         suppressNextBarClickRef.current = true;
         window.setTimeout(() => {
@@ -224,6 +233,8 @@ export function CanvasViewport() {
       setIsDraggingBottomBar(false);
     };
 
+    bottomBarDragCleanupRef.current?.();
+    bottomBarDragCleanupRef.current = cleanup;
     window.addEventListener('pointermove', onPointerMove);
     window.addEventListener('pointerup', cleanup);
     window.addEventListener('pointercancel', cleanup);
@@ -261,7 +272,19 @@ export function CanvasViewport() {
       setFitZoom(computeFitZoom());
     };
     window.addEventListener('resize', handleResize);
-    return () => window.removeEventListener('resize', handleResize);
+    window.addEventListener('orientationchange', handleResize);
+    const ro =
+      typeof ResizeObserver !== 'undefined' && containerRef.current
+        ? new ResizeObserver(() => handleResize())
+        : null;
+    if (ro && containerRef.current) {
+      ro.observe(containerRef.current);
+    }
+    return () => {
+      window.removeEventListener('resize', handleResize);
+      window.removeEventListener('orientationchange', handleResize);
+      ro?.disconnect();
+    };
     // eslint-disable-next-line react-hooks/exhaustive-deps
   }, [template?.id, template?.paper.logicalWidth, template?.paper.logicalHeight]);
 
@@ -664,6 +687,13 @@ export function CanvasViewport() {
           canvas.setActiveObject(multi);
         }
         canvas.requestRenderAll();
+      } catch (err) {
+        if (!cancelled && renderTokenRef.current === token) {
+          toast(
+            err instanceof Error ? err.message : 'Gagal merender halaman pada kanvas.',
+            'error'
+          );
+        }
       } finally {
         if (renderTokenRef.current === token) {
           isSyncingRef.current = false;
@@ -671,13 +701,13 @@ export function CanvasViewport() {
       }
     };
 
-    run();
+    void run();
 
     return () => {
       cancelled = true;
       createdUrls.forEach((u) => URL.revokeObjectURL(u));
     };
-  }, [template, activePageIndex, designPreviewSample]);
+  }, [template, activePageIndex, designPreviewSample, toast]);
 
   // Sinkronisasi seleksi jika diubah dari Layer Panel / Inspector
   useEffect(() => {
@@ -724,12 +754,19 @@ export function CanvasViewport() {
   };
 
   const handleTouchMove = (e: React.TouchEvent) => {
-    if (e.touches.length === 2 && pinchStartDistRef.current && panMidRef.current) {
+    if (
+      e.touches.length === 2 &&
+      pinchStartDistRef.current !== null &&
+      pinchStartDistRef.current > 10 &&
+      panMidRef.current
+    ) {
       const t0 = e.touches[0];
       const t1 = e.touches[1];
       const dist = Math.hypot(t0.clientX - t1.clientX, t0.clientY - t1.clientY);
       const scale = dist / pinchStartDistRef.current;
-      setZoom(Number((pinchStartZoomRef.current * scale).toFixed(2)));
+      if (Number.isFinite(scale) && scale > 0) {
+        setZoom(Number((pinchStartZoomRef.current * scale).toFixed(2)));
+      }
 
       // Two-finger pan scroll
       const midX = (t0.clientX + t1.clientX) / 2;
@@ -1020,6 +1057,7 @@ export function CanvasViewport() {
             )}
             <button
               type="button"
+              aria-pressed={showMobileDPad}
               onClick={() => setShowMobileDPad((v) => !v)}
               className={`inline-flex h-9 shrink-0 items-center gap-1 rounded-lg px-2.5 text-xs font-medium whitespace-nowrap ${
                 showMobileDPad
@@ -1112,8 +1150,12 @@ export function CanvasViewport() {
               {idx > 0 && activePageIndex === idx && (
                 <button
                   type="button"
-                  onClick={() => removePage(idx)}
+                  onClick={() => {
+                    removePage(idx);
+                    toast(`Halaman ${idx + 1} dihapus (tekan Ctrl+Z untuk membatalkan).`, 'info');
+                  }}
                   title={`Hapus Halaman ${idx + 1}`}
+                  aria-label={`Hapus Halaman ${idx + 1}`}
                   className="flex h-7 w-6 items-center justify-center rounded-md text-zinc-400 hover:bg-red-50 hover:text-red-600 dark:hover:bg-red-950/40"
                 >
                   <Trash2 className="h-3.5 w-3.5" />
@@ -1175,6 +1217,7 @@ export function CanvasViewport() {
 
           <button
             type="button"
+            aria-pressed={showRulers}
             onClick={toggleRulers}
             title="Tampilkan/Sembunyikan Penggaris (mm) & Guides"
             className={`inline-flex h-7 items-center gap-1 rounded-md px-2 text-[11px] font-medium transition-colors whitespace-nowrap ${
@@ -1189,6 +1232,7 @@ export function CanvasViewport() {
 
           <button
             type="button"
+            aria-pressed={showSafeMargin}
             onClick={toggleSafeMargin}
             title="Tampilkan/Sembunyikan Margin Aman Cetak 10 mm"
             className={`inline-flex h-7 items-center gap-1 rounded-md px-2 text-[11px] font-medium transition-colors whitespace-nowrap ${
@@ -1203,6 +1247,7 @@ export function CanvasViewport() {
 
           <button
             type="button"
+            aria-pressed={showGrid}
             onClick={toggleGrid}
             title="Tampilkan/Sembunyikan Grid Bantu"
             className={`inline-flex h-7 items-center gap-1 rounded-md px-2 text-[11px] font-medium transition-colors whitespace-nowrap ${
@@ -1217,6 +1262,7 @@ export function CanvasViewport() {
 
           <button
             type="button"
+            aria-pressed={designPreviewSample}
             onClick={toggleDesignPreviewSample}
             title="Uji Auto-Shrink dengan contoh nama panjang langsung di kanvas desain"
             className={`inline-flex h-7 items-center gap-1 rounded-md px-2 text-[11px] font-semibold transition-colors whitespace-nowrap ${
@@ -1236,11 +1282,12 @@ export function CanvasViewport() {
         </div>
 
         {/* Zoom Controls */}
-        <div className="flex items-center gap-0.5 shrink-0">
+        <div className="flex shrink-0 items-center gap-0.5">
           <button
             type="button"
             onClick={() => setZoom(Number((zoom - 0.1).toFixed(2)))}
             title="Perkecil"
+            aria-label="Perkecil zoom kanvas"
             className="flex h-7 w-7 items-center justify-center rounded-md text-zinc-600 hover:bg-zinc-100 dark:text-zinc-300 dark:hover:bg-zinc-800"
           >
             <ZoomOut className="h-3.5 w-3.5" />
@@ -1249,6 +1296,7 @@ export function CanvasViewport() {
             type="button"
             onClick={() => setZoom(fitZoom)}
             title="Klik untuk reset pas layar"
+            aria-label={`Zoom ${Math.round(zoom * 100)} persen, klik untuk reset pas layar`}
             className="w-10 text-center font-mono text-[11px] font-medium tabular-nums text-zinc-700 hover:text-indigo-600 dark:text-zinc-300"
           >
             {Math.round(zoom * 100)}%
@@ -1257,6 +1305,7 @@ export function CanvasViewport() {
             type="button"
             onClick={() => setZoom(Number((zoom + 0.1).toFixed(2)))}
             title="Perbesar"
+            aria-label="Perbesar zoom kanvas"
             className="flex h-7 w-7 items-center justify-center rounded-md text-zinc-600 hover:bg-zinc-100 dark:text-zinc-300 dark:hover:bg-zinc-800"
           >
             <ZoomIn className="h-3.5 w-3.5" />
@@ -1265,6 +1314,7 @@ export function CanvasViewport() {
             type="button"
             onClick={() => setZoom(fitZoom)}
             title="Paskan layar"
+            aria-label="Paskan kanvas ke layar"
             className="hidden h-7 w-7 items-center justify-center rounded-md text-zinc-600 hover:bg-zinc-100 sm:flex dark:text-zinc-300 dark:hover:bg-zinc-800"
           >
             <Maximize2 className="h-3.5 w-3.5" />

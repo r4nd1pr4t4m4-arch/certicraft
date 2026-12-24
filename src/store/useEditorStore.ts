@@ -57,9 +57,6 @@ interface EditorState {
   updatePaper: (newPaper: PaperConfig) => void;
   addPage: (maxPages?: number) => boolean;
   removePage: (idx: number) => void;
-  duplicatePage: (idx: number, maxPages?: number) => boolean;
-  addSecondPage: () => void;
-  removeSecondPage: () => void;
   updatePageBackground: (pageIndex: number, bg: PageBackground, resizePaper?: PaperConfig) => void;
   applyDuplexBackgrounds: (
     page1Bg: PageBackground,
@@ -115,6 +112,7 @@ function schedulePersist(getTemplate: () => TemplateRecord | null, setSaving: (v
 
 let lastCoalesce: { key: string; at: number } | null = null;
 const COALESCE_WINDOW_MS = 550;
+let templateLoadSeq = 0;
 
 function serializeTemplateContent(tpl: TemplateRecord): string {
   return JSON.stringify({ ...tpl, updatedAt: '' });
@@ -184,6 +182,7 @@ export const useEditorStore = create<EditorState>()(
         designPreviewSample: false,
 
         loadTemplate: async (id: string, initialTab: EditorTab = 'design') => {
+          const seq = ++templateLoadSeq;
           // Pastikan perubahan tertunda pada template sebelumnya tersimpan dulu sebelum berpindah
           if (saveTimer) {
             clearTimeout(saveTimer);
@@ -204,6 +203,8 @@ export const useEditorStore = create<EditorState>()(
           temporalApi.pause();
           try {
             const tpl = await storageRepo.getTemplate(id);
+            // Abaikan hasil jika ada pemanggilan loadTemplate yang lebih baru
+            if (seq !== templateLoadSeq) return null;
             if (!tpl) {
               set({ template: null, isSaving: false });
               temporalApi.clear();
@@ -237,7 +238,10 @@ export const useEditorStore = create<EditorState>()(
           set({ activePageIndex: idx, selectedIds: [], richTextSheetElementId: null });
         },
         setSelectedIds: (ids) => set({ selectedIds: ids }),
-        setZoom: (zoom) => set({ zoom: Math.max(0.25, Math.min(2.5, zoom)) }),
+        setZoom: (zoom) => {
+          if (!Number.isFinite(zoom)) return;
+          set({ zoom: Math.max(0.25, Math.min(2.5, zoom)) });
+        },
         setRichTextSheetElementId: (id) => set({ richTextSheetElementId: id }),
         toggleSafeMargin: () => set((s) => ({ showSafeMargin: !s.showSafeMargin })),
         toggleGrid: () => set((s) => ({ showGrid: !s.showGrid })),
@@ -288,7 +292,8 @@ export const useEditorStore = create<EditorState>()(
 
         addPage: (maxPages = 2) => {
           const tpl = get().template;
-          if (!tpl || tpl.pages.length >= maxPages) return false;
+          const safeMax = Math.max(1, Math.min(12, Math.floor(maxPages)));
+          if (!tpl || tpl.pages.length >= safeMax) return false;
           const nextIdx = tpl.pages.length;
           mutateTemplate((t) => ({
             ...t,
@@ -321,41 +326,6 @@ export const useEditorStore = create<EditorState>()(
             activePageIndex: Math.min(currActive, nextLen - 1),
             selectedIds: [],
           });
-        },
-
-        duplicatePage: (idx, maxPages = 12) => {
-          const tpl = get().template;
-          if (!tpl || tpl.pages.length >= maxPages || idx < 0 || idx >= tpl.pages.length) {
-            return false;
-          }
-          const src = tpl.pages[idx];
-          const nextIdx = tpl.pages.length;
-          const clonedElements = src.elements.map((el) => ({
-            ...structuredClone(el),
-            id: createId(),
-          }));
-          mutateTemplate((t) => ({
-            ...t,
-            pages: [
-              ...t.pages,
-              {
-                id: createId(),
-                index: nextIdx,
-                background: structuredClone(src.background),
-                elements: clonedElements,
-              },
-            ],
-          }));
-          set({ activePageIndex: nextIdx, selectedIds: [] });
-          return true;
-        },
-
-        addSecondPage: () => {
-          get().addPage(2);
-        },
-
-        removeSecondPage: () => {
-          get().removePage(1);
         },
 
         updatePageBackground: (pageIndex, bg, resizePaper) => {
@@ -736,14 +706,32 @@ export const useEditorStore = create<EditorState>()(
         },
 
         restoreTemplateSnapshot: (snapshot) => {
+          if (
+            !snapshot ||
+            typeof snapshot !== 'object' ||
+            !snapshot.paper ||
+            typeof snapshot.paper.logicalWidth !== 'number' ||
+            typeof snapshot.paper.logicalHeight !== 'number' ||
+            !Array.isArray(snapshot.pages) ||
+            snapshot.pages.length === 0
+          ) {
+            return;
+          }
           mutateTemplate((tpl) => {
             const cloned = structuredClone(snapshot);
+            const normalizedPages = cloned.pages
+              .filter((p) => p && Array.isArray(p.elements) && p.background)
+              .map((p, idx) => ({ ...p, index: idx }));
+            if (normalizedPages.length === 0) return tpl;
             return {
               ...tpl,
               paper: cloned.paper,
-              pages: cloned.pages,
-              variables: cloned.variables,
-              exportSettings: cloned.exportSettings,
+              pages: normalizedPages,
+              variables: cloned.variables && typeof cloned.variables === 'object' ? cloned.variables : tpl.variables,
+              exportSettings:
+                cloned.exportSettings && typeof cloned.exportSettings === 'object'
+                  ? cloned.exportSettings
+                  : tpl.exportSettings,
             };
           });
           set({ activePageIndex: 0, selectedIds: [], richTextSheetElementId: null });

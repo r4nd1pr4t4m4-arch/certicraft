@@ -1723,11 +1723,16 @@ export async function cancelAccountDeletionRequest(reqId: string): Promise<void>
 // ============================================================================
 
 export async function listCloudTemplates(uid: string): Promise<CloudTemplateRecord[]> {
+  if (!uid || !auth.currentUser) {
+    throw new Error('Sesi login tidak aktif. Silakan masuk kembali dengan Google.');
+  }
   try {
-    const snap = await getDocs(collection(db, 'users', uid, 'templates'));
+    const snap = await getDocs(
+      query(collection(db, 'users', uid, 'templates'), limit(200))
+    );
     return snap.docs
       .map((d) => d.data() as CloudTemplateRecord)
-      .sort((a, b) => b.updatedAt.localeCompare(a.updatedAt));
+      .sort((a, b) => String(b.updatedAt || '').localeCompare(String(a.updatedAt || '')));
   } catch (err) {
     handleFirestoreError(err, OperationType.LIST, `users/${uid}/templates`);
   }
@@ -1735,8 +1740,8 @@ export async function listCloudTemplates(uid: string): Promise<CloudTemplateReco
 
 export async function recalculateCloudUsage(uid: string): Promise<CloudUsageRecord> {
   const [tplSnap, batchSnap, bgSnap] = await Promise.all([
-    getDocs(collection(db, 'users', uid, 'templates')),
-    getDocs(query(collection(db, 'issuanceBatches'), where('ownerId', '==', uid))),
+    getDocs(query(collection(db, 'users', uid, 'templates'), limit(200))),
+    getDocs(query(collection(db, 'issuanceBatches'), where('ownerId', '==', uid), limit(200))),
     getDocs(query(collection(db, 'users', uid, 'customBackgrounds'), limit(200))),
   ]);
 
@@ -1781,6 +1786,13 @@ export async function syncTemplateToCloud(params: {
 }): Promise<{ record: CloudTemplateRecord; usage: CloudUsageRecord }> {
   const { uid, template, subscription, pricing, currentUsageBytes } = params;
 
+  if (!auth.currentUser || auth.currentUser.uid !== uid) {
+    throw new Error('Sesi login tidak valid atau telah berakhir. Silakan masuk kembali dengan Google.');
+  }
+  if (!auth.currentUser.emailVerified) {
+    throw new Error('Email akun Google Anda belum terverifikasi untuk menyimpan data ke Cloud.');
+  }
+
   const isExpiredPaid =
     Boolean(subscription && subscription.tier !== 'free' && !isPaidSubscriptionActive(subscription));
   if (isExpiredPaid) {
@@ -1791,7 +1803,10 @@ export async function syncTemplateToCloud(params: {
 
   const effectiveTier = getEffectiveTier(subscription);
   const existingTemplates = await listCloudTemplates(uid);
-  const cleanId = template.id.replace(/[^a-zA-Z0-9_-]/g, '');
+  const cleanId = template.id.replace(/[^a-zA-Z0-9_-]/g, '').slice(0, 128);
+  if (!cleanId) {
+    throw new Error('ID template tidak valid untuk disinkronkan ke Cloud.');
+  }
   const existingItem = existingTemplates.find((t) => t.id === cleanId);
 
   if (
@@ -1814,7 +1829,7 @@ export async function syncTemplateToCloud(params: {
   }
 
   const quotaBytes = getEffectiveCloudQuotaMb(subscription, pricing) * 1024 * 1024;
-  const projectedTotal = currentUsageBytes - (existingItem?.sizeBytes ?? 0) + sizeBytes;
+  const projectedTotal = Math.max(0, currentUsageBytes - (existingItem?.sizeBytes ?? 0)) + sizeBytes;
   if (projectedTotal > quotaBytes) {
     throw new Error(
       `Kuota Penyimpanan Cloud penuh (${(projectedTotal / (1024 * 1024)).toFixed(2)} MB melebihi batas ${(quotaBytes / (1024 * 1024)).toFixed(1)} MB). Hapus data Cloud lama atau tambah Add-On Kuota.`
@@ -1824,7 +1839,7 @@ export async function syncTemplateToCloud(params: {
   const record: CloudTemplateRecord = {
     id: cleanId,
     ownerId: uid,
-    name: template.name.slice(0, 160),
+    name: (template.name || 'Template Tanpa Judul').slice(0, 160),
     sizeBytes,
     templateData: payload,
     updatedAt: new Date().toISOString(),
@@ -1841,7 +1856,7 @@ export async function syncTemplateToCloud(params: {
 }
 
 export async function downloadCloudTemplateToLocal(cloudTpl: CloudTemplateRecord): Promise<TemplateRecord> {
-  const raw = cloudTpl.templateData as {
+  const raw = (cloudTpl.templateData ?? {}) as {
     template?: TemplateRecord;
     inlineAssets?: Record<
       string,
@@ -1850,21 +1865,27 @@ export async function downloadCloudTemplateToLocal(cloudTpl: CloudTemplateRecord
   };
 
   const tpl = raw.template;
-  if (!tpl || !tpl.id) {
+  if (!tpl || typeof tpl.id !== 'string' || !tpl.id.trim()) {
     throw new Error('Struktur template Cloud tidak valid.');
   }
 
-  if (raw.inlineAssets) {
+  if (raw.inlineAssets && typeof raw.inlineAssets === 'object') {
     for (const [assetId, info] of Object.entries(raw.inlineAssets)) {
-      if (!info?.dataUrl) continue;
+      if (
+        !info?.dataUrl ||
+        typeof info.dataUrl !== 'string' ||
+        !/^data:image\/(png|jpe?g|webp|gif|svg\+xml);/i.test(info.dataUrl.trim())
+      ) {
+        continue;
+      }
       const blob = await dataUrlToBlob(info.dataUrl);
       await storageRepo.saveAsset({
         id: assetId,
         templateId: tpl.id,
         kind: info.kind || 'image',
         mimeType: info.mimeType || blob.type || 'image/jpeg',
-        width: info.width || 800,
-        height: info.height || 600,
+        width: Number.isFinite(info.width) && info.width > 0 ? info.width : 800,
+        height: Number.isFinite(info.height) && info.height > 0 ? info.height : 600,
         blob,
         sizeBytes: blob.size,
         createdAt: new Date().toISOString(),
@@ -1881,10 +1902,20 @@ export async function downloadCloudTemplateToLocal(cloudTpl: CloudTemplateRecord
 }
 
 export async function deleteCloudTemplate(uid: string, templateId: string): Promise<CloudUsageRecord> {
+  if (!auth.currentUser || auth.currentUser.uid !== uid) {
+    throw new Error('Sesi login tidak valid atau telah berakhir. Silakan masuk kembali dengan Google.');
+  }
+  if (!auth.currentUser.emailVerified) {
+    throw new Error('Email akun Google Anda belum terverifikasi untuk menghapus data Cloud.');
+  }
+  const cleanId = templateId.replace(/[^a-zA-Z0-9_-]/g, '').slice(0, 128);
+  if (!cleanId) {
+    throw new Error('ID template Cloud tidak valid.');
+  }
   try {
-    await deleteDoc(doc(db, 'users', uid, 'templates', templateId));
+    await deleteDoc(doc(db, 'users', uid, 'templates', cleanId));
   } catch (err) {
-    handleFirestoreError(err, OperationType.DELETE, `users/${uid}/templates/${templateId}`);
+    handleFirestoreError(err, OperationType.DELETE, `users/${uid}/templates/${cleanId}`);
   }
   return await recalculateCloudUsage(uid);
 }

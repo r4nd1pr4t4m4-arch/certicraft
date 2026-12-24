@@ -1,3 +1,4 @@
+import { useMemo } from 'react';
 import { Settings2 } from 'lucide-react';
 import type { DateConfig, VariableConfig } from '@/src/types/template';
 import { useEditorStore } from '@/src/store/useEditorStore';
@@ -5,12 +6,19 @@ import { getActiveVariableKeys } from '@/src/lib/variables/parser';
 import { formatCounter } from '@/src/lib/variables/counter';
 import { formatIndonesianDate, toIsoDateInputValue } from '@/src/lib/variables/date-id';
 
-export function VariableConfigPanel() {
-  const { template, updateVariable } = useEditorStore();
-  if (!template) return null;
+const MAX_COUNTER_NUMBER = 99_999_999;
 
-  const activeKeys = getActiveVariableKeys(template);
-  const vars = Object.values(template.variables).filter((v) => activeKeys.has(v.key));
+export function VariableConfigPanel() {
+  const template = useEditorStore((s) => s.template);
+  const updateVariable = useEditorStore((s) => s.updateVariable);
+
+  const vars = useMemo(() => {
+    if (!template) return [];
+    const activeKeys = getActiveVariableKeys(template);
+    return Object.values(template.variables).filter((v) => activeKeys.has(v.key));
+  }, [template]);
+
+  if (!template) return null;
 
   if (vars.length === 0) {
     return (
@@ -48,8 +56,9 @@ export function VariableConfigPanel() {
                   <div className="flex rounded-md bg-zinc-100 p-0.5 text-[11px] font-medium dark:bg-zinc-800">
                     <button
                       type="button"
+                      aria-pressed={v.scope === 'global'}
                       onClick={() => updateVariable(v.key, { scope: 'global' })}
-                      className={`rounded px-2 py-1 transition-colors ${
+                      className={`min-h-7 rounded px-2 py-1 transition-colors ${
                         v.scope === 'global'
                           ? 'bg-white text-zinc-900 shadow-sm dark:bg-zinc-950 dark:text-zinc-100'
                           : 'text-zinc-500'
@@ -59,8 +68,9 @@ export function VariableConfigPanel() {
                     </button>
                     <button
                       type="button"
+                      aria-pressed={v.scope === 'recipient'}
                       onClick={() => updateVariable(v.key, { scope: 'recipient' })}
-                      className={`rounded px-2 py-1 transition-colors ${
+                      className={`min-h-7 rounded px-2 py-1 transition-colors ${
                         v.scope === 'recipient'
                           ? 'bg-white text-zinc-900 shadow-sm dark:bg-zinc-950 dark:text-zinc-100'
                           : 'text-zinc-500'
@@ -74,8 +84,9 @@ export function VariableConfigPanel() {
                 {/* Toggle Wajib vs Opsional */}
                 <button
                   type="button"
+                  aria-pressed={v.required}
                   onClick={() => updateVariable(v.key, { required: !v.required })}
-                  className={`rounded-md border px-2 py-1 text-[11px] font-medium transition-colors ${
+                  className={`min-h-7 rounded-md border px-2 py-1 text-[11px] font-medium transition-colors ${
                     v.required
                       ? 'border-indigo-200 bg-indigo-50 text-indigo-700 dark:border-indigo-900/60 dark:bg-indigo-950/40 dark:text-indigo-300'
                       : 'border-zinc-200 text-zinc-500 dark:border-zinc-700 dark:text-zinc-400'
@@ -99,6 +110,7 @@ export function VariableConfigPanel() {
                   <button
                     key={typeId}
                     type="button"
+                    aria-pressed={v.type === typeId}
                     onClick={() => {
                       const patch: Partial<VariableConfig> = { type: typeId };
                       if (typeId === 'counter' && !v.counterConfig) {
@@ -114,7 +126,7 @@ export function VariableConfigPanel() {
                       }
                       updateVariable(v.key, patch);
                     }}
-                    className={`h-7 rounded-md transition-colors ${
+                    className={`min-h-8 rounded-md transition-colors ${
                       v.type === typeId
                         ? 'bg-white text-zinc-900 shadow-sm dark:bg-zinc-950 dark:text-zinc-100'
                         : 'text-zinc-500 hover:text-zinc-800 dark:hover:text-zinc-200'
@@ -134,6 +146,7 @@ export function VariableConfigPanel() {
                     <span>Prefix</span>
                     <input
                       type="text"
+                      maxLength={40}
                       value={v.counterConfig.prefix}
                       onChange={(e) =>
                         updateVariable(v.key, {
@@ -148,13 +161,16 @@ export function VariableConfigPanel() {
                     <input
                       type="number"
                       min={0}
+                      max={MAX_COUNTER_NUMBER}
                       value={v.counterConfig.currentNumber}
                       onChange={(e) => {
                         const raw = Number(e.target.value);
                         updateVariable(v.key, {
                           counterConfig: {
                             ...v.counterConfig!,
-                            currentNumber: Number.isFinite(raw) ? Math.max(0, Math.floor(raw)) : 0,
+                            currentNumber: Number.isFinite(raw)
+                              ? Math.max(0, Math.min(MAX_COUNTER_NUMBER, Math.floor(raw)))
+                              : 0,
                           },
                         });
                       }}
@@ -184,6 +200,7 @@ export function VariableConfigPanel() {
                     <span>Suffix</span>
                     <input
                       type="text"
+                      maxLength={40}
                       value={v.counterConfig.suffix}
                       onChange={(e) =>
                         updateVariable(v.key, {
@@ -209,6 +226,7 @@ export function VariableConfigPanel() {
               <div className="flex flex-col gap-1.5 text-xs sm:flex-row sm:items-center sm:justify-between">
                 <span className="text-[11px] text-zinc-500">Format Tanggal Indonesia</span>
                 <select
+                  aria-label={`Format tanggal untuk ${v.displayLabel}`}
                   value={v.dateConfig?.format ?? 'DD MMMM YYYY'}
                   onChange={(e) =>
                     updateVariable(v.key, {
@@ -245,6 +263,7 @@ export function VariableConfigPanel() {
                 ) : (
                   <input
                     type="text"
+                    maxLength={500}
                     value={v.globalValue ?? ''}
                     onChange={(e) => updateVariable(v.key, { globalValue: e.target.value })}
                     placeholder={`Isi ${v.displayLabel}...`}

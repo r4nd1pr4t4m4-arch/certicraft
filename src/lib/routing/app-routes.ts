@@ -21,6 +21,16 @@ export type PhotoEditorTab = 'photos' | 'paper';
 
 export type CalendarEditorTab = 'format' | 'calendar' | 'notes' | 'media' | 'design';
 
+export type AdminTab =
+  | 'payments'
+  | 'payouts'
+  | 'gallery'
+  | 'vouchers'
+  | 'pricing'
+  | 'legal'
+  | 'referrals'
+  | 'customers';
+
 export interface NavigateOptions {
   /** Use history.replaceState instead of pushState (for automatic fallbacks/normalization). */
   replace?: boolean;
@@ -31,7 +41,8 @@ export interface NavigateOptions {
 export type AppNavigate = (path: string, options?: NavigateOptions) => void;
 
 export type AppRoute =
-  | { page: 'dashboard' }
+  | { page: 'home'; canonicalPath?: string; shouldCanonicalize?: boolean }
+  | { page: 'dashboard'; canonicalPath?: string; shouldCanonicalize?: boolean }
   | { page: 'gallery' }
   | { page: 'creator' }
   | { page: 'brand_kit' }
@@ -68,7 +79,12 @@ export type AppRoute =
   | { page: 'pricing' }
   | { page: 'wallet' }
   | { page: 'history' }
-  | { page: 'admin' }
+  | {
+      page: 'admin';
+      tab: AdminTab;
+      canonicalPath: string;
+      shouldCanonicalize?: boolean;
+    }
   | { page: 'verify'; code: string }
   | { page: 'portal'; slug: string }
   | { page: 'payment_success' }
@@ -168,6 +184,46 @@ const CALENDAR_SLUG_TO_TAB: Record<string, CalendarEditorTab> = {
   design: 'design',
 };
 
+const ADMIN_TAB_TO_SLUG: Record<AdminTab, string> = {
+  payments: 'pembayaran',
+  payouts: 'pencairan',
+  gallery: 'galeri',
+  vouchers: 'voucher',
+  pricing: 'harga',
+  legal: 'legal',
+  referrals: 'referral',
+  customers: 'pelanggan',
+};
+
+const ADMIN_SLUG_TO_TAB: Record<string, AdminTab> = {
+  pembayaran: 'payments',
+  payments: 'payments',
+  'pembayaran-topup': 'payments',
+  topup: 'payments',
+  pencairan: 'payouts',
+  payouts: 'payouts',
+  'pencairan-kreator': 'payouts',
+  galeri: 'gallery',
+  gallery: 'gallery',
+  'kurasi-galeri': 'gallery',
+  voucher: 'vouchers',
+  vouchers: 'vouchers',
+  kupon: 'vouchers',
+  'voucher-kupon': 'vouchers',
+  harga: 'pricing',
+  pricing: 'pricing',
+  tarif: 'pricing',
+  'harga-kuota': 'pricing',
+  legal: 'legal',
+  'hapus-akun': 'legal',
+  'legal-hapus-akun': 'legal',
+  referral: 'referrals',
+  referrals: 'referrals',
+  pelanggan: 'customers',
+  customers: 'customers',
+  'pelanggan-bonus': 'customers',
+};
+
 // ============================================================================
 // Route Builders
 // ============================================================================
@@ -203,6 +259,10 @@ export function buildCalendarEditorRoute(
   tab: CalendarEditorTab = 'format'
 ): string {
   return `/kalender/${encodeURIComponent(templateId)}/${CALENDAR_TAB_TO_SLUG[tab]}`;
+}
+
+export function buildAdminRoute(tab: AdminTab = 'payments'): string {
+  return `/admin/${ADMIN_TAB_TO_SLUG[tab] ?? 'pembayaran'}`;
 }
 
 // ============================================================================
@@ -328,7 +388,20 @@ export function parseAppRoute(pathname: string): AppRoute {
   if (path === '/paket') return { page: 'pricing' };
   if (path === '/dompet') return { page: 'wallet' };
   if (path === '/riwayat') return { page: 'history' };
-  if (path === '/admin') return { page: 'admin' };
+  if (path === '/admin' || path.startsWith('/admin/')) {
+    const rest = path.slice('/admin'.length).replace(/^\/+/, '');
+    const segments = rest ? rest.split('/').map((s) => s.toLowerCase()) : [];
+    const rawSlug = segments[0] ?? '';
+    const mappedTab = rawSlug ? ADMIN_SLUG_TO_TAB[rawSlug] : undefined;
+    const tab: AdminTab = mappedTab ?? 'payments';
+    const canonicalPath = buildAdminRoute(tab);
+    return {
+      page: 'admin',
+      tab,
+      canonicalPath,
+      shouldCanonicalize: path !== canonicalPath,
+    };
+  }
   if (path === '/payment/success' || path === '/pembayaran/berhasil') {
     return { page: 'payment_success' };
   }
@@ -339,7 +412,16 @@ export function parseAppRoute(pathname: string): AppRoute {
   if (path === '/privacy') return { page: 'privacy' };
   if (path === '/security') return { page: 'security' };
 
-  return { page: 'dashboard' };
+  if (path === '/studio') return { page: 'dashboard' };
+  if (path === '/dashboard') {
+    return { page: 'dashboard', canonicalPath: '/studio', shouldCanonicalize: true };
+  }
+  if (path === '/beranda') {
+    return { page: 'home', canonicalPath: '/', shouldCanonicalize: true };
+  }
+  if (path === '/') return { page: 'home' };
+
+  return { page: 'home', canonicalPath: '/', shouldCanonicalize: true };
 }
 
 // ============================================================================
@@ -384,6 +466,17 @@ const CALENDAR_TAB_TITLES: Record<CalendarEditorTab, string> = {
   design: 'Tema & Desain · Generator Kalender',
 };
 
+const ADMIN_TAB_TITLES: Record<AdminTab, string> = {
+  payments: 'Pembayaran & Top-Up · Panel Admin',
+  payouts: 'Pencairan Kreator · Panel Admin',
+  gallery: 'Kurasi Galeri · Panel Admin',
+  vouchers: 'Voucher & Kupon · Panel Admin',
+  pricing: 'Harga & Kuota Cloud · Panel Admin',
+  legal: 'Legal & Hapus Akun · Panel Admin',
+  referrals: 'Referral · Panel Admin',
+  customers: 'Pelanggan & Bonus · Panel Admin',
+};
+
 export function getRouteDocumentTitle(route: AppRoute): string {
   const brand = 'myCertiCraft';
   switch (route.page) {
@@ -415,7 +508,7 @@ export function getRouteDocumentTitle(route: AppRoute): string {
     case 'history':
       return `Riwayat Terbit — ${brand}`;
     case 'admin':
-      return `Panel Admin — ${brand}`;
+      return `${ADMIN_TAB_TITLES[route.tab]} — ${brand}`;
     case 'verify':
       return `Verifikasi Sertifikat — ${brand}`;
     case 'portal':
@@ -430,6 +523,9 @@ export function getRouteDocumentTitle(route: AppRoute): string {
       return `Kebijakan Privasi — ${brand}`;
     case 'security':
       return `Keamanan Data — ${brand}`;
+    case 'dashboard':
+      return `Studio Desain — ${brand}`;
+    case 'home':
     default:
       return `${brand} — Studio Sertifikat, Kalender, Pas Foto & Kalkulator Cetak`;
   }
