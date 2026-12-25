@@ -355,6 +355,7 @@ export function sanitizePrintQuoteRecord(
       finishingSummary: clampStr(it.finishingSummary, 220),
       cuttingSummary: clampStr(it.cuttingSummary, 220),
       editSummary: clampStr(it.editSummary, 220),
+      ...(it.aiOperatorNote ? { aiOperatorNote: clampStr(it.aiOperatorNote, 300) } : {}),
       printSubtotalIdr: clampNonNeg(it.printSubtotalIdr),
       servicesSubtotalIdr: clampNonNeg(it.servicesSubtotalIdr),
       fileTotalIdr: clampNonNeg(it.fileTotalIdr),
@@ -420,6 +421,7 @@ export function buildQuoteRecordFromCart(params: {
   paidAmountIdr?: number;
   estimatedFinishAt?: string;
   quoteNumber?: string;
+  aiOperatorNoteByFileId?: Record<string, string>;
 }): PrintQuoteRecord {
   const {
     ownerId,
@@ -434,6 +436,7 @@ export function buildQuoteRecordFromCart(params: {
     paymentMethod = 'cash',
     paidAmountIdr = 0,
     estimatedFinishAt = '',
+    aiOperatorNoteByFileId,
   } = params;
   const now = new Date().toISOString();
 
@@ -442,6 +445,7 @@ export function buildQuoteRecordFromCart(params: {
     const finLines = f.serviceLines.filter((s) => s.category === 'finishing');
     const cutLines = f.serviceLines.filter((s) => s.category === 'cutting');
     const editLines = f.serviceLines.filter((s) => s.category === 'edit');
+    const aiNote = aiOperatorNoteByFileId?.[f.fileId]?.trim() || '';
 
     return {
       fileName: f.fileName,
@@ -461,6 +465,7 @@ export function buildQuoteRecordFromCart(params: {
       finishingSummary: finLines.map((l) => `${l.label} (${l.detail})`).join(', '),
       cuttingSummary: cutLines.map((l) => `${l.label} (${l.detail})`).join(', '),
       editSummary: editLines.map((l) => `${l.label} (${l.detail})`).join(', '),
+      ...(aiNote ? { aiOperatorNote: aiNote } : {}),
       printSubtotalIdr: f.printSubtotalIdr,
       servicesSubtotalIdr: f.servicesSubtotalIdr,
       fileTotalIdr: f.fileTotalIdr,

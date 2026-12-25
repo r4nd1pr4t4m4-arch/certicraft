@@ -599,7 +599,7 @@ export async function listMyWorkspaces(
 ): Promise<WorkspaceRecord[]> {
   try {
     const ownedSnap = await getDocs(
-      query(collection(db, 'workspaces'), where('ownerUid', '==', uid))
+      query(collection(db, 'workspaces'), where('ownerUid', '==', uid), limit(50))
     );
     const map = new Map<string, WorkspaceRecord>();
     ownedSnap.docs.forEach((d) => {
@@ -610,7 +610,11 @@ export async function listMyWorkspaces(
     if (cleanEmail) {
       try {
         const memberSnap = await getDocs(
-          query(collection(db, 'workspaces'), where('memberEmails', 'array-contains', cleanEmail))
+          query(
+            collection(db, 'workspaces'),
+            where('memberEmails', 'array-contains', cleanEmail),
+            limit(50)
+          )
         );
         memberSnap.docs.forEach((d) => {
           const rec = d.data() as WorkspaceRecord;
@@ -783,8 +787,22 @@ export async function submitBatchApprovalRequest(params: {
   validUntil?: string;
   requireAccessCode?: boolean;
 }): Promise<BatchApprovalRequestRecord> {
+  const currentUser = auth.currentUser;
+  if (!currentUser || currentUser.uid !== params.requesterUid) {
+    throw new Error('Sesi akun tidak cocok atau telah berakhir. Silakan masuk kembali.');
+  }
+  if (!currentUser.emailVerified) {
+    throw new Error('Verifikasi email akun Google Anda terlebih dahulu sebelum mengajukan persetujuan tim.');
+  }
+  const cleanEventTitle = params.eventTitle.trim().slice(0, 200);
+  const cleanIssuerName = params.issuerName.trim().slice(0, 160);
+  if (!cleanEventTitle || !cleanIssuerName) {
+    throw new Error('Judul Acara dan Nama Penyelenggara wajib diisi.');
+  }
+
   const now = new Date().toISOString();
   const id = safeId('apr');
+  const safeCount = Math.min(50000, Math.max(1, Math.floor(Number(params.recipientCount) || 1)));
   const record: BatchApprovalRequestRecord = stripUndefined({
     id,
     workspaceId: params.workspace.id,
@@ -793,10 +811,10 @@ export async function submitBatchApprovalRequest(params: {
     requesterName: params.requesterName.trim().slice(0, 120) || 'Operator',
     templateId: params.templateId.replace(/[^a-zA-Z0-9_-]/g, ''),
     templateName: params.templateName.trim().slice(0, 160),
-    eventTitle: params.eventTitle.trim().slice(0, 200),
-    issuerName: params.issuerName.trim().slice(0, 160),
-    recipientCount: Math.max(1, params.recipientCount),
-    validUntil: params.validUntil?.trim() || undefined,
+    eventTitle: cleanEventTitle,
+    issuerName: cleanIssuerName,
+    recipientCount: safeCount,
+    validUntil: params.validUntil?.trim().slice(0, 40) || undefined,
     requireAccessCode: Boolean(params.requireAccessCode),
     status: 'pending_approval' as const,
     createdAt: now,
@@ -863,7 +881,7 @@ export async function reviewBatchApproval(params: {
 export async function listMyCustomDomains(uid: string): Promise<CustomDomainRecord[]> {
   try {
     const snap = await getDocs(
-      query(collection(db, 'customDomains'), where('ownerUid', '==', uid))
+      query(collection(db, 'customDomains'), where('ownerUid', '==', uid), limit(100))
     );
     return snap.docs
       .map((d) => d.data() as CustomDomainRecord)

@@ -2,5 +2,5 @@
   "name": "CertiCraft",
   "description": "Studio desain dan generator sertifikat serta piagam berbasis formulir dinamis 100% di sisi browser dengan ekspor PDF duplex HD, Excel massal, dan paket .certpack.",
   "requestFramePermissions": [],
-  "majorCapabilities": []
+  "majorCapabilities": ["MAJOR_CAPABILITY_SERVER_SIDE_GEMINI_API"]
 }

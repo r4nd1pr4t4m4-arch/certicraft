@@ -536,9 +536,11 @@ export function WalletReferralPage({ onNavigate }: WalletReferralPageProps) {
                                   ? `Add-On Cloud +${ord.addonMb} MB`
                                   : ord.kind === 'bg_quota_addon'
                                     ? `Add-On Hapus Background (+${ord.addonBgQuota ?? 0} Kuota)`
-                                    : ord.kind === 'template_purchase'
-                                      ? `Beli Template: ${ord.publicTemplateTitle || 'Galeri Publik'}`
-                                      : `Langganan ${ord.targetTier === 'institution' ? 'Instansi' : 'Pro'} (${ord.billingCycle === 'yearly' ? 'Tahunan' : 'Bulanan'})`}
+                                    : ord.kind === 'ai_print_quota_addon'
+                                      ? `Add-On Analisis Dokumen AI (+${ord.addonAiPrintQuota ?? 0} Analisis)`
+                                      : ord.kind === 'template_purchase'
+                                        ? `Beli Template: ${ord.publicTemplateTitle || 'Galeri Publik'}`
+                                        : `Langganan ${ord.targetTier === 'institution' ? 'Instansi' : 'Pro'} (${ord.billingCycle === 'yearly' ? 'Tahunan' : 'Bulanan'})`}
                             </div>
                             <div className="font-mono text-xs text-zinc-500">
                               {ord.id} · {new Date(ord.createdAt).toLocaleDateString('id-ID')}

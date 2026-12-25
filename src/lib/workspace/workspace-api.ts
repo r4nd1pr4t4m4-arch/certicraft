@@ -212,10 +212,15 @@ export async function createDriveFolder(
     name: string;
     webViewLink?: string;
   };
+  const fallbackLink = `https://drive.google.com/drive/folders/${encodeURIComponent(data.id)}`;
+  const safeLink =
+    typeof data.webViewLink === 'string' && /^https:\/\//i.test(data.webViewLink)
+      ? data.webViewLink
+      : fallbackLink;
   return {
     id: data.id,
     name: data.name,
-    webViewLink: data.webViewLink || `https://drive.google.com/drive/folders/${data.id}`,
+    webViewLink: safeLink,
   };
 }
 
@@ -291,10 +296,16 @@ export async function uploadPdfToDriveFolder(params: {
     }
   }
 
+  const fallbackFileLink = `https://drive.google.com/file/d/${encodeURIComponent(uploaded.id)}/view`;
+  const safeFileLink =
+    typeof uploaded.webViewLink === 'string' && /^https:\/\//i.test(uploaded.webViewLink)
+      ? uploaded.webViewLink
+      : fallbackFileLink;
+
   return {
     id: uploaded.id,
     name: uploaded.name,
-    webViewLink: uploaded.webViewLink || `https://drive.google.com/file/d/${uploaded.id}/view`,
+    webViewLink: safeFileLink,
     webContentLink: uploaded.webContentLink,
     shareable,
   };
@@ -475,15 +486,6 @@ export async function convertOfficeFileToPdfViaGoogleDrive(params: {
   };
 }
 
-export async function convertDocxToPdfViaGoogleDrive(params: {
-  accessToken: string;
-  file: File;
-  signal?: AbortSignal;
-  onStage?: (stage: string) => void;
-}): Promise<DriveDocxConversionResult> {
-  return convertOfficeFileToPdfViaGoogleDrive({ ...params, kind: 'docx' });
-}
-
 /**
  * Menghapus file sementara hasil konversi DOCX dari Google Drive.
  * WAJIB hanya dipanggil setelah pengguna menyetujui dialog konfirmasi eksplisit di UI.
@@ -548,7 +550,10 @@ export function buildDriveLinksCsv(
     whatsappMessage: string;
   }>
 ): string {
-  const esc = (val: string) => `"${val.replace(/"/g, '""')}"`;
+  const esc = (val: string) => {
+    const safeVal = /^[=+\-@\t\r]/.test(val) ? `'${val}` : val;
+    return `"${safeVal.replace(/"/g, '""')}"`;
+  };
   const header = ['No', 'Nama Peserta', 'File PDF', 'No WhatsApp', 'Tautan Google Drive', 'Pesan Siap WhatsApp'];
   const lines = [header.map(esc).join(',')];
   for (const r of rows) {
@@ -608,7 +613,7 @@ function sanitizeHeaderValue(val: string): string {
   return val.replace(/[\r\n]+/g, ' ').trim();
 }
 
-export function buildRawMimeEmailWithPdf(params: {
+function buildRawMimeEmailWithPdf(params: {
   to: string;
   subject: string;
   bodyText: string;

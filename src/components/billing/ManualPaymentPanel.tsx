@@ -572,6 +572,8 @@ function getOrderKindTitle(order: PaymentRequestRecord): string {
   if (order.kind === 'storage_addon') return `Add-On Cloud +${order.addonMb ?? 0} MB`;
   if (order.kind === 'bg_quota_addon')
     return `Add-On Hapus Background (+${order.addonBgQuota ?? 0} Kuota)`;
+  if (order.kind === 'ai_print_quota_addon')
+    return `Add-On Analisis Dokumen AI (+${order.addonAiPrintQuota ?? 0} Analisis)`;
   if (order.kind === 'template_purchase')
     return `Beli Template: ${order.publicTemplateTitle || 'Galeri Publik'}`;
   return `Langganan ${order.targetTier === 'institution' ? 'Instansi' : 'Pro'} (${

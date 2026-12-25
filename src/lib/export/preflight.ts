@@ -44,7 +44,7 @@ export function runExportPreflight(
       ? bulkRows
       : [{ rowId: 'single', values: singleValues }];
 
-  const emptyCells = mode === 'bulk' ? findEmptyCellIssues(template, bulkRows) : [];
+  const emptyCells = findEmptyCellIssues(template, rows);
   const missingPhotos = mode === 'bulk' ? findMissingPhotos(template, bulkRows, bulkPhotoMap) : [];
   const minFontWarnings: MinFontWarning[] = [];
 

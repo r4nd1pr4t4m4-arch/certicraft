@@ -37,11 +37,14 @@ import type {
 import { DEFAULT_PRICING_CONFIG } from '@/src/types/cloud';
 import type { AssetRecord, TemplateRecord } from '@/src/types/template';
 import {
+  AI_PRINT_ADDON_ABSOLUTE_MAX_QUOTA,
   BG_ADDON_ABSOLUTE_MAX_QUOTA,
   calculateAddonCheckout,
+  calculateAiPrintAddonCheckout,
   calculateBgAddonCheckout,
   calculateDirectExternalCheckout,
   calculateSubscriptionCheckout,
+  getAiPrintAddonMaxCap,
   getBgAddonMaxCap,
   getCurrentPeriodKey,
   getEffectiveCloudQuotaMb,
@@ -543,6 +546,50 @@ export async function savePricingConfig(config: PricingConfig): Promise<void> {
         BG_ADDON_ABSOLUTE_MAX_QUOTA,
         Math.round(config.bgAddonMaxPurchaseQuota ?? BG_ADDON_ABSOLUTE_MAX_QUOTA)
       )
+    ),
+    proDailyAiPrintQuota: Math.max(0, Math.min(1000, Math.round(config.proDailyAiPrintQuota ?? 10))),
+    proMonthlyAiPrintQuota: Math.max(
+      0,
+      Math.min(10000, Math.round(config.proMonthlyAiPrintQuota ?? 150))
+    ),
+    instDailyAiPrintQuota: Math.max(
+      0,
+      Math.min(1000, Math.round(config.instDailyAiPrintQuota ?? 30))
+    ),
+    instMonthlyAiPrintQuota: Math.max(
+      0,
+      Math.min(20000, Math.round(config.instMonthlyAiPrintQuota ?? 500))
+    ),
+    aiPrintAddonPricePerQuotaIdr: Math.max(
+      100,
+      Math.min(100000, Math.round(config.aiPrintAddonPricePerQuotaIdr ?? 1045))
+    ),
+    aiPrintAddonBlock20Idr: Math.max(
+      1000,
+      Math.min(2000000, Math.round(config.aiPrintAddonBlock20Idr ?? 16500))
+    ),
+    aiPrintAddonBlock50Idr: Math.max(
+      2000,
+      Math.min(5000000, Math.round(config.aiPrintAddonBlock50Idr ?? 34375))
+    ),
+    aiPrintAddonBlock150Idr: Math.max(
+      5000,
+      Math.min(10000000, Math.round(config.aiPrintAddonBlock150Idr ?? 82500))
+    ),
+    aiPrintAddonMaxPurchaseQuota: Math.max(
+      1,
+      Math.min(
+        AI_PRINT_ADDON_ABSOLUTE_MAX_QUOTA,
+        Math.round(config.aiPrintAddonMaxPurchaseQuota ?? AI_PRINT_ADDON_ABSOLUTE_MAX_QUOTA)
+      )
+    ),
+    aiPrintAddonProDiscountPct: Math.max(
+      0,
+      Math.min(80, Math.round((Number(config.aiPrintAddonProDiscountPct ?? 5)) * 100) / 100)
+    ),
+    aiPrintAddonInstDiscountPct: Math.max(
+      0,
+      Math.min(80, Math.round((Number(config.aiPrintAddonInstDiscountPct ?? 10)) * 100) / 100)
     ),
     updatedAt: new Date().toISOString(),
   });
@@ -1499,6 +1546,229 @@ export async function submitBgAddonOrder(params: {
   return { order, instantActivated: false, midtransNotice };
 }
 
+export async function createAiPrintAddonOrder(params: {
+  uid: string;
+  userEmail: string;
+  userName: string;
+  addonAiPrintQuota: number;
+  pricing: PricingConfig;
+  currentSub: SubscriptionRecord;
+  wallet: WalletRecord;
+  useWallet: boolean;
+  preferredGateway: 'midtrans' | 'manual_transfer';
+  manualChannel?: ManualPaymentChannelSelection | null;
+  manualReference?: string;
+  uniqueCodeIdr?: number;
+  paymentProofDataUrl?: string;
+  paymentProofFileName?: string;
+}): Promise<{ order: PaymentRequestRecord; instantActivated: boolean; midtransNotice?: string }> {
+  const {
+    uid,
+    userEmail,
+    userName,
+    addonAiPrintQuota,
+    pricing,
+    currentSub,
+    wallet,
+    useWallet,
+    preferredGateway,
+    manualChannel,
+    manualReference,
+    uniqueCodeIdr: requestedUniqueCode,
+    paymentProofDataUrl,
+    paymentProofFileName,
+  } = params;
+
+  if (!isPaidSubscriptionActive(currentSub)) {
+    throw new Error(
+      'Add-On Kuota Analisis Dokumen AI hanya tersedia untuk pelanggan aktif paket Pro dan Instansi/Percetakan.'
+    );
+  }
+
+  const maxCap = getAiPrintAddonMaxCap(pricing);
+  const currentAiAddon = Math.max(
+    0,
+    Math.floor(Number(currentSub.aiPrintAddonQuotaRemaining ?? 0))
+  );
+  const remainingCap = Math.max(0, maxCap - currentAiAddon);
+  const requestedQty = Math.floor(Number(addonAiPrintQuota) || 0);
+
+  if (requestedQty < 1 || requestedQty > maxCap) {
+    throw new Error(`Jumlah Add-On per pembelian harus antara 1 hingga ${maxCap} analisis.`);
+  }
+  if (remainingCap <= 0) {
+    throw new Error(
+      `Saldo Add-On Analisis AI Anda sudah mencapai batas maksimal (${maxCap} kuota). Gunakan sebagian saldo terlebih dahulu sebelum membeli lagi.`
+    );
+  }
+  if (requestedQty > remainingCap) {
+    throw new Error(
+      `Maksimal total saldo Add-On di akun adalah ${maxCap} kuota. Saat ini Anda dapat membeli hingga +${remainingCap} kuota lagi.`
+    );
+  }
+
+  const calc = calculateAiPrintAddonCheckout({
+    addonAiPrintQuota: requestedQty,
+    pricing,
+    subscription: currentSub,
+    walletBalanceIdr: wallet.balanceIdr,
+    useWallet,
+    uniqueCodeIdr: sanitizeUniquePaymentCode(requestedUniqueCode),
+    paymentMethod: preferredGateway,
+    manualChannel,
+  });
+  const walletUsedIdr = calc.walletUsedIdr;
+  const finalPayableIdr = calc.finalPayableIdr;
+  const now = new Date().toISOString();
+  const orderId = safeId('aia');
+
+  // Instant atomic wallet purchase (rule validates Pro 5% / Instansi 10% active discount & max 300 cap)
+  if (
+    finalPayableIdr === 0 &&
+    walletUsedIdr >= calc.afterMemberDiscountIdr &&
+    wallet.balanceIdr >= walletUsedIdr
+  ) {
+    const txId = safeId('wtx');
+    const order: PaymentRequestRecord = stripUndefined({
+      id: orderId,
+      uid,
+      userEmail: userEmail.slice(0, 160),
+      userName: userName.slice(0, 120),
+      kind: 'ai_print_quota_addon',
+      targetTier: currentSub.tier === 'institution' ? 'institution' : 'pro',
+      billingCycle: 'none',
+      addonAiPrintQuota: calc.addonAiPrintQuota,
+      baseAmountIdr: calc.baseAmountIdr,
+      autoDiscountPct: calc.memberDiscountPct > 0 ? calc.memberDiscountPct : undefined,
+      totalDiscountIdr: calc.memberDiscountIdr > 0 ? calc.memberDiscountIdr : undefined,
+      walletUsedIdr,
+      transactionFeeIdr: 0,
+      uniqueCodeIdr: 0,
+      finalPayableIdr: 0,
+      method: 'wallet',
+      status: 'approved',
+      paymentReference: 'LUNAS_SALDO_AKUN',
+      createdAt: now,
+      updatedAt: now,
+    });
+
+    const batch = writeBatch(db);
+    batch.update(doc(db, 'wallets', uid), {
+      balanceIdr: wallet.balanceIdr - walletUsedIdr,
+      totalSpentIdr: wallet.totalSpentIdr + walletUsedIdr,
+      updatedAt: now,
+    });
+    batch.set(doc(db, 'wallets', uid, 'transactions', txId), {
+      id: txId,
+      uid,
+      type: 'addon_payment',
+      amountIdr: -walletUsedIdr,
+      description: `Add-On Kuota Analisis AI +${calc.addonAiPrintQuota} Analisis${
+        calc.memberDiscountPct > 0 ? ` (Diskon Member ${calc.memberDiscountPct}%)` : ''
+      }`,
+      referenceId: orderId,
+      createdAt: now,
+    });
+    batch.update(doc(db, 'subscriptions', uid), {
+      aiPrintAddonQuotaRemaining: Math.min(maxCap, currentAiAddon + calc.addonAiPrintQuota),
+      updatedAt: now,
+    });
+    batch.set(doc(db, 'paymentRequests', orderId), order);
+
+    try {
+      await batch.commit();
+      return { order, instantActivated: true };
+    } catch (err) {
+      handleFirestoreError(err, OperationType.WRITE, `paymentRequests/${orderId}`);
+    }
+  }
+
+  const cleanProofUrl = paymentProofDataUrl?.trim() || undefined;
+  if (preferredGateway === 'manual_transfer' && finalPayableIdr > 0) {
+    if (!manualChannel) {
+      throw new Error('Pilih bank atau QRIS tujuan transfer manual terlebih dahulu.');
+    }
+    if (
+      cleanProofUrl &&
+      (!cleanProofUrl.startsWith('data:image/') ||
+        cleanProofUrl.length < 24 ||
+        cleanProofUrl.length > 550000)
+    ) {
+      throw new Error('Format gambar bukti transfer tidak valid atau ukurannya melebihi batas.');
+    }
+  }
+
+  const resolvedChannel = resolveCheckoutTransactionFee({
+    method: preferredGateway,
+    manualChannel,
+    baseAmountIdr: calc.afterMemberDiscountIdr,
+    afterWalletIdr: calc.subtotalBeforeUniqueCodeIdr,
+    uniqueCodeIdr: calc.uniqueCodeIdr,
+    pricing,
+  });
+
+  const order: PaymentRequestRecord = stripUndefined({
+    id: orderId,
+    uid,
+    userEmail: userEmail.slice(0, 160),
+    userName: userName.slice(0, 120),
+    kind: 'ai_print_quota_addon',
+    targetTier: currentSub.tier === 'institution' ? 'institution' : 'pro',
+    billingCycle: 'none',
+    addonAiPrintQuota: calc.addonAiPrintQuota,
+    baseAmountIdr: calc.baseAmountIdr,
+    autoDiscountPct: calc.memberDiscountPct > 0 ? calc.memberDiscountPct : undefined,
+    totalDiscountIdr: calc.memberDiscountIdr > 0 ? calc.memberDiscountIdr : undefined,
+    walletUsedIdr,
+    transactionFeeIdr: calc.transactionFeeIdr,
+    uniqueCodeIdr: calc.uniqueCodeIdr,
+    finalPayableIdr,
+    method: preferredGateway,
+    manualChannelType:
+      preferredGateway === 'manual_transfer' ? resolvedChannel.resolvedChannelType : undefined,
+    manualBankId:
+      preferredGateway === 'manual_transfer' ? resolvedChannel.resolvedBankId : undefined,
+    manualBankLabel:
+      preferredGateway === 'manual_transfer'
+        ? resolvedChannel.channelSnapshotLabel?.slice(0, 200)
+        : undefined,
+    paymentProofDataUrl:
+      preferredGateway === 'manual_transfer' ? cleanProofUrl : undefined,
+    paymentProofFileName:
+      preferredGateway === 'manual_transfer' && cleanProofUrl
+        ? (paymentProofFileName?.trim().slice(0, 140) || 'bukti-transfer.jpg')
+        : undefined,
+    paymentProofUploadedAt:
+      preferredGateway === 'manual_transfer' && cleanProofUrl ? now : undefined,
+    status: 'pending',
+    paymentReference: manualReference?.trim().slice(0, 200) || undefined,
+    createdAt: now,
+    updatedAt: now,
+  });
+
+  try {
+    await setDoc(doc(db, 'paymentRequests', orderId), order);
+  } catch (err) {
+    handleFirestoreError(err, OperationType.WRITE, `paymentRequests/${orderId}`);
+  }
+
+  let midtransNotice: string | undefined;
+  if (preferredGateway === 'midtrans' && finalPayableIdr > 0) {
+    const snap = await startMidtransSnapPayment({
+      orderId,
+      grossAmount: finalPayableIdr,
+      customerName: userName,
+      customerEmail: userEmail,
+      itemName: `Add-On Analisis Dokumen AI +${calc.addonAiPrintQuota} Kuota`,
+    });
+    if (!snap.opened && snap.fallbackReason) {
+      midtransNotice = snap.fallbackReason;
+    }
+  }
+
+  return { order, instantActivated: false, midtransNotice };
+}
+
 export async function submitWalletTopupOrder(params: {
   uid: string;
   userEmail: string;
@@ -1935,6 +2205,7 @@ export interface PublishRecipientInput {
 
 export async function publishCertificateBatch(params: {
   uid: string;
+  isAdmin?: boolean;
   template: TemplateRecord;
   subscription: SubscriptionRecord;
   pricing: PricingConfig;
@@ -1958,6 +2229,7 @@ export async function publishCertificateBatch(params: {
 }> {
   const {
     uid,
+    isAdmin = false,
     template,
     subscription,
     pricing,
@@ -1976,21 +2248,46 @@ export async function publishCertificateBatch(params: {
     onProgress,
   } = params;
 
-  const tier = getEffectiveTier(subscription);
-  if (tier === 'free') {
-    throw new Error('Penerbitan Sertifikat Cloud, QR Verifikasi, dan Portal Peserta hanya tersedia untuk paket Pro dan Instansi/Percetakan.');
+  const currentUser = auth.currentUser;
+  if (!currentUser || currentUser.uid !== uid) {
+    throw new Error('Sesi akun tidak cocok atau telah berakhir. Silakan masuk kembali.');
   }
+  if (!currentUser.emailVerified) {
+    throw new Error(
+      'Verifikasi email akun Google Anda terlebih dahulu sebelum menerbitkan sertifikat Cloud.'
+    );
+  }
+
+  const cleanEventTitle = eventTitle.trim().slice(0, 200);
+  const cleanIssuerName = issuerName.trim().slice(0, 160);
+  if (!cleanEventTitle || !cleanIssuerName) {
+    throw new Error('Judul Acara dan Nama Penyelenggara wajib diisi sebelum menerbitkan.');
+  }
+  if (!Array.isArray(recipients) || recipients.length === 0) {
+    throw new Error('Minimal 1 peserta diperlukan untuk menerbitkan batch sertifikat.');
+  }
+
+  const tier = getEffectiveTier(subscription);
+  if (tier === 'free' && !isAdmin) {
+    throw new Error(
+      'Penerbitan Sertifikat Cloud, QR Verifikasi, dan Portal Peserta hanya tersedia untuk paket Pro dan Instansi/Percetakan.'
+    );
+  }
+  const hasInstansiAccess = tier === 'institution' || isAdmin;
 
   const useAccessCode = Boolean(requireAccessCode && accessCode?.trim());
   if (requireAccessCode && (!accessCode || accessCode.trim().length < 3)) {
-    throw new Error('Kode Akses Acara wajib diisi minimal 3 karakter jika fitur Kode Akses diaktifkan.');
+    throw new Error(
+      'Kode Akses Acara wajib diisi minimal 3 karakter jika fitur Kode Akses diaktifkan.'
+    );
   }
 
   const period = getCurrentPeriodKey();
   const currentMonthlyCount =
     subscription.monthlyIssuedPeriod === period ? subscription.monthlyIssuedCount : 0;
-  const monthlyLimit = getMonthlyCertQuotaLimit(tier, pricing);
-  if (currentMonthlyCount + recipients.length > monthlyLimit) {
+  const effectiveQuotaTier = isAdmin && tier === 'free' ? 'institution' : tier;
+  const monthlyLimit = getMonthlyCertQuotaLimit(effectiveQuotaTier, pricing);
+  if (!isAdmin && currentMonthlyCount + recipients.length > monthlyLimit) {
     throw new Error(
       `Kuota terbit sertifikat QR bulan ini tersisa ${Math.max(0, monthlyLimit - currentMonthlyCount)} dari ${monthlyLimit}.`
     );
@@ -2002,7 +2299,7 @@ export async function publishCertificateBatch(params: {
 
   const estimatedBatchBytes = snapshotBytes + recipients.length * 1600;
   const quotaBytes = getEffectiveCloudQuotaMb(subscription, pricing) * 1024 * 1024;
-  if (currentUsageBytes + estimatedBatchBytes > quotaBytes) {
+  if (!isAdmin && currentUsageBytes + estimatedBatchBytes > quotaBytes) {
     throw new Error(
       `Kuota Penyimpanan Cloud tidak mencukupi untuk menerbitkan batch ini (~${(estimatedBatchBytes / (1024 * 1024)).toFixed(2)} MB). Tambah Add-On Kuota atau hapus template/batch lama.`
     );
@@ -2011,22 +2308,34 @@ export async function publishCertificateBatch(params: {
   const now = new Date().toISOString();
   const issueDate = now.slice(0, 10);
   const cleanValidUntil = validUntil?.trim().slice(0, 40) || undefined;
-  const cleanCustomDomain = tier === 'institution' ? customDomain?.trim().toLowerCase().slice(0, 120) || undefined : undefined;
+  const cleanCustomDomain = hasInstansiAccess
+    ? customDomain?.trim().toLowerCase().slice(0, 120) || undefined
+    : undefined;
   const batchId = safeId('bat');
-  const portalSlug = (
-    customPortalSlug?.trim()
+  const portalSlug =
+    (customPortalSlug?.trim()
       ? customPortalSlug
           .trim()
           .toLowerCase()
           .replace(/[^a-z0-9-]+/g, '-')
           .replace(/^-+|-+$/g, '')
           .slice(0, 64)
-      : slugifyPortalName(eventTitle)
-  ) || slugifyPortalName('acara');
+      : slugifyPortalName(cleanEventTitle)) || slugifyPortalName('acara');
 
-  // Strip logo if not institution tier or exceeds rule size limit
+  // Cegah penimpaan portal yang sudah ada sebelumnya
+  const existingPortalSnap = await getDoc(doc(db, 'portals', portalSlug));
+  if (existingPortalSnap.exists()) {
+    throw new Error(
+      `URL Portal "${portalSlug}" sudah digunakan. Gunakan slug custom lain atau kosongkan agar dibuat otomatis.`
+    );
+  }
+
+  // Strip logo if not institution/admin, invalid raster data URI, or exceeds rule size limit
   const safeLogo =
-    tier === 'institution' && issuerLogoDataUrl && issuerLogoDataUrl.length <= 115000
+    hasInstansiAccess &&
+    issuerLogoDataUrl &&
+    issuerLogoDataUrl.length <= 115000 &&
+    /^data:image\/(png|jpeg|webp);base64,[A-Za-z0-9+/=]+$/i.test(issuerLogoDataUrl)
       ? issuerLogoDataUrl
       : undefined;
 
@@ -2034,8 +2343,8 @@ export async function publishCertificateBatch(params: {
     slug: portalSlug,
     batchId,
     ownerId: uid,
-    eventTitle: eventTitle.trim().slice(0, 200),
-    issuerName: issuerName.trim().slice(0, 160),
+    eventTitle: cleanEventTitle,
+    issuerName: cleanIssuerName,
     issuerLogoDataUrl: safeLogo,
     allowPdfDownload,
     requireAccessCode: useAccessCode,
@@ -2507,6 +2816,26 @@ export async function adminApprovePaymentRequest(
         deductTxType = 'addon_payment';
         deductTxDesc = `Potongan saldo untuk Add-On Hapus Background +${addBg} Kuota`;
       }
+    } else if (req.kind === 'ai_print_quota_addon') {
+      const maxCap = getAiPrintAddonMaxCap(pricing);
+      const addAi = Math.max(1, Math.min(maxCap, Math.floor(Number(req.addonAiPrintQuota || 0))));
+      const nextAiAddon = Math.min(
+        maxCap,
+        Math.max(0, Math.floor(Number(currentSub.aiPrintAddonQuotaRemaining ?? 0))) + addAi
+      );
+      wb.set(
+        doc(db, 'subscriptions', req.uid),
+        stripUndefined({
+          ...currentSub,
+          aiPrintAddonQuotaRemaining: nextAiAddon,
+          updatedAt: now,
+        })
+      );
+      if (req.walletUsedIdr > 0 && req.method !== 'wallet') {
+        walletDeduct = Math.min(currentWallet.balanceIdr, Math.round(req.walletUsedIdr));
+        deductTxType = 'addon_payment';
+        deductTxDesc = `Potongan saldo untuk Add-On Analisis AI +${addAi} Kuota`;
+      }
     } else if (req.kind === 'subscription') {
       const targetTier = req.targetTier === 'institution' ? 'institution' : 'pro';
       const targetCycle = req.billingCycle === 'yearly' ? 'yearly' : 'monthly';
@@ -2903,12 +3232,20 @@ export async function adminUpdateCustomerSubscription(params: {
   permanentAddonMb: number;
   adminBonusMb: number;
   bgAddonQuotaRemaining?: number;
+  aiPrintAddonQuotaRemaining?: number;
 }): Promise<void> {
   const now = new Date().toISOString();
   const resolvedBgAddon =
     params.bgAddonQuotaRemaining !== undefined
       ? Math.max(0, Math.min(BG_ADDON_ABSOLUTE_MAX_QUOTA, Math.round(params.bgAddonQuotaRemaining)))
       : params.current?.bgAddonQuotaRemaining;
+  const resolvedAiPrintAddon =
+    params.aiPrintAddonQuotaRemaining !== undefined
+      ? Math.max(
+          0,
+          Math.min(AI_PRINT_ADDON_ABSOLUTE_MAX_QUOTA, Math.round(params.aiPrintAddonQuotaRemaining))
+        )
+      : params.current?.aiPrintAddonQuotaRemaining;
   const next: SubscriptionRecord = stripUndefined({
     uid: params.uid,
     tier: params.tier,
@@ -2926,6 +3263,11 @@ export async function adminUpdateCustomerSubscription(params: {
     bgDailyUsedDate: params.current?.bgDailyUsedDate,
     bgMonthlyUsedCount: params.current?.bgMonthlyUsedCount,
     bgMonthlyUsedPeriod: params.current?.bgMonthlyUsedPeriod,
+    aiPrintAddonQuotaRemaining: resolvedAiPrintAddon,
+    aiPrintDailyUsedCount: params.current?.aiPrintDailyUsedCount,
+    aiPrintDailyUsedDate: params.current?.aiPrintDailyUsedDate,
+    aiPrintMonthlyUsedCount: params.current?.aiPrintMonthlyUsedCount,
+    aiPrintMonthlyUsedPeriod: params.current?.aiPrintMonthlyUsedPeriod,
     activatedVia: params.tier === 'free' ? 'free' : 'manual_admin',
     updatedAt: now,
   });

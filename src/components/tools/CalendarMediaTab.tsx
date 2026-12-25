@@ -19,12 +19,14 @@ import {
   Upload,
   X,
 } from 'lucide-react';
+import { Modal } from '@/src/components/ui/Modal';
 import {
   CALENDAR_THEMES,
   MAX_CALENDAR_PAGE_IMAGES,
   getEffectiveCalendarMedia,
   getEffectivePageMediaStyle,
   getStoredPageImages,
+  isSafeCalendarImageSrc,
 } from '@/src/lib/calendar/presets';
 import {
   computeCalendarSlotBoxes,
@@ -50,12 +52,35 @@ interface CalendarMediaTabProps {
   activePageIdx: number;
   imageCache: Map<string, HTMLImageElement>;
   imagesVersion: number;
+  disabled?: boolean;
   onSelectPage: (pageIdx: number) => void;
   onUpdateMedia: (updater: (prev: CalendarMediaConfig) => CalendarMediaConfig) => void;
   onToast: (msg: string, type?: 'success' | 'info' | 'error') => void;
 }
 
+type MediaConfirmAction =
+  | { kind: 'delete_photo'; index: number; name: string }
+  | { kind: 'delete_logo'; side: 'left' | 'right'; name: string }
+  | { kind: 'copy_layout_all'; sourcePage: number; totalPages: number }
+  | { kind: 'copy_photos_all'; sourcePage: number; photoCount: number; totalPages: number };
+
 const MAX_UPLOAD_BYTES = 15 * 1024 * 1024;
+const ALLOWED_RASTER_IMAGE_MIMES = new Set([
+  'image/jpeg',
+  'image/png',
+  'image/webp',
+  'image/gif',
+]);
+
+function clampNum(val: number, min: number, max: number, fallback: number): number {
+  if (!Number.isFinite(val)) return fallback;
+  return Math.max(min, Math.min(max, val));
+}
+
+function sanitizeUploadFileName(raw: string, fallback: string): string {
+  const cleaned = raw.replace(/[\x00-\x1F\x7F]/g, '').trim().slice(0, 80);
+  return cleaned || fallback;
+}
 
 function createImageAssetId(): string {
   return `cal_img_${Date.now()}_${Math.random().toString(36).slice(2, 8)}`;
@@ -70,18 +95,22 @@ async function readAndResizeImageFile(
   naturalWidth: number;
   naturalHeight: number;
 }> {
-  if (!file.type.startsWith('image/')) {
-    throw new Error('Pilih file gambar berformat JPG, PNG, atau WebP.');
+  const mimeType = (file.type || '').toLowerCase();
+  if (!ALLOWED_RASTER_IMAGE_MIMES.has(mimeType)) {
+    throw new Error('Format tidak didukung. Pilih gambar JPG, PNG, WebP, atau GIF (bukan SVG).');
   }
-  if (file.size > MAX_UPLOAD_BYTES) {
-    throw new Error('Ukuran file maksimal 15 MB.');
+  if (file.size <= 0 || file.size > MAX_UPLOAD_BYTES) {
+    throw new Error('Ukuran file harus antara 1 byte hingga 15 MB.');
   }
 
   const rawDataUrl = await new Promise<string>((resolve, reject) => {
     const reader = new FileReader();
     reader.onload = () => {
-      if (typeof reader.result === 'string') resolve(reader.result);
-      else reject(new Error('Gagal membaca file gambar.'));
+      if (typeof reader.result === 'string' && isSafeCalendarImageSrc(reader.result)) {
+        resolve(reader.result);
+      } else {
+        reject(new Error('Format data file gambar tidak valid.'));
+      }
     };
     reader.onerror = () => reject(new Error('Gagal membaca file gambar.'));
     reader.readAsDataURL(file);
@@ -94,8 +123,11 @@ async function readAndResizeImageFile(
     el.src = rawDataUrl;
   });
 
-  const srcW = img.naturalWidth || 1;
-  const srcH = img.naturalHeight || 1;
+  const srcW = img.naturalWidth || 0;
+  const srcH = img.naturalHeight || 0;
+  if (srcW <= 0 || srcH <= 0) {
+    throw new Error('Dimensi gambar tidak terbaca.');
+  }
   const maxDim = Math.max(srcW, srcH);
   const scale = maxDim > opts.maxEdge ? opts.maxEdge / maxDim : 1;
   const targetW = Math.max(1, Math.round(srcW * scale));
@@ -106,12 +138,7 @@ async function readAndResizeImageFile(
   canvas.height = targetH;
   const ctx = canvas.getContext('2d');
   if (!ctx) {
-    return {
-      srcDataUrl: rawDataUrl,
-      name: file.name,
-      naturalWidth: srcW,
-      naturalHeight: srcH,
-    };
+    throw new Error('Browser tidak dapat memproses gambar saat ini.');
   }
 
   ctx.imageSmoothingEnabled = true;
@@ -129,7 +156,7 @@ async function readAndResizeImageFile(
 
   return {
     srcDataUrl: outUrl,
-    name: file.name,
+    name: sanitizeUploadFileName(file.name, opts.preserveAlpha ? 'Logo' : 'Foto'),
     naturalWidth: targetW,
     naturalHeight: targetH,
   };
@@ -189,6 +216,7 @@ export function CalendarMediaTab({
   activePageIdx,
   imageCache,
   imagesVersion,
+  disabled = false,
   onSelectPage,
   onUpdateMedia,
   onToast,
@@ -214,15 +242,8 @@ export function CalendarMediaTab({
     activeImages.length > 0 ? Math.min(selectedImgIdx, activeImages.length - 1) : 0;
   const activeImage = activeImages[safeSelectedIdx] ?? null;
 
-  // Keep selected index valid when switching pages or deleting images
-  useEffect(() => {
-    if (activeImages.length === 0) {
-      setSelectedImgIdx(0);
-    } else if (selectedImgIdx >= activeImages.length) {
-      setSelectedImgIdx(activeImages.length - 1);
-    }
-  }, [activeImages.length, activePageIdx, selectedImgIdx]);
-
+  const mountedRef = useRef(true);
+  const uploadInFlightRef = useRef(false);
   const addPhotosInputRef = useRef<HTMLInputElement>(null);
   const replacePhotoInputRef = useRef<HTMLInputElement>(null);
   const leftLogoInputRef = useRef<HTMLInputElement>(null);
@@ -240,6 +261,35 @@ export function CalendarMediaTab({
   const [isDropHover, setIsDropHover] = useState(false);
   const [uploadingPhoto, setUploadingPhoto] = useState(false);
   const [uploadingLogoSide, setUploadingLogoSide] = useState<'left' | 'right' | null>(null);
+  const [pendingConfirm, setPendingConfirm] = useState<MediaConfirmAction | null>(null);
+  const [failedImageUrls, setFailedImageUrls] = useState<Record<string, true>>({});
+
+  const isBusy = disabled || uploadingPhoto || Boolean(uploadingLogoSide);
+
+  useEffect(() => {
+    mountedRef.current = true;
+    return () => {
+      mountedRef.current = false;
+    };
+  }, []);
+
+  // Keep selected index valid and cancel active drag/confirm state when switching pages or photos
+  useEffect(() => {
+    if (activeImages.length === 0) {
+      setSelectedImgIdx(0);
+    } else if (selectedImgIdx >= activeImages.length) {
+      setSelectedImgIdx(activeImages.length - 1);
+    }
+  }, [activeImages.length, activePageIdx, selectedImgIdx]);
+
+  useEffect(() => {
+    dragStateRef.current = null;
+    setIsDraggingPhoto(false);
+  }, [activePageIdx, activeImage?.id]);
+
+  useEffect(() => {
+    setPendingConfirm(null);
+  }, [activePageIdx]);
 
   // Compute exact tile box for the currently selected image in the collage
   const activeTileBox = useMemo(() => {
@@ -269,6 +319,7 @@ export function CalendarMediaTab({
   const mutateActiveStyle = (
     updater: (prev: CalendarPageMediaLayout) => CalendarPageMediaLayout
   ) => {
+    if (disabled) return;
     onUpdateMedia((prev) => {
       const currentStyle = getEffectivePageMediaStyle(prev, activePageIdx);
       const nextStyle = updater(currentStyle);
@@ -294,21 +345,24 @@ export function CalendarMediaTab({
     });
   };
 
-  // Mutate the list of up to 4 images for the active scope (all_pages or activePageIdx)
+  // Mutate the list of up to 4 images for a specific page/scope (defaulting to active page)
   const mutateActiveImageList = (
-    updater: (prevList: CalendarImageAsset[]) => CalendarImageAsset[]
+    updater: (prevList: CalendarImageAsset[]) => CalendarImageAsset[],
+    pageIdxOverride?: number
   ) => {
+    if (disabled) return;
+    const targetIdx = pageIdxOverride ?? activePageIdx;
     onUpdateMedia((prev) => {
-      const currentList = getStoredPageImages(prev, activePageIdx);
+      const currentList = getStoredPageImages(prev, targetIdx);
       const nextList = updater(currentList).slice(0, MAX_CALENDAR_PAGE_IMAGES);
       if (prev.scope === 'per_page') {
         const nextSets: Record<number, CalendarImageAsset[]> = {
           ...(prev.pageImageSets ?? {}),
         };
         if (nextList.length > 0) {
-          nextSets[activePageIdx] = nextList;
+          nextSets[targetIdx] = nextList;
         } else {
-          delete nextSets[activePageIdx];
+          delete nextSets[targetIdx];
         }
         return {
           ...prev,
@@ -341,8 +395,6 @@ export function CalendarMediaTab({
   useEffect(() => {
     const canvas = cropCanvasRef.current;
     if (!canvas || !activeImage) return;
-    const imgEl = imageCache.get(activeImage.srcDataUrl);
-    if (!imgEl || !imgEl.complete || imgEl.naturalWidth <= 0) return;
 
     const baseW = 300;
     const baseH = Math.round(baseW / previewAspect);
@@ -358,6 +410,11 @@ export function CalendarMediaTab({
     ctx.clearRect(0, 0, wPx, hPx);
     ctx.fillStyle = '#F4F4F5';
     ctx.fillRect(0, 0, wPx, hPx);
+
+    const imgEl = imageCache.get(activeImage.srcDataUrl);
+    if (!imgEl || !imgEl.complete || imgEl.naturalWidth <= 0) {
+      return;
+    }
 
     const tileWMm = Math.max(15, activeTileBox?.wMm ?? 120);
     const previewPxPerMm = wPx / tileWMm;
@@ -403,6 +460,7 @@ export function CalendarMediaTab({
   ]);
 
   const handleSlotScopeChange = (nextScope: CalendarImageScope) => {
+    if (disabled) return;
     onUpdateMedia((prev) => {
       if ((prev.slotScope ?? 'all_pages') === nextScope) return prev;
       if (nextScope === 'per_page') {
@@ -441,6 +499,7 @@ export function CalendarMediaTab({
   };
 
   const handleSlotChange = (nextSlot: CalendarImageSlot) => {
+    if (disabled) return;
     const prevSlot = pageStyle.slot;
     onUpdateMedia((prev) => {
       const currentStyle = getEffectivePageMediaStyle(prev, activePageIdx);
@@ -528,7 +587,8 @@ export function CalendarMediaTab({
     });
   };
 
-  const handleCopyLayoutToAllPages = () => {
+  const executeCopyLayoutToAllPages = () => {
+    if (disabled) return;
     const activeLayout = { ...pageStyle };
     onUpdateMedia((prev) => {
       const nextLayouts: Record<number, CalendarPageMediaLayout> = {};
@@ -544,6 +604,7 @@ export function CalendarMediaTab({
   };
 
   const handlePhotoScopeChange = (nextScope: CalendarImageScope) => {
+    if (disabled) return;
     onUpdateMedia((prev) => {
       if (prev.scope === nextScope) return prev;
       if (nextScope === 'per_page') {
@@ -583,11 +644,15 @@ export function CalendarMediaTab({
   };
 
   const handleAddPhotoFiles = async (fileList: FileList | File[] | null | undefined) => {
-    if (!fileList || fileList.length === 0) return;
+    if (disabled || uploadInFlightRef.current || !fileList || fileList.length === 0) return;
     const files = Array.from(fileList);
-    const remainingSlots = MAX_CALENDAR_PAGE_IMAGES - activeImages.length;
+    const targetPageIdx = activePageIdx;
+    const targetScope = media.scope;
+    const initialCount = activeImages.length;
+    const remainingSlots = MAX_CALENDAR_PAGE_IMAGES - initialCount;
     if (remainingSlots <= 0) {
       onToast('Maksimal 4 gambar per halaman sudah terisi. Hapus atau ganti foto yang ada.', 'info');
+      if (addPhotosInputRef.current) addPhotosInputRef.current.value = '';
       return;
     }
 
@@ -595,39 +660,55 @@ export function CalendarMediaTab({
     const skippedCount = files.length - filesToProcess.length;
     const defaults = getDefaultPerImageStyle(pageStyle.slot);
 
+    uploadInFlightRef.current = true;
     setUploadingPhoto(true);
     try {
       const addedAssets: CalendarImageAsset[] = [];
+      let failedCount = 0;
+      let lastErrorMsg = '';
+
       for (const file of filesToProcess) {
-        const parsed = await readAndResizeImageFile(file, {
-          maxEdge: 1600,
-          preserveAlpha: false,
-        });
-        addedAssets.push({
-          id: createImageAssetId(),
-          ...parsed,
-          zoom: 1,
-          offsetX: 0,
-          offsetY: 0,
-          rotationDeg: 0,
-          opacity: defaults.opacity,
-          overlayMode: defaults.overlayMode,
-          overlayOpacity: defaults.overlayOpacity,
-          borderRadiusMm: defaults.borderRadiusMm,
-          caption: '',
-        });
+        try {
+          const parsed = await readAndResizeImageFile(file, {
+            maxEdge: 1600,
+            preserveAlpha: false,
+          });
+          addedAssets.push({
+            id: createImageAssetId(),
+            ...parsed,
+            zoom: 1,
+            offsetX: 0,
+            offsetY: 0,
+            rotationDeg: 0,
+            opacity: defaults.opacity,
+            overlayMode: defaults.overlayMode,
+            overlayOpacity: defaults.overlayOpacity,
+            borderRadiusMm: defaults.borderRadiusMm,
+            caption: '',
+          });
+        } catch (err) {
+          failedCount += 1;
+          lastErrorMsg = err instanceof Error ? err.message : 'File gambar gagal diproses.';
+        }
       }
+
+      if (!mountedRef.current) return;
 
       if (addedAssets.length > 0) {
         const nextFocusIdx = Math.min(
           MAX_CALENDAR_PAGE_IMAGES - 1,
-          activeImages.length + addedAssets.length - 1
+          initialCount + addedAssets.length - 1
         );
-        mutateActiveImageList((prevList) => [...prevList, ...addedAssets]);
+        mutateActiveImageList((prevList) => [...prevList, ...addedAssets], targetPageIdx);
         setSelectedImgIdx(nextFocusIdx);
         const pageLabel =
-          media.scope === 'per_page' ? `Halaman ${activePageIdx + 1}` : 'kalender';
-        if (skippedCount > 0) {
+          targetScope === 'per_page' ? `Halaman ${targetPageIdx + 1}` : 'kalender';
+        if (failedCount > 0) {
+          onToast(
+            `${addedAssets.length} foto ditambahkan ke ${pageLabel}, ${failedCount} file dilewati (${lastErrorMsg}).`,
+            'info'
+          );
+        } else if (skippedCount > 0) {
           onToast(
             `${addedAssets.length} foto ditambahkan ke ${pageLabel} (${skippedCount} file dilewati karena batas maks. 4 foto).`,
             'info'
@@ -640,41 +721,56 @@ export function CalendarMediaTab({
             'success'
           );
         }
+      } else if (failedCount > 0) {
+        onToast(lastErrorMsg || 'Gagal memuat foto.', 'error');
       }
-    } catch (err) {
-      onToast(err instanceof Error ? err.message : 'Gagal memuat foto.', 'error');
     } finally {
-      setUploadingPhoto(false);
+      uploadInFlightRef.current = false;
+      if (mountedRef.current) setUploadingPhoto(false);
       if (addPhotosInputRef.current) addPhotosInputRef.current.value = '';
     }
   };
 
   const handleReplaceSelectedPhoto = async (file: File | null | undefined) => {
-    if (!file || !activeImage) return;
+    if (disabled || uploadInFlightRef.current || !file || !activeImage) return;
+    const targetPageIdx = activePageIdx;
+    const targetImgIdx = safeSelectedIdx;
+    uploadInFlightRef.current = true;
     setUploadingPhoto(true);
     try {
       const parsed = await readAndResizeImageFile(file, {
         maxEdge: 1600,
         preserveAlpha: false,
       });
-      mutateSelectedImage((prev) => ({
-        ...prev,
-        ...parsed,
-        zoom: 1,
-        offsetX: 0,
-        offsetY: 0,
-        rotationDeg: 0,
-      }));
-      onToast(`Gambar ${safeSelectedIdx + 1} berhasil diganti.`, 'success');
+      if (!mountedRef.current) return;
+      mutateActiveImageList((list) => {
+        const target = list[targetImgIdx];
+        if (!target) return list;
+        const next = [...list];
+        next[targetImgIdx] = {
+          ...target,
+          ...parsed,
+          zoom: 1,
+          offsetX: 0,
+          offsetY: 0,
+          rotationDeg: 0,
+        };
+        return next;
+      }, targetPageIdx);
+      onToast(`Gambar ${targetImgIdx + 1} berhasil diganti.`, 'success');
     } catch (err) {
-      onToast(err instanceof Error ? err.message : 'Gagal mengganti foto.', 'error');
+      if (mountedRef.current) {
+        onToast(err instanceof Error ? err.message : 'Gagal mengganti foto.', 'error');
+      }
     } finally {
-      setUploadingPhoto(false);
+      uploadInFlightRef.current = false;
+      if (mountedRef.current) setUploadingPhoto(false);
       if (replacePhotoInputRef.current) replacePhotoInputRef.current.value = '';
     }
   };
 
   const handleMoveSelectedImage = (direction: -1 | 1) => {
+    if (disabled) return;
     const targetIdx = safeSelectedIdx + direction;
     if (targetIdx < 0 || targetIdx >= activeImages.length) return;
     mutateActiveImageList((list) => {
@@ -687,16 +783,16 @@ export function CalendarMediaTab({
     setSelectedImgIdx(targetIdx);
   };
 
-  const handleDeleteSelectedImage = () => {
-    if (!activeImage) return;
-    const deletedNum = safeSelectedIdx + 1;
-    mutateActiveImageList((list) => list.filter((_, i) => i !== safeSelectedIdx));
+  const executeDeleteSelectedImage = (indexToDelete: number) => {
+    if (disabled) return;
+    mutateActiveImageList((list) => list.filter((_, i) => i !== indexToDelete));
     setSelectedImgIdx((prev) => Math.max(0, Math.min(prev, activeImages.length - 2)));
-    onToast(`Gambar ${deletedNum} dihapus dari galeri.`, 'info');
+    onToast(`Gambar ${indexToDelete + 1} dihapus dari galeri.`, 'info');
   };
 
-  const handleCopyActiveSetToAllPages = () => {
-    if (activeImages.length === 0) return;
+  const executeCopyActiveSetToAllPages = () => {
+    if (disabled || activeImages.length === 0) return;
+    const count = activeImages.length;
     onUpdateMedia((prev) => {
       const nextSets: Record<number, CalendarImageAsset[]> = {};
       for (let i = 0; i < pages.length; i++) {
@@ -705,7 +801,7 @@ export function CalendarMediaTab({
       return { ...prev, pageImageSets: nextSets, pageImages: {} };
     });
     onToast(
-      `${activeImages.length} foto dari Halaman ${activePageIdx + 1} diterapkan ke semua ${pages.length} halaman.`,
+      `${count} foto dari Halaman ${activePageIdx + 1} diterapkan ke semua ${pages.length} halaman.`,
       'success'
     );
   };
@@ -714,13 +810,15 @@ export function CalendarMediaTab({
     side: 'left' | 'right',
     file: File | null | undefined
   ) => {
-    if (!file) return;
+    if (disabled || uploadInFlightRef.current || !file) return;
+    uploadInFlightRef.current = true;
     setUploadingLogoSide(side);
     try {
       const parsed = await readAndResizeImageFile(file, {
         maxEdge: 800,
         preserveAlpha: true,
       });
+      if (!mountedRef.current) return;
       onUpdateMedia((prev) => {
         const existing = side === 'left' ? prev.logo : prev.secondaryLogo;
         const nextLogo: CalendarLogoAsset = {
@@ -739,15 +837,19 @@ export function CalendarMediaTab({
         'success'
       );
     } catch (err) {
-      onToast(err instanceof Error ? err.message : 'Gagal memuat logo.', 'error');
+      if (mountedRef.current) {
+        onToast(err instanceof Error ? err.message : 'Gagal memuat logo.', 'error');
+      }
     } finally {
-      setUploadingLogoSide(null);
+      uploadInFlightRef.current = false;
+      if (mountedRef.current) setUploadingLogoSide(null);
       if (side === 'left' && leftLogoInputRef.current) leftLogoInputRef.current.value = '';
       if (side === 'right' && rightLogoInputRef.current) rightLogoInputRef.current.value = '';
     }
   };
 
   const handleSwapLogos = () => {
+    if (disabled) return;
     onUpdateMedia((prev) => ({
       ...prev,
       logo: prev.secondaryLogo ? { ...prev.secondaryLogo, position: 'left' } : null,
@@ -756,8 +858,30 @@ export function CalendarMediaTab({
     onToast('Posisi Logo Kiri dan Kanan berhasil ditukar.', 'info');
   };
 
+  const handleConfirmPendingAction = () => {
+    if (!pendingConfirm || isBusy) return;
+    const action = pendingConfirm;
+    setPendingConfirm(null);
+    if (action.kind === 'delete_photo') {
+      executeDeleteSelectedImage(action.index);
+    } else if (action.kind === 'delete_logo') {
+      const isLeft = action.side === 'left';
+      onUpdateMedia((prev) =>
+        isLeft ? { ...prev, logo: null } : { ...prev, secondaryLogo: null }
+      );
+      onToast(
+        isLeft ? 'Logo 1 (Kiri) dihapus.' : 'Logo 2 (Kanan) dihapus.',
+        'info'
+      );
+    } else if (action.kind === 'copy_layout_all') {
+      executeCopyLayoutToAllPages();
+    } else if (action.kind === 'copy_photos_all') {
+      executeCopyActiveSetToAllPages();
+    }
+  };
+
   const handleCropPointerDown = (e: React.PointerEvent<HTMLCanvasElement>) => {
-    if (!activeImage) return;
+    if (disabled || !activeImage) return;
     e.currentTarget.setPointerCapture(e.pointerId);
     setIsDraggingPhoto(true);
     dragStateRef.current = {
@@ -831,6 +955,8 @@ export function CalendarMediaTab({
     activeImage?.borderRadiusMm ?? (pageStyle.slot === 'background' ? 0 : 2.2);
   const selectedCaption = activeImage?.caption ?? '';
 
+  const logoCount = (media.logo ? 1 : 0) + (media.secondaryLogo ? 1 : 0);
+
   const renderLogoSlotCard = (
     side: 'left' | 'right',
     logoAsset: CalendarLogoAsset | null | undefined,
@@ -839,6 +965,7 @@ export function CalendarMediaTab({
     const isLeft = side === 'left';
     const label = isLeft ? 'Logo 1 · Kiri Header' : 'Logo 2 · Kanan Header';
     const isUploading = uploadingLogoSide === side;
+    const logoBroken = Boolean(logoAsset && failedImageUrls[logoAsset.srcDataUrl]);
 
     return (
       <div className="space-y-2 rounded-lg border border-zinc-200 bg-zinc-50/70 p-2.5 dark:border-zinc-800 dark:bg-zinc-900/40">
@@ -847,16 +974,15 @@ export function CalendarMediaTab({
           {logoAsset && (
             <button
               type="button"
-              onClick={() => {
-                onUpdateMedia((prev) =>
-                  isLeft ? { ...prev, logo: null } : { ...prev, secondaryLogo: null }
-                );
-                onToast(
-                  isLeft ? 'Logo 1 (Kiri) dihapus.' : 'Logo 2 (Kanan) dihapus.',
-                  'info'
-                );
-              }}
-              className="font-medium text-red-600 hover:underline dark:text-red-400"
+              disabled={isBusy}
+              onClick={() =>
+                setPendingConfirm({
+                  kind: 'delete_logo',
+                  side,
+                  name: logoAsset.name,
+                })
+              }
+              className="font-medium text-red-600 hover:underline disabled:opacity-45 dark:text-red-400"
             >
               Hapus
             </button>
@@ -866,9 +992,9 @@ export function CalendarMediaTab({
         {!logoAsset ? (
           <button
             type="button"
-            disabled={isUploading}
+            disabled={isBusy}
             onClick={() => inputRef.current?.click()}
-            className="flex h-9 w-full items-center justify-center gap-1.5 rounded-md border border-dashed border-zinc-300 bg-white px-2.5 text-xs font-medium text-zinc-700 transition-colors hover:border-indigo-400 hover:bg-indigo-50/40 dark:border-zinc-700 dark:bg-zinc-950/60 dark:text-zinc-300 dark:hover:border-indigo-600"
+            className="flex h-10 w-full items-center justify-center gap-1.5 rounded-md border border-dashed border-zinc-300 bg-white px-2.5 text-xs font-medium text-zinc-700 transition-colors hover:border-indigo-400 hover:bg-indigo-50/40 disabled:opacity-45 sm:h-9 dark:border-zinc-700 dark:bg-zinc-950/60 dark:text-zinc-300 dark:hover:border-indigo-600"
           >
             <Upload className="h-3.5 w-3.5 text-indigo-600 dark:text-indigo-400" />
             <span>
@@ -883,11 +1009,19 @@ export function CalendarMediaTab({
           <div className="space-y-2">
             <div className="flex items-center gap-2.5">
               <div className="flex h-10 w-10 shrink-0 items-center justify-center overflow-hidden rounded-md border border-zinc-200 bg-white p-1 dark:border-zinc-700 dark:bg-zinc-800">
-                <img
-                  src={logoAsset.srcDataUrl}
-                  alt={logoAsset.name}
-                  className="max-h-full max-w-full object-contain"
-                />
+                {!logoBroken ? (
+                  <img
+                    src={logoAsset.srcDataUrl}
+                    alt={logoAsset.name}
+                    referrerPolicy="no-referrer"
+                    onError={() =>
+                      setFailedImageUrls((prev) => ({ ...prev, [logoAsset.srcDataUrl]: true }))
+                    }
+                    className="max-h-full max-w-full object-contain"
+                  />
+                ) : (
+                  <Building2 className="h-4 w-4 text-zinc-400" />
+                )}
               </div>
               <div className="min-w-0 flex-1">
                 <div className="truncate text-xs font-medium text-zinc-800 dark:text-zinc-200">
@@ -899,9 +1033,9 @@ export function CalendarMediaTab({
               </div>
               <button
                 type="button"
-                disabled={isUploading}
+                disabled={isBusy}
                 onClick={() => inputRef.current?.click()}
-                className="h-7 shrink-0 rounded-md border border-zinc-200 bg-white px-2 text-[11px] font-medium text-zinc-700 hover:bg-zinc-50 dark:border-zinc-700 dark:bg-zinc-900 dark:text-zinc-200"
+                className="h-9 shrink-0 rounded-md border border-zinc-200 bg-white px-2.5 text-[11px] font-medium text-zinc-700 hover:bg-zinc-50 disabled:opacity-45 sm:h-7 sm:px-2 dark:border-zinc-700 dark:bg-zinc-900 dark:text-zinc-200"
               >
                 Ganti
               </button>
@@ -918,12 +1052,14 @@ export function CalendarMediaTab({
               </div>
               <input
                 type="range"
+                aria-label={`Ukuran ${label}`}
+                disabled={disabled}
                 min={50}
                 max={130}
                 step={5}
                 value={logoAsset.scalePct}
                 onChange={(e) => {
-                  const pct = Number(e.target.value);
+                  const pct = clampNum(Number(e.target.value), 50, 130, 85);
                   onUpdateMedia((prev) =>
                     isLeft
                       ? prev.logo
@@ -934,7 +1070,7 @@ export function CalendarMediaTab({
                       : prev
                   );
                 }}
-                className="mt-1 w-full accent-indigo-600"
+                className="mt-1 w-full accent-indigo-600 disabled:opacity-45"
               />
             </div>
           </div>
@@ -950,49 +1086,73 @@ export function CalendarMediaTab({
         ref={addPhotosInputRef}
         type="file"
         multiple
-        accept="image/jpeg,image/png,image/webp"
+        accept="image/jpeg,image/png,image/webp,image/gif"
         onChange={(e) => void handleAddPhotoFiles(e.target.files)}
         className="hidden"
       />
       <input
         ref={replacePhotoInputRef}
         type="file"
-        accept="image/jpeg,image/png,image/webp"
+        accept="image/jpeg,image/png,image/webp,image/gif"
         onChange={(e) => void handleReplaceSelectedPhoto(e.target.files?.[0])}
         className="hidden"
       />
       <input
         ref={leftLogoInputRef}
         type="file"
-        accept="image/png,image/webp,image/jpeg"
+        accept="image/png,image/webp,image/jpeg,image/gif"
         onChange={(e) => void handleLogoFileSelected('left', e.target.files?.[0])}
         className="hidden"
       />
       <input
         ref={rightLogoInputRef}
         type="file"
-        accept="image/png,image/webp,image/jpeg"
+        accept="image/png,image/webp,image/jpeg,image/gif"
         onChange={(e) => void handleLogoFileSelected('right', e.target.files?.[0])}
         className="hidden"
       />
+
+      {/* Section Header */}
+      <div className="flex items-baseline justify-between gap-2 border-b border-zinc-200 pb-2.5 dark:border-zinc-800">
+        <div>
+          <h2 className="text-sm font-semibold text-zinc-900 dark:text-zinc-100">
+            Media &amp; Foto
+          </h2>
+          <p className="mt-0.5 text-xs text-zinc-500 dark:text-zinc-400">
+            Atur slot foto kolase hingga 4 gambar serta logo header.
+          </p>
+        </div>
+        <span className="shrink-0 font-mono text-[11px] text-zinc-500 tabular-nums dark:text-zinc-400">
+          {activeImages.length}/{MAX_CALENDAR_PAGE_IMAGES} foto · {logoCount} logo
+        </span>
+      </div>
 
       {/* 1. Cakupan Multi-Halaman */}
       {isMultiPage && (
         <div className="space-y-2.5 rounded-lg border border-zinc-200 bg-zinc-50/70 p-2.5 dark:border-zinc-800 dark:bg-zinc-900/40">
           <div>
             <div className="flex items-center justify-between text-[11px]">
-              <span className="font-medium text-zinc-700 dark:text-zinc-300">
+              <span
+                id="calendar-slot-scope-label"
+                className="font-medium text-zinc-700 dark:text-zinc-300"
+              >
                 Posisi Slot Foto
               </span>
               <span className="font-mono text-zinc-500 tabular-nums">
                 {pages.length} hal.
               </span>
             </div>
-            <div className="mt-1 grid grid-cols-2 gap-1 rounded-md bg-zinc-200/70 p-0.5 dark:bg-zinc-800">
+            <div
+              role="group"
+              aria-labelledby="calendar-slot-scope-label"
+              className="mt-1 grid grid-cols-2 gap-1 rounded-md bg-zinc-200/70 p-0.5 dark:bg-zinc-800"
+            >
               <button
                 type="button"
+                disabled={disabled}
+                aria-pressed={!isPerPageSlot}
                 onClick={() => handleSlotScopeChange('all_pages')}
-                className={`h-7 rounded text-[11px] font-semibold transition-colors whitespace-nowrap ${
+                className={`h-9 rounded text-[11px] font-semibold transition-colors whitespace-nowrap disabled:opacity-45 sm:h-7 ${
                   !isPerPageSlot
                     ? 'bg-white text-zinc-900 shadow-xs dark:bg-zinc-950 dark:text-zinc-100'
                     : 'text-zinc-600 dark:text-zinc-400'
@@ -1002,8 +1162,10 @@ export function CalendarMediaTab({
               </button>
               <button
                 type="button"
+                disabled={disabled}
+                aria-pressed={isPerPageSlot}
                 onClick={() => handleSlotScopeChange('per_page')}
-                className={`h-7 rounded text-[11px] font-semibold transition-colors whitespace-nowrap ${
+                className={`h-9 rounded text-[11px] font-semibold transition-colors whitespace-nowrap disabled:opacity-45 sm:h-7 ${
                   isPerPageSlot
                     ? 'bg-white text-zinc-900 shadow-xs dark:bg-zinc-950 dark:text-zinc-100'
                     : 'text-zinc-600 dark:text-zinc-400'
@@ -1015,14 +1177,23 @@ export function CalendarMediaTab({
           </div>
 
           <div>
-            <span className="block text-[11px] font-medium text-zinc-700 dark:text-zinc-300">
+            <span
+              id="calendar-photo-scope-label"
+              className="block text-[11px] font-medium text-zinc-700 dark:text-zinc-300"
+            >
               Sumber Foto
             </span>
-            <div className="mt-1 grid grid-cols-2 gap-1 rounded-md bg-zinc-200/70 p-0.5 dark:bg-zinc-800">
+            <div
+              role="group"
+              aria-labelledby="calendar-photo-scope-label"
+              className="mt-1 grid grid-cols-2 gap-1 rounded-md bg-zinc-200/70 p-0.5 dark:bg-zinc-800"
+            >
               <button
                 type="button"
+                disabled={disabled}
+                aria-pressed={!isPerPagePhoto}
                 onClick={() => handlePhotoScopeChange('all_pages')}
-                className={`h-7 rounded text-[11px] font-semibold transition-colors whitespace-nowrap ${
+                className={`h-9 rounded text-[11px] font-semibold transition-colors whitespace-nowrap disabled:opacity-45 sm:h-7 ${
                   !isPerPagePhoto
                     ? 'bg-white text-zinc-900 shadow-xs dark:bg-zinc-950 dark:text-zinc-100'
                     : 'text-zinc-600 dark:text-zinc-400'
@@ -1032,8 +1203,10 @@ export function CalendarMediaTab({
               </button>
               <button
                 type="button"
+                disabled={disabled}
+                aria-pressed={isPerPagePhoto}
                 onClick={() => handlePhotoScopeChange('per_page')}
-                className={`h-7 rounded text-[11px] font-semibold transition-colors whitespace-nowrap ${
+                className={`h-9 rounded text-[11px] font-semibold transition-colors whitespace-nowrap disabled:opacity-45 sm:h-7 ${
                   isPerPagePhoto
                     ? 'bg-white text-zinc-900 shadow-xs dark:bg-zinc-950 dark:text-zinc-100'
                     : 'text-zinc-600 dark:text-zinc-400'
@@ -1052,7 +1225,11 @@ export function CalendarMediaTab({
                 </span>
                 <span className="truncate pl-2">{pageRangeSummary}</span>
               </div>
-              <div className="grid grid-cols-4 gap-1">
+              <div
+                role="group"
+                aria-label="Pilih halaman kalender"
+                className="grid grid-cols-4 gap-1"
+              >
                 {pages.map((p) => {
                   const pStyle = getEffectivePageMediaStyle(media, p.pageIndex);
                   const photoCount = isPerPagePhoto
@@ -1063,8 +1240,9 @@ export function CalendarMediaTab({
                     <button
                       key={p.pageIndex}
                       type="button"
+                      aria-pressed={isCurrent}
                       onClick={() => onSelectPage(p.pageIndex)}
-                      className={`flex flex-col items-center justify-center rounded border py-1 text-center transition-colors ${
+                      className={`flex min-h-[38px] flex-col items-center justify-center rounded border py-1 text-center transition-colors sm:min-h-[32px] ${
                         isCurrent
                           ? 'border-indigo-600 bg-indigo-600 text-white'
                           : 'border-zinc-200 bg-white text-zinc-700 hover:bg-zinc-100 dark:border-zinc-700 dark:bg-zinc-900 dark:text-zinc-300 dark:hover:bg-zinc-800'
@@ -1073,21 +1251,19 @@ export function CalendarMediaTab({
                       <span className="font-mono text-[11px] font-semibold leading-none tabular-nums">
                         {p.pageIndex + 1}
                       </span>
-                      {(isPerPageSlot || isPerPagePhoto) && (
-                        <span
-                          className={`mt-0.5 font-mono text-[9px] leading-none tabular-nums ${
-                            isCurrent
-                              ? 'text-indigo-100'
-                              : 'text-zinc-500 dark:text-zinc-400'
-                          }`}
-                        >
-                          {isPerPageSlot && isPerPagePhoto
-                            ? `${getSlotShortLabel(pStyle.slot)} · ${photoCount}/4`
-                            : isPerPageSlot
-                            ? getSlotShortLabel(pStyle.slot)
-                            : `${photoCount}/4`}
-                        </span>
-                      )}
+                      <span
+                        className={`mt-0.5 font-mono text-[9px] leading-none tabular-nums ${
+                          isCurrent
+                            ? 'text-indigo-100'
+                            : 'text-zinc-500 dark:text-zinc-400'
+                        }`}
+                      >
+                        {isPerPageSlot && isPerPagePhoto
+                          ? `${getSlotShortLabel(pStyle.slot)} · ${photoCount}/4`
+                          : isPerPageSlot
+                          ? getSlotShortLabel(pStyle.slot)
+                          : `${photoCount}/4`}
+                      </span>
                     </button>
                   );
                 })}
@@ -1099,23 +1275,37 @@ export function CalendarMediaTab({
 
       {/* 2. Slot Penempatan Gambar */}
       <div>
-        <div className="flex items-center justify-between text-xs">
-          <label className="font-medium text-zinc-700 dark:text-zinc-300">
+        <div className="flex items-center justify-between gap-2 text-xs">
+          <span
+            id="calendar-slot-position-label"
+            className="font-medium text-zinc-700 dark:text-zinc-300"
+          >
             {isPerPageSlot
               ? `Slot Penempatan Foto · Hal. ${activePageIdx + 1}`
               : 'Slot Penempatan Foto'}
-          </label>
+          </span>
           {isPerPageSlot && (
             <button
               type="button"
-              onClick={handleCopyLayoutToAllPages}
-              className="text-[11px] font-medium text-indigo-600 hover:underline dark:text-indigo-400"
+              disabled={isBusy}
+              onClick={() =>
+                setPendingConfirm({
+                  kind: 'copy_layout_all',
+                  sourcePage: activePageIdx + 1,
+                  totalPages: pages.length,
+                })
+              }
+              className="shrink-0 text-[11px] font-medium text-indigo-600 hover:underline disabled:opacity-45 dark:text-indigo-400"
             >
               Samakan Semua
             </button>
           )}
         </div>
-        <div className="mt-1.5 grid grid-cols-5 gap-1 rounded-lg bg-zinc-100 p-1 dark:bg-zinc-900">
+        <div
+          role="group"
+          aria-labelledby="calendar-slot-position-label"
+          className="mt-1.5 grid grid-cols-5 gap-1 rounded-lg bg-zinc-100 p-1 dark:bg-zinc-900"
+        >
           {SLOT_OPTIONS.map((opt) => {
             const Icon = opt.icon;
             const active = pageStyle.slot === opt.id;
@@ -1123,8 +1313,10 @@ export function CalendarMediaTab({
               <button
                 key={opt.id}
                 type="button"
+                disabled={disabled}
+                aria-pressed={active}
                 onClick={() => handleSlotChange(opt.id)}
-                className={`flex flex-col items-center justify-center gap-1 rounded-md py-1.5 text-[10px] font-semibold transition-colors ${
+                className={`flex min-h-[42px] flex-col items-center justify-center gap-1 rounded-md py-1.5 text-[10px] font-semibold transition-colors disabled:opacity-45 sm:min-h-[38px] ${
                   active
                     ? 'bg-white text-indigo-700 shadow-xs dark:bg-zinc-800 dark:text-indigo-300'
                     : 'text-zinc-600 hover:text-zinc-900 dark:text-zinc-400 dark:hover:text-zinc-200'
@@ -1154,15 +1346,17 @@ export function CalendarMediaTab({
               </div>
               <input
                 type="range"
+                aria-label={pageStyle.slot === 'top' ? 'Tinggi Area Gambar' : 'Lebar Area Gambar'}
+                disabled={disabled}
                 min={15}
                 max={60}
                 step={1}
                 value={pageStyle.areaRatioPct}
                 onChange={(e) => {
-                  const pct = Number(e.target.value);
+                  const pct = clampNum(Number(e.target.value), 15, 60, 32);
                   mutateActiveStyle((prev) => ({ ...prev, areaRatioPct: pct }));
                 }}
-                className="mt-1.5 w-full accent-indigo-600"
+                className="mt-1.5 w-full accent-indigo-600 disabled:opacity-45"
               />
             </div>
           )}
@@ -1171,17 +1365,17 @@ export function CalendarMediaTab({
           <div
             onDragOver={(e) => {
               e.preventDefault();
-              setIsDropHover(true);
+              if (!isBusy) setIsDropHover(true);
             }}
             onDragLeave={() => setIsDropHover(false)}
             onDrop={(e) => {
               e.preventDefault();
               setIsDropHover(false);
-              void handleAddPhotoFiles(e.dataTransfer.files);
+              if (!isBusy) void handleAddPhotoFiles(e.dataTransfer.files);
             }}
             className="space-y-2 border-t border-zinc-200 pt-3 dark:border-zinc-800"
           >
-            <div className="flex items-center justify-between text-xs">
+            <div className="flex items-center justify-between gap-2 text-xs">
               <div className="flex items-center gap-1.5">
                 <span className="font-semibold text-zinc-800 dark:text-zinc-200">
                   {isPerPagePhoto
@@ -1195,11 +1389,11 @@ export function CalendarMediaTab({
               {activeImages.length < MAX_CALENDAR_PAGE_IMAGES && (
                 <button
                   type="button"
-                  disabled={uploadingPhoto}
+                  disabled={isBusy}
                   onClick={() => addPhotosInputRef.current?.click()}
-                  className="inline-flex items-center gap-1 text-[11px] font-semibold text-indigo-600 hover:underline dark:text-indigo-400"
+                  className="inline-flex h-8 shrink-0 items-center gap-1 rounded-md px-1.5 text-[11px] font-semibold text-indigo-600 hover:bg-indigo-50/70 disabled:opacity-45 sm:h-7 dark:text-indigo-400 dark:hover:bg-indigo-950/40"
                 >
-                  <Plus className="h-3 w-3" />
+                  <Plus className="h-3.5 w-3.5" />
                   <span>{uploadingPhoto ? 'Memuat...' : 'Tambah Foto'}</span>
                 </button>
               )}
@@ -1208,9 +1402,9 @@ export function CalendarMediaTab({
             {activeImages.length === 0 ? (
               <button
                 type="button"
-                disabled={uploadingPhoto}
+                disabled={isBusy}
                 onClick={() => addPhotosInputRef.current?.click()}
-                className={`flex w-full flex-col items-center justify-center gap-1.5 rounded-xl border-2 border-dashed px-4 py-5 text-center transition-colors ${
+                className={`flex w-full flex-col items-center justify-center gap-1.5 rounded-xl border-2 border-dashed px-4 py-5 text-center transition-colors disabled:opacity-50 ${
                   isDropHover
                     ? 'border-indigo-500 bg-indigo-50/70 dark:bg-indigo-950/30'
                     : 'border-zinc-300 bg-zinc-50/50 hover:border-indigo-400 hover:bg-indigo-50/30 dark:border-zinc-700 dark:bg-zinc-900/40 dark:hover:border-indigo-600'
@@ -1225,21 +1419,28 @@ export function CalendarMediaTab({
                     : 'Unggah 1–4 Foto Kalender'}
                 </span>
                 <span className="text-[11px] text-zinc-500 dark:text-zinc-400">
-                  Bisa pilih sekaligus hingga 4 file JPG, PNG, WebP
+                  Pilih atau seret hingga 4 file JPG, PNG, WebP (maks. 15 MB)
                 </span>
               </button>
             ) : (
               <div className="space-y-2.5">
                 {/* 4-slot thumbnail switcher */}
-                <div className="grid grid-cols-4 gap-1.5">
+                <div
+                  role="group"
+                  aria-label="Pilih slot foto"
+                  className="grid grid-cols-4 gap-1.5"
+                >
                   {Array.from({ length: MAX_CALENDAR_PAGE_IMAGES }, (_, idx) => {
                     const item = activeImages[idx];
                     const isSelected = Boolean(item) && idx === safeSelectedIdx;
                     if (item) {
+                      const broken = Boolean(failedImageUrls[item.srcDataUrl]);
                       return (
                         <button
                           key={item.id ?? idx}
                           type="button"
+                          aria-pressed={isSelected}
+                          aria-label={`Pilih Gambar ${idx + 1}: ${item.name}`}
                           onClick={() => setSelectedImgIdx(idx)}
                           className={`group relative aspect-square overflow-hidden rounded-lg border transition-all ${
                             isSelected
@@ -1248,11 +1449,24 @@ export function CalendarMediaTab({
                           }`}
                           title={`Pilih Gambar ${idx + 1}: ${item.name}`}
                         >
-                          <img
-                            src={item.srcDataUrl}
-                            alt={item.name}
-                            className="h-full w-full object-cover"
-                          />
+                          {!broken ? (
+                            <img
+                              src={item.srcDataUrl}
+                              alt={item.name}
+                              referrerPolicy="no-referrer"
+                              onError={() =>
+                                setFailedImageUrls((prev) => ({
+                                  ...prev,
+                                  [item.srcDataUrl]: true,
+                                }))
+                              }
+                              className="h-full w-full object-cover"
+                            />
+                          ) : (
+                            <div className="flex h-full w-full items-center justify-center bg-zinc-100 text-zinc-400 dark:bg-zinc-800">
+                              <ImagePlus className="h-4 w-4" />
+                            </div>
+                          )}
                           <span
                             className={`absolute top-1 left-1 flex h-4 w-4 items-center justify-center rounded font-mono text-[10px] font-bold tabular-nums ${
                               isSelected
@@ -1270,9 +1484,10 @@ export function CalendarMediaTab({
                       <button
                         key={`empty_${idx}`}
                         type="button"
-                        disabled={uploadingPhoto}
+                        disabled={isBusy}
+                        aria-label={`Tambah Gambar ${idx + 1}`}
                         onClick={() => addPhotosInputRef.current?.click()}
-                        className={`flex aspect-square flex-col items-center justify-center gap-0.5 rounded-lg border border-dashed text-zinc-500 transition-colors hover:border-indigo-400 hover:bg-indigo-50/40 hover:text-indigo-600 dark:border-zinc-700 dark:text-zinc-400 dark:hover:border-indigo-500 dark:hover:bg-indigo-950/30 ${
+                        className={`flex aspect-square flex-col items-center justify-center gap-0.5 rounded-lg border border-dashed text-zinc-500 transition-colors hover:border-indigo-400 hover:bg-indigo-50/40 hover:text-indigo-600 disabled:opacity-45 dark:border-zinc-700 dark:text-zinc-400 dark:hover:border-indigo-500 dark:hover:bg-indigo-950/30 ${
                           isDropHover
                             ? 'border-indigo-500 bg-indigo-50/60 dark:bg-indigo-950/30'
                             : 'border-zinc-300 bg-zinc-50/60 dark:bg-zinc-900/40'
@@ -1292,10 +1507,17 @@ export function CalendarMediaTab({
                 {activeImages.length >= 2 && (
                   <div className="space-y-2 rounded-lg border border-zinc-200 bg-zinc-50/70 p-2.5 dark:border-zinc-800 dark:bg-zinc-900/40">
                     <div>
-                      <span className="block text-[11px] font-medium text-zinc-700 dark:text-zinc-300">
+                      <span
+                        id="calendar-collage-layout-label"
+                        className="block text-[11px] font-medium text-zinc-700 dark:text-zinc-300"
+                      >
                         Pola Kolase ({activeImages.length} Foto)
                       </span>
-                      <div className="mt-1 grid grid-cols-4 gap-1 rounded-md bg-zinc-200/70 p-0.5 dark:bg-zinc-800">
+                      <div
+                        role="group"
+                        aria-labelledby="calendar-collage-layout-label"
+                        className="mt-1 grid grid-cols-2 gap-1 rounded-md bg-zinc-200/70 p-0.5 sm:grid-cols-4 dark:bg-zinc-800"
+                      >
                         {COLLAGE_OPTIONS.map((opt) => {
                           const currentLayout = pageStyle.collageLayout ?? 'auto';
                           const active =
@@ -1309,13 +1531,15 @@ export function CalendarMediaTab({
                             <button
                               key={opt.id}
                               type="button"
+                              disabled={disabled}
+                              aria-pressed={active}
                               onClick={() =>
                                 mutateActiveStyle((prev) => ({
                                   ...prev,
                                   collageLayout: opt.id,
                                 }))
                               }
-                              className={`h-6.5 rounded text-[10px] font-semibold transition-colors whitespace-nowrap ${
+                              className={`h-9 rounded text-[11px] font-semibold transition-colors whitespace-nowrap disabled:opacity-45 sm:h-7 sm:text-[10px] ${
                                 active
                                   ? 'bg-white text-zinc-900 shadow-xs dark:bg-zinc-950 dark:text-zinc-100'
                                   : 'text-zinc-600 dark:text-zinc-400'
@@ -1339,18 +1563,20 @@ export function CalendarMediaTab({
                       </div>
                       <input
                         type="range"
+                        aria-label="Jarak Antar-Foto"
+                        disabled={disabled}
                         min={0}
                         max={8}
                         step={0.5}
                         value={pageStyle.collageGapMm ?? 2.2}
                         onChange={(e) => {
-                          const gap = Number(e.target.value);
+                          const gap = clampNum(Number(e.target.value), 0, 8, 2.2);
                           mutateActiveStyle((prev) => ({
                             ...prev,
                             collageGapMm: gap,
                           }));
                         }}
-                        className="mt-1 w-full accent-indigo-600"
+                        className="mt-1 w-full accent-indigo-600 disabled:opacity-45"
                       />
                     </div>
                   </div>
@@ -1359,11 +1585,19 @@ export function CalendarMediaTab({
                 {isPerPagePhoto && (
                   <button
                     type="button"
-                    onClick={handleCopyActiveSetToAllPages}
-                    className="flex h-8 w-full items-center justify-center gap-1.5 rounded-lg border border-zinc-200 bg-zinc-50 text-[11px] font-medium text-zinc-700 hover:bg-zinc-100 dark:border-zinc-700 dark:bg-zinc-900 dark:text-zinc-300 dark:hover:bg-zinc-800"
+                    disabled={isBusy}
+                    onClick={() =>
+                      setPendingConfirm({
+                        kind: 'copy_photos_all',
+                        sourcePage: activePageIdx + 1,
+                        photoCount: activeImages.length,
+                        totalPages: pages.length,
+                      })
+                    }
+                    className="flex h-9 w-full items-center justify-center gap-1.5 rounded-lg border border-zinc-200 bg-zinc-50 px-2 text-[11px] font-medium text-zinc-700 hover:bg-zinc-100 disabled:opacity-45 sm:h-8 dark:border-zinc-700 dark:bg-zinc-900 dark:text-zinc-300 dark:hover:bg-zinc-800"
                   >
-                    <Copy className="h-3 w-3" />
-                    <span>
+                    <Copy className="h-3 w-3 shrink-0" />
+                    <span className="truncate">
                       Terapkan Set Foto Ini ({activeImages.length} Foto) ke Semua Halaman
                     </span>
                   </button>
@@ -1387,30 +1621,32 @@ export function CalendarMediaTab({
                 </span>
               </div>
 
-              <div className="flex items-center justify-between text-[11px] text-zinc-500 dark:text-zinc-400">
+              <div className="flex items-center justify-between gap-2 text-[11px] text-zinc-500 dark:text-zinc-400">
                 <span className="flex items-center gap-1 font-medium text-zinc-700 dark:text-zinc-300">
-                  <Move className="h-3 w-3 text-indigo-600 dark:text-indigo-400" />
+                  <Move className="h-3 w-3 shrink-0 text-indigo-600 dark:text-indigo-400" />
                   Geser langsung untuk atur fokus
                 </span>
                 {activeImages.length > 1 && (
                   <div className="flex items-center gap-1">
                     <button
                       type="button"
-                      disabled={safeSelectedIdx <= 0}
+                      disabled={disabled || safeSelectedIdx <= 0}
                       onClick={() => handleMoveSelectedImage(-1)}
+                      aria-label="Pindah gambar ke posisi sebelumnya"
                       title="Pindah ke posisi sebelumnya"
-                      className="flex h-6 w-6 items-center justify-center rounded border border-zinc-200 bg-white text-zinc-700 hover:bg-zinc-50 disabled:opacity-35 dark:border-zinc-700 dark:bg-zinc-900 dark:text-zinc-300"
+                      className="flex h-9 w-9 items-center justify-center rounded-md border border-zinc-200 bg-white text-zinc-700 hover:bg-zinc-50 disabled:opacity-35 sm:h-7 sm:w-7 dark:border-zinc-700 dark:bg-zinc-900 dark:text-zinc-300"
                     >
-                      <ArrowLeft className="h-3 w-3" />
+                      <ArrowLeft className="h-3.5 w-3.5 sm:h-3 sm:w-3" />
                     </button>
                     <button
                       type="button"
-                      disabled={safeSelectedIdx >= activeImages.length - 1}
+                      disabled={disabled || safeSelectedIdx >= activeImages.length - 1}
                       onClick={() => handleMoveSelectedImage(1)}
+                      aria-label="Pindah gambar ke posisi berikutnya"
                       title="Pindah ke posisi berikutnya"
-                      className="flex h-6 w-6 items-center justify-center rounded border border-zinc-200 bg-white text-zinc-700 hover:bg-zinc-50 disabled:opacity-35 dark:border-zinc-700 dark:bg-zinc-900 dark:text-zinc-300"
+                      className="flex h-9 w-9 items-center justify-center rounded-md border border-zinc-200 bg-white text-zinc-700 hover:bg-zinc-50 disabled:opacity-35 sm:h-7 sm:w-7 dark:border-zinc-700 dark:bg-zinc-900 dark:text-zinc-300"
                     >
-                      <ArrowRight className="h-3 w-3" />
+                      <ArrowRight className="h-3.5 w-3.5 sm:h-3 sm:w-3" />
                     </button>
                   </div>
                 )}
@@ -1426,18 +1662,22 @@ export function CalendarMediaTab({
                   onPointerCancel={handleCropPointerUp}
                   style={{ aspectRatio: `${previewAspect}` }}
                   className={`block w-full touch-none select-none ${
-                    isDraggingPhoto ? 'cursor-grabbing' : 'cursor-grab'
+                    disabled
+                      ? 'cursor-not-allowed opacity-70'
+                      : isDraggingPhoto
+                      ? 'cursor-grabbing'
+                      : 'cursor-grab'
                   }`}
                 />
               </div>
 
               {/* Quick per-image action buttons */}
-              <div className="grid grid-cols-4 gap-1">
+              <div className="grid grid-cols-2 gap-1.5 sm:grid-cols-4 sm:gap-1">
                 <button
                   type="button"
-                  disabled={uploadingPhoto}
+                  disabled={isBusy}
                   onClick={() => replacePhotoInputRef.current?.click()}
-                  className="flex h-8 items-center justify-center gap-1 rounded-md border border-zinc-200 bg-white px-1.5 text-[11px] font-medium text-zinc-700 hover:bg-zinc-50 dark:border-zinc-700 dark:bg-zinc-900 dark:text-zinc-200 dark:hover:bg-zinc-800"
+                  className="flex h-9 items-center justify-center gap-1 rounded-md border border-zinc-200 bg-white px-2 text-[11px] font-medium whitespace-nowrap text-zinc-700 hover:bg-zinc-50 disabled:opacity-45 sm:h-8 sm:px-1.5 dark:border-zinc-700 dark:bg-zinc-900 dark:text-zinc-200 dark:hover:bg-zinc-800"
                   title="Ganti foto ini"
                 >
                   <Upload className="h-3 w-3 shrink-0" />
@@ -1445,6 +1685,7 @@ export function CalendarMediaTab({
                 </button>
                 <button
                   type="button"
+                  disabled={disabled}
                   onClick={() =>
                     mutateSelectedImage((prev) => ({
                       ...prev,
@@ -1455,7 +1696,7 @@ export function CalendarMediaTab({
                         | 270,
                     }))
                   }
-                  className="flex h-8 items-center justify-center gap-1 rounded-md border border-zinc-200 bg-white px-1.5 text-[11px] font-medium text-zinc-700 hover:bg-zinc-50 dark:border-zinc-700 dark:bg-zinc-900 dark:text-zinc-200 dark:hover:bg-zinc-800"
+                  className="flex h-9 items-center justify-center gap-1 rounded-md border border-zinc-200 bg-white px-2 text-[11px] font-medium whitespace-nowrap text-zinc-700 hover:bg-zinc-50 disabled:opacity-45 sm:h-8 sm:px-1.5 dark:border-zinc-700 dark:bg-zinc-900 dark:text-zinc-200 dark:hover:bg-zinc-800"
                   title="Putar foto 90 derajat"
                 >
                   <RotateCw className="h-3 w-3 shrink-0" />
@@ -1463,6 +1704,7 @@ export function CalendarMediaTab({
                 </button>
                 <button
                   type="button"
+                  disabled={disabled}
                   onClick={() => {
                     const defs = getDefaultPerImageStyle(pageStyle.slot);
                     mutateSelectedImage((prev) => ({
@@ -1478,7 +1720,7 @@ export function CalendarMediaTab({
                       caption: '',
                     }));
                   }}
-                  className="flex h-8 items-center justify-center gap-1 rounded-md border border-zinc-200 bg-white px-1.5 text-[11px] font-medium text-zinc-700 hover:bg-zinc-50 dark:border-zinc-700 dark:bg-zinc-900 dark:text-zinc-200 dark:hover:bg-zinc-800"
+                  className="flex h-9 items-center justify-center gap-1 rounded-md border border-zinc-200 bg-white px-2 text-[11px] font-medium whitespace-nowrap text-zinc-700 hover:bg-zinc-50 disabled:opacity-45 sm:h-8 sm:px-1.5 dark:border-zinc-700 dark:bg-zinc-900 dark:text-zinc-200 dark:hover:bg-zinc-800"
                   title="Reset pengaturan foto ini"
                 >
                   <RotateCcw className="h-3 w-3 shrink-0" />
@@ -1486,8 +1728,15 @@ export function CalendarMediaTab({
                 </button>
                 <button
                   type="button"
-                  onClick={handleDeleteSelectedImage}
-                  className="flex h-8 items-center justify-center gap-1 rounded-md border border-red-200 bg-white px-1.5 text-[11px] font-medium text-red-600 hover:bg-red-50 dark:border-red-900/50 dark:bg-zinc-900 dark:text-red-400 dark:hover:bg-red-950/30"
+                  disabled={isBusy}
+                  onClick={() =>
+                    setPendingConfirm({
+                      kind: 'delete_photo',
+                      index: safeSelectedIdx,
+                      name: activeImage.name,
+                    })
+                  }
+                  className="flex h-9 items-center justify-center gap-1 rounded-md border border-red-200 bg-white px-2 text-[11px] font-medium whitespace-nowrap text-red-600 hover:bg-red-50 disabled:opacity-45 sm:h-8 sm:px-1.5 dark:border-red-900/50 dark:bg-zinc-900 dark:text-red-400 dark:hover:bg-red-950/30"
                   title="Hapus foto ini"
                 >
                   <Trash2 className="h-3 w-3 shrink-0" />
@@ -1508,15 +1757,17 @@ export function CalendarMediaTab({
                   </div>
                   <input
                     type="range"
+                    aria-label="Zoom Foto"
+                    disabled={disabled}
                     min={1}
                     max={3}
                     step={0.05}
                     value={activeImage.zoom || 1}
                     onChange={(e) => {
-                      const z = Number(e.target.value);
+                      const z = clampNum(Number(e.target.value), 1, 3, 1);
                       mutateSelectedImage((prev) => ({ ...prev, zoom: z }));
                     }}
-                    className="mt-1 w-full accent-indigo-600"
+                    className="mt-1 w-full accent-indigo-600 disabled:opacity-45"
                   />
                 </div>
 
@@ -1530,15 +1781,17 @@ export function CalendarMediaTab({
                     </div>
                     <input
                       type="range"
+                      aria-label="Geser posisi horizontal foto"
+                      disabled={disabled}
                       min={-1}
                       max={1}
                       step={0.02}
                       value={activeImage.offsetX || 0}
                       onChange={(e) => {
-                        const v = Number(e.target.value);
+                        const v = clampNum(Number(e.target.value), -1, 1, 0);
                         mutateSelectedImage((prev) => ({ ...prev, offsetX: v }));
                       }}
-                      className="mt-1 w-full accent-indigo-600"
+                      className="mt-1 w-full accent-indigo-600 disabled:opacity-45"
                     />
                   </div>
                   <div>
@@ -1550,15 +1803,17 @@ export function CalendarMediaTab({
                     </div>
                     <input
                       type="range"
+                      aria-label="Geser posisi vertikal foto"
+                      disabled={disabled}
                       min={-1}
                       max={1}
                       step={0.02}
                       value={activeImage.offsetY || 0}
                       onChange={(e) => {
-                        const v = Number(e.target.value);
+                        const v = clampNum(Number(e.target.value), -1, 1, 0);
                         mutateSelectedImage((prev) => ({ ...prev, offsetY: v }));
                       }}
-                      className="mt-1 w-full accent-indigo-600"
+                      className="mt-1 w-full accent-indigo-600 disabled:opacity-45"
                     />
                   </div>
                 </div>
@@ -1577,34 +1832,45 @@ export function CalendarMediaTab({
                   </div>
                   <input
                     type="range"
+                    aria-label="Opasitas Gambar"
+                    disabled={disabled}
                     min={10}
                     max={100}
                     step={1}
                     value={Math.round(selectedOpacity * 100)}
                     onChange={(e) => {
-                      const op = Number(e.target.value) / 100;
+                      const op = clampNum(Number(e.target.value) / 100, 0.1, 1, 1);
                       mutateSelectedImage((prev) => ({ ...prev, opacity: op }));
                     }}
-                    className="mt-1 w-full accent-indigo-600"
+                    className="mt-1 w-full accent-indigo-600 disabled:opacity-45"
                   />
                 </div>
 
                 <div>
-                  <label className="block text-xs font-medium text-zinc-700 dark:text-zinc-300">
+                  <span
+                    id="calendar-overlay-mode-label"
+                    className="block text-xs font-medium text-zinc-700 dark:text-zinc-300"
+                  >
                     Overlay Keterbacaan
-                  </label>
-                  <div className="mt-1.5 grid grid-cols-4 gap-1 rounded-lg bg-zinc-100 p-1 dark:bg-zinc-900">
+                  </span>
+                  <div
+                    role="group"
+                    aria-labelledby="calendar-overlay-mode-label"
+                    className="mt-1.5 grid grid-cols-4 gap-1 rounded-lg bg-zinc-100 p-1 dark:bg-zinc-900"
+                  >
                     {OVERLAY_OPTIONS.map((ov) => (
                       <button
                         key={ov.id}
                         type="button"
+                        disabled={disabled}
+                        aria-pressed={selectedOverlayMode === ov.id}
                         onClick={() =>
                           mutateSelectedImage((prev) => ({
                             ...prev,
                             overlayMode: ov.id,
                           }))
                         }
-                        className={`h-7 rounded-md text-[11px] font-medium transition-colors whitespace-nowrap ${
+                        className={`h-9 rounded-md text-[11px] font-medium transition-colors whitespace-nowrap disabled:opacity-45 sm:h-7 ${
                           selectedOverlayMode === ov.id
                             ? 'bg-white text-zinc-900 shadow-xs dark:bg-zinc-800 dark:text-zinc-100'
                             : 'text-zinc-600 dark:text-zinc-400'
@@ -1628,15 +1894,17 @@ export function CalendarMediaTab({
                     </div>
                     <input
                       type="range"
+                      aria-label="Intensitas Overlay"
+                      disabled={disabled}
                       min={0}
                       max={85}
                       step={1}
                       value={Math.round(selectedOverlayOpacity * 100)}
                       onChange={(e) => {
-                        const v = Number(e.target.value) / 100;
+                        const v = clampNum(Number(e.target.value) / 100, 0, 0.85, 0.35);
                         mutateSelectedImage((prev) => ({ ...prev, overlayOpacity: v }));
                       }}
-                      className="mt-1 w-full accent-indigo-600"
+                      className="mt-1 w-full accent-indigo-600 disabled:opacity-45"
                     />
                   </div>
                 )}
@@ -1655,15 +1923,17 @@ export function CalendarMediaTab({
                   </div>
                   <input
                     type="range"
+                    aria-label="Sudut Bingkai"
+                    disabled={disabled}
                     min={0}
                     max={12}
                     step={0.5}
                     value={selectedRadiusMm}
                     onChange={(e) => {
-                      const r = Number(e.target.value);
+                      const r = clampNum(Number(e.target.value), 0, 12, 2.2);
                       mutateSelectedImage((prev) => ({ ...prev, borderRadiusMm: r }));
                     }}
-                    className="mt-1 w-full accent-indigo-600"
+                    className="mt-1 w-full accent-indigo-600 disabled:opacity-45"
                   />
                 </div>
 
@@ -1683,23 +1953,26 @@ export function CalendarMediaTab({
                     <input
                       id="calendar-image-caption"
                       type="text"
+                      disabled={disabled}
                       maxLength={120}
                       value={selectedCaption}
                       onChange={(e) => {
-                        const txt = e.target.value;
+                        const txt = e.target.value.slice(0, 120);
                         mutateSelectedImage((prev) => ({ ...prev, caption: txt }));
                       }}
                       placeholder="Contoh: Kegiatan Upacara Bendera..."
-                      className="h-8.5 w-full rounded-lg border border-zinc-200 bg-white pr-7 pl-2.5 text-xs text-zinc-900 placeholder:text-zinc-400 focus:border-indigo-500 focus:outline-none dark:border-zinc-700 dark:bg-zinc-900 dark:text-zinc-100"
+                      className="h-10 w-full rounded-lg border border-zinc-200 bg-white pr-8 pl-2.5 text-xs text-zinc-900 placeholder:text-zinc-400 focus:border-indigo-500 focus:outline-none disabled:opacity-50 sm:h-9 dark:border-zinc-700 dark:bg-zinc-900 dark:text-zinc-100"
                     />
                     {selectedCaption && (
                       <button
                         type="button"
+                        disabled={disabled}
+                        aria-label="Hapus teks keterangan foto"
                         onClick={() =>
                           mutateSelectedImage((prev) => ({ ...prev, caption: '' }))
                         }
                         title="Hapus keterangan"
-                        className="absolute top-1/2 right-2 -translate-y-1/2 text-zinc-400 hover:text-zinc-600 dark:hover:text-zinc-200"
+                        className="absolute top-1/2 right-1.5 flex h-7 w-7 -translate-y-1/2 items-center justify-center rounded text-zinc-400 hover:text-zinc-600 disabled:opacity-40 dark:hover:text-zinc-200"
                       >
                         <X className="h-3.5 w-3.5" />
                       </button>
@@ -1722,9 +1995,10 @@ export function CalendarMediaTab({
           {hasAnyLogo && (
             <button
               type="button"
+              disabled={isBusy}
               onClick={handleSwapLogos}
               title="Tukar posisi Logo Kiri dan Logo Kanan"
-              className="inline-flex h-6 items-center gap-1 rounded border border-zinc-200 bg-white px-2 text-[10px] font-semibold text-zinc-700 hover:bg-zinc-50 whitespace-nowrap dark:border-zinc-700 dark:bg-zinc-900 dark:text-zinc-300 dark:hover:bg-zinc-800"
+              className="inline-flex h-8 items-center gap-1 rounded border border-zinc-200 bg-white px-2.5 text-[11px] font-semibold text-zinc-700 hover:bg-zinc-50 whitespace-nowrap disabled:opacity-45 sm:h-7 sm:px-2 sm:text-[10px] dark:border-zinc-700 dark:bg-zinc-900 dark:text-zinc-300 dark:hover:bg-zinc-800"
             >
               <ArrowLeftRight className="h-3 w-3" />
               <span>Tukar</span>
@@ -1738,6 +2012,72 @@ export function CalendarMediaTab({
         {renderLogoSlotCard('left', media.logo, leftLogoInputRef)}
         {renderLogoSlotCard('right', media.secondaryLogo, rightLogoInputRef)}
       </div>
+
+      {/* Confirmation Modal for destructive or multi-page overwrite actions */}
+      <Modal
+        open={Boolean(pendingConfirm)}
+        onClose={() => setPendingConfirm(null)}
+        disableClose={isBusy}
+        maxWidthClass="max-w-md"
+        title={
+          pendingConfirm?.kind === 'delete_photo'
+            ? `Hapus Gambar ${pendingConfirm.index + 1}?`
+            : pendingConfirm?.kind === 'delete_logo'
+            ? `Hapus ${pendingConfirm.side === 'left' ? 'Logo 1 (Kiri)' : 'Logo 2 (Kanan)'}?`
+            : pendingConfirm?.kind === 'copy_layout_all'
+            ? 'Samakan Tata Letak Slot ke Semua Halaman?'
+            : pendingConfirm?.kind === 'copy_photos_all'
+            ? 'Terapkan Set Foto ke Semua Halaman?'
+            : ''
+        }
+        subtitle={
+          pendingConfirm?.kind === 'delete_photo' || pendingConfirm?.kind === 'delete_logo'
+            ? pendingConfirm.name
+            : pendingConfirm?.kind === 'copy_layout_all'
+            ? `Halaman ${pendingConfirm.sourcePage} → Semua ${pendingConfirm.totalPages} halaman`
+            : pendingConfirm?.kind === 'copy_photos_all'
+            ? `${pendingConfirm.photoCount} foto dari Halaman ${pendingConfirm.sourcePage} → Semua ${pendingConfirm.totalPages} halaman`
+            : undefined
+        }
+        footer={
+          <>
+            <button
+              type="button"
+              disabled={isBusy}
+              onClick={() => setPendingConfirm(null)}
+              className="h-10 rounded-lg border border-zinc-200 px-4 text-xs font-medium text-zinc-700 hover:bg-zinc-100 disabled:opacity-40 sm:h-9 dark:border-zinc-700 dark:text-zinc-300 dark:hover:bg-zinc-800"
+            >
+              Batal
+            </button>
+            <button
+              type="button"
+              disabled={isBusy}
+              onClick={handleConfirmPendingAction}
+              className={`h-10 rounded-lg px-4 text-xs font-semibold text-white disabled:opacity-40 sm:h-9 ${
+                pendingConfirm?.kind === 'delete_photo' || pendingConfirm?.kind === 'delete_logo'
+                  ? 'bg-red-600 hover:bg-red-700'
+                  : 'bg-indigo-600 hover:bg-indigo-700'
+              }`}
+            >
+              {pendingConfirm?.kind === 'delete_photo'
+                ? 'Hapus Foto'
+                : pendingConfirm?.kind === 'delete_logo'
+                ? 'Hapus Logo'
+                : 'Terapkan ke Semua'}
+            </button>
+          </>
+        }
+      >
+        <p className="text-xs leading-relaxed text-zinc-600 dark:text-zinc-300">
+          {pendingConfirm?.kind === 'delete_photo'
+            ? 'Foto ini beserta pengaturan fokus, zoom, overlay, dan teks keterangannya akan dihapus dari galeri.'
+            : pendingConfirm?.kind === 'delete_logo'
+            ? 'Logo ini akan dilepas dari header kalender. Anda dapat mengunggah ulang logo kapan saja.'
+            : pendingConfirm?.kind === 'copy_layout_all'
+            ? 'Pengaturan posisi slot, proporsi area, pola kolase, dan jarak antar-foto pada halaman lain akan diganti mengikuti halaman ini.'
+            : 'Seluruh daftar foto yang sebelumnya dipasang pada halaman lain akan diganti dengan set foto dari halaman ini.'}
+        </p>
+      </Modal>
     </div>
   );
 }

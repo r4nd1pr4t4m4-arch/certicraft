@@ -16,6 +16,8 @@ import {
   handleMidtransWebhook,
   handleOgVerifyCard,
   handlePhotoBgQuota,
+  handlePrintAiAnalyze,
+  handlePrintAiQuota,
   handleSheetsFetchCsv,
   handleWhatsappEncrypt,
   handleWhatsappSend,
@@ -41,6 +43,10 @@ async function startServer() {
   const app = express();
   app.set('trust proxy', 1);
   app.disable('x-powered-by');
+  // Dedicated body limit for compressed AI document page samples (keeps all other routes at 1MB)
+  app.post('/api/print-calculator/ai-analyze', express.json({ limit: '3mb' }), (req, res) => {
+    void handlePrintAiAnalyze(req, res);
+  });
   app.use(express.json({ limit: '1mb' }));
 
   // Safe baseline security headers (iframe-compatible)
@@ -98,6 +104,9 @@ async function startServer() {
   });
   app.post('/api/photo/bg-quota', (req, res) => {
     void handlePhotoBgQuota(req, res);
+  });
+  app.post('/api/print-calculator/ai-quota', (req, res) => {
+    void handlePrintAiQuota(req, res);
   });
 
   const httpServer = http.createServer(app);

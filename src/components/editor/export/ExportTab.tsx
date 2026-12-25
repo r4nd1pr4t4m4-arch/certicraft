@@ -1,4 +1,4 @@
-import React, { useEffect, useMemo, useState } from 'react';
+import React, { useCallback, useEffect, useMemo, useRef, useState } from 'react';
 import {
   FileDown,
   FileArchive,
@@ -21,6 +21,10 @@ import {
   Scissors,
   HardDriveUpload,
   Mail,
+  Square,
+  Trash2,
+  ChevronLeft,
+  ChevronRight,
 } from 'lucide-react';
 import type { PrintProductionOptions } from '@/src/types/template';
 import { useEditorStore } from '@/src/store/useEditorStore';
@@ -51,7 +55,6 @@ import {
 import { claimFreeTemplateUsageAfterExport } from '@/src/lib/cloud/public-gallery-service';
 import {
   buildClaimUrl,
-  buildPortalUrl,
   buildVerifyUrl,
   slugifyPortalName,
 } from '@/src/lib/cloud/crypto-hash';
@@ -77,39 +80,55 @@ interface ExportTabProps {
   onNavigate: (path: string) => void;
 }
 
+const MAX_LOGO_BYTES = 10 * 1024 * 1024;
+const MAX_LOGO_DATA_URL_LEN = 115_000;
+const ALLOWED_LOGO_MIME = new Set(['image/png', 'image/jpeg', 'image/webp']);
+const BATCHES_PER_PAGE = 20;
+const SELECTIVE_PER_PAGE = 40;
+
 export function ExportTab({ onNavigate }: ExportTabProps) {
-  const {
-    template,
-    updateExportSettings,
-    incrementCountersAfterSingleDownload,
-    persistNow,
-    setActiveTab,
-  } = useEditorStore();
-  const { mode, singleValues, singlePhotoAssets, bulkRows, bulkPhotoMap } = useSessionStore();
-  const { toast } = useUiStore();
-  const {
-    user,
-    profile,
-    subscription,
-    pricing,
-    refreshAccount,
-    recordSingleDownloadIfFree,
-    getEffectiveTier,
-    isPaidActive,
-    canExportBulk,
-    canDownloadSingleToday,
-    remainingFreeDownloadsToday,
-    getCloudUsageBytes,
-  } = useAccountStore();
+  // Granular Zustand selectors to avoid unrelated re-renders
+  const template = useEditorStore((s) => s.template);
+  const updateExportSettings = useEditorStore((s) => s.updateExportSettings);
+  const incrementCountersAfterSingleDownload = useEditorStore(
+    (s) => s.incrementCountersAfterSingleDownload
+  );
+  const persistNow = useEditorStore((s) => s.persistNow);
+  const setActiveTab = useEditorStore((s) => s.setActiveTab);
+
+  const mode = useSessionStore((s) => s.mode);
+  const singleValues = useSessionStore((s) => s.singleValues);
+  const singlePhotoAssets = useSessionStore((s) => s.singlePhotoAssets);
+  const bulkRows = useSessionStore((s) => s.bulkRows);
+  const bulkPhotoMap = useSessionStore((s) => s.bulkPhotoMap);
+
+  const toast = useUiStore((s) => s.toast);
+
+  const authReady = useAccountStore((s) => s.authReady);
+  const user = useAccountStore((s) => s.user);
+  const isAdmin = useAccountStore((s) => s.isAdmin);
+  const profile = useAccountStore((s) => s.profile);
+  const subscription = useAccountStore((s) => s.subscription);
+  const pricing = useAccountStore((s) => s.pricing);
+  const refreshAccount = useAccountStore((s) => s.refreshAccount);
+  const recordSingleDownloadIfFree = useAccountStore((s) => s.recordSingleDownloadIfFree);
+  const getEffectiveTier = useAccountStore((s) => s.getEffectiveTier);
+  const isPaidActive = useAccountStore((s) => s.isPaidActive);
+  const canExportBulk = useAccountStore((s) => s.canExportBulk);
+  const canDownloadSingleToday = useAccountStore((s) => s.canDownloadSingleToday);
+  const remainingFreeDownloadsToday = useAccountStore((s) => s.remainingFreeDownloadsToday);
+  const getCloudUsageBytes = useAccountStore((s) => s.getCloudUsageBytes);
 
   const [busyKey, setBusyKey] = useState<string | null>(null);
   const [progress, setProgress] = useState<RenderProgressEvent | null>(null);
   const [doneKeys, setDoneKeys] = useState<Record<string, boolean>>({});
   const [upgradeReason, setUpgradeReason] = useState<UpgradeReason | null>(null);
+  const [batchPage, setBatchPage] = useState(1);
 
   // Selective Export modal state
   const [selectiveOpen, setSelectiveOpen] = useState(false);
   const [selectiveQuery, setSelectiveQuery] = useState('');
+  const [selectivePage, setSelectivePage] = useState(1);
   const [selectedRowIds, setSelectedRowIds] = useState<Record<string, boolean>>({});
 
   // Publish to Cloud (QR Verification & Portal) modal state
@@ -129,26 +148,162 @@ export function ExportTab({ onNavigate }: ExportTabProps) {
   const [submittingApproval, setSubmittingApproval] = useState(false);
   const [publishing, setPublishing] = useState(false);
   const [publishedResult, setPublishedResult] = useState<{
-    portalUrl: string;
     claimUrl: string;
     sampleVerifyUrl: string;
     total: number;
   } | null>(null);
 
-  // Google Workspace modals (Fase 3)
+  // Google Workspace modals
   const [driveArchiveOpen, setDriveArchiveOpen] = useState(false);
   const [gmailSenderOpen, setGmailSenderOpen] = useState(false);
 
+  const cancelAllBatchesRef = useRef(false);
+  const mountedRef = useRef(true);
+  const publishMetaSeqRef = useRef(0);
+
   const dpi = template?.exportSettings.defaultDpi || 300;
+  const effectiveTier = getEffectiveTier();
+  const paidActive = isPaidActive();
+  const paidOrAdmin = isAdmin || paidActive;
+  const isInstansiOrAdmin = isAdmin || effectiveTier === 'institution';
+  const bulkAllowed = isAdmin || canExportBulk();
+  const singleAllowedToday = isAdmin || canDownloadSingleToday();
+  const remainingFree = remainingFreeDownloadsToday();
+
+  useEffect(() => {
+    mountedRef.current = true;
+    return () => {
+      mountedRef.current = false;
+      cancelAllBatchesRef.current = true;
+    };
+  }, []);
 
   useEffect(() => {
     setDoneKeys({});
+    setBatchPage(1);
   }, [template?.id, dpi, bulkRows.length]);
+
+  // Prune stale selectedRowIds whenever bulkRows changes
+  useEffect(() => {
+    const validIds = new Set(bulkRows.map((r) => r.rowId));
+    setSelectedRowIds((prev) => {
+      let changed = false;
+      const next: Record<string, boolean> = {};
+      for (const [id, checked] of Object.entries(prev)) {
+        if (checked && validIds.has(id)) {
+          next[id] = true;
+        } else {
+          changed = true;
+        }
+      }
+      return changed ? next : prev;
+    });
+  }, [bulkRows]);
+
+  const resetPublishModalState = useCallback(() => {
+    publishMetaSeqRef.current += 1;
+    setPublishOpen(false);
+    setPublishedResult(null);
+    setPubLogoDataUrl('');
+    setPubAccessCode('');
+    setPubAccessCodeHint('');
+    setPubValidUntil('');
+    setPubCustomDomain('');
+    setPubPortalSlug('');
+    setVerifiedDomains([]);
+    setMyWorkspaces([]);
+  }, []);
+
+  const closePublishModal = useCallback(() => {
+    if (publishing || submittingApproval) return;
+    resetPublishModalState();
+  }, [publishing, submittingApproval, resetPublishModalState]);
+
+  const closeSelectiveModal = useCallback(() => {
+    setSelectiveOpen(false);
+    setSelectiveQuery('');
+    setSelectivePage(1);
+  }, []);
+
+  // Auto-close protected modals if session/entitlement is revoked
+  useEffect(() => {
+    if (!authReady) return;
+    if (publishOpen && (!paidOrAdmin || !user || !user.emailVerified)) {
+      resetPublishModalState();
+    }
+    if (selectiveOpen && (bulkRows.length === 0 || !bulkAllowed)) {
+      closeSelectiveModal();
+    }
+  }, [
+    authReady,
+    publishOpen,
+    selectiveOpen,
+    paidOrAdmin,
+    user,
+    bulkRows.length,
+    bulkAllowed,
+    resetPublishModalState,
+    closeSelectiveModal,
+  ]);
 
   const preflight = useMemo(() => {
     if (!template) return null;
     return runExportPreflight(template, mode, singleValues, bulkRows, bulkPhotoMap);
   }, [template, mode, singleValues, bulkRows, bulkPhotoMap]);
+
+  const activeVarKeys = useMemo(() => {
+    if (!template) return [];
+    return Array.from(getActiveVariableKeys(template)).filter(
+      (k) => template.variables[k]?.type !== 'image'
+    );
+  }, [template]);
+
+  const nameVarKey = useMemo(
+    () => activeVarKeys.find((k) => k.includes('nama')) ?? activeVarKeys[0],
+    [activeVarKeys]
+  );
+
+  const batches = useMemo<BatchDescriptor[]>(() => {
+    if (mode !== 'bulk' || bulkRows.length === 0) return [];
+    const list: BatchDescriptor[] = [];
+    for (let i = 0; i < bulkRows.length; i += MAX_BATCH_SIZE) {
+      const end = Math.min(bulkRows.length, i + MAX_BATCH_SIZE);
+      list.push({
+        batchNumber: list.length + 1,
+        startIdx: i,
+        endIdx: end,
+        count: end - i,
+      });
+    }
+    return list;
+  }, [mode, bulkRows.length]);
+
+  const workspaceRecipients = useMemo<ExportRecipientInput[]>(() => {
+    if (mode === 'bulk') {
+      return bulkRows.map((row, idx) => ({
+        rowIndex: idx,
+        values: row.values,
+        bulkPhotoMap,
+      }));
+    }
+    return [
+      {
+        rowIndex: 0,
+        values: singleValues,
+        directPhotoBlobs: singlePhotoAssets,
+      },
+    ];
+  }, [mode, bulkRows, bulkPhotoMap, singleValues, singlePhotoAssets]);
+
+  const filteredSelectiveRows = useMemo(() => {
+    const q = selectiveQuery.trim().toLowerCase();
+    return bulkRows
+      .map((row, idx) => ({ row, idx }))
+      .filter(({ row }) => {
+        if (!q) return true;
+        return Object.values(row.values).some((v) => v.toLowerCase().includes(q));
+      });
+  }, [bulkRows, selectiveQuery]);
 
   if (!template) return null;
 
@@ -157,49 +312,25 @@ export function ExportTab({ onNavigate }: ExportTabProps) {
   const pxH = Math.round((template.paper.heightMm / 25.4) * dpi);
   const isTwoPage = template.pages.length > 1;
 
-  const activeVarKeys = Array.from(getActiveVariableKeys(template)).filter(
-    (k) => template.variables[k]?.type !== 'image'
-  );
-
-  const nameVarKey =
-    activeVarKeys.find((k) => k.includes('nama')) ?? activeVarKeys[0];
-
-  // Sample resolved filename
   const sampleRawValues = mode === 'bulk' ? bulkRows[0]?.values ?? {} : singleValues;
   const sampleResolved = resolveCertificateValues(template, sampleRawValues, 0);
   const sampleBase = buildRecipientBaseFilename(pattern, sampleResolved, 0);
-
-  // Build automatic batches of max 10 participants for bulk mode
-  const batches: BatchDescriptor[] = [];
-  if (mode === 'bulk') {
-    for (let i = 0; i < bulkRows.length; i += MAX_BATCH_SIZE) {
-      const end = Math.min(bulkRows.length, i + MAX_BATCH_SIZE);
-      batches.push({
-        batchNumber: batches.length + 1,
-        startIdx: i,
-        endIdx: end,
-        count: end - i,
-      });
-    }
-  }
-
-  const effectiveTier = getEffectiveTier();
-  const isInstansi = effectiveTier === 'institution';
-  const paidActive = isPaidActive();
-  const bulkAllowed = canExportBulk();
-  const remainingFree = remainingFreeDownloadsToday();
 
   const savedPrintOpts: PrintProductionOptions = template.exportSettings.printOptions ?? {
     bleedMm: 0,
     cropMarks: false,
     nUp: 1,
   };
-  const effectivePrintOpts: PrintProductionOptions = isInstansi
+  const effectivePrintOpts: PrintProductionOptions = isInstansiOrAdmin
     ? savedPrintOpts
     : { bleedMm: 0, cropMarks: false, nUp: 1 };
 
   const updatePrintOption = (patch: Partial<PrintProductionOptions>) => {
-    if (!isInstansi) {
+    if (!authReady) {
+      toast('Memeriksa status sesi akun...', 'info');
+      return;
+    }
+    if (!isInstansiOrAdmin) {
       toast('Alat Percetakan (Bleed 3 mm, Crop Marks, & N-up) khusus paket Instansi / Percetakan.', 'info');
       return;
     }
@@ -208,25 +339,27 @@ export function ExportTab({ onNavigate }: ExportTabProps) {
     });
   };
 
-  const workspaceRecipients: ExportRecipientInput[] =
-    mode === 'bulk'
-      ? bulkRows.map((row, idx) => ({
-          rowIndex: idx,
-          values: row.values,
-          bulkPhotoMap,
-        }))
-      : [
-          {
-            rowIndex: 0,
-            values: singleValues,
-            directPhotoBlobs: singlePhotoAssets,
-          },
-        ];
+  const copyToClipboard = async (text: string, successMessage: string) => {
+    try {
+      await navigator.clipboard.writeText(text);
+      toast(successMessage, 'success');
+    } catch {
+      toast('Gagal menyalin ke clipboard browser. Salin tautan secara manual.', 'error');
+    }
+  };
 
   const handleOpenDriveArchive = () => {
-    if (!paidActive) {
+    if (!authReady) {
+      toast('Memeriksa status sesi akun...', 'info');
+      return;
+    }
+    if (!user || !paidOrAdmin) {
       toast('Arsip Google Drive & tautan WhatsApp tersedia di paket Pro & Instansi.', 'info');
       onNavigate('/paket');
+      return;
+    }
+    if (!user.emailVerified) {
+      toast('Verifikasi email akun Google Anda terlebih dahulu sebelum menggunakan integrasi Google Drive.', 'error');
       return;
     }
     if (workspaceRecipients.length === 0) {
@@ -238,9 +371,17 @@ export function ExportTab({ onNavigate }: ExportTabProps) {
   };
 
   const handleOpenGmailSender = () => {
-    if (!isInstansi) {
+    if (!authReady) {
+      toast('Memeriksa status sesi akun...', 'info');
+      return;
+    }
+    if (!user || !isInstansiOrAdmin) {
       toast('Kirim Massal PDF via Gmail khusus paket Instansi / Percetakan.', 'info');
       onNavigate('/paket');
+      return;
+    }
+    if (!user.emailVerified) {
+      toast('Verifikasi email akun Google Anda terlebih dahulu sebelum menggunakan integrasi Gmail.', 'error');
       return;
     }
     if (workspaceRecipients.length === 0) {
@@ -258,6 +399,10 @@ export function ExportTab({ onNavigate }: ExportTabProps) {
     batchLabel?: string
   ) => {
     if (busyKey) return;
+    if (!authReady) {
+      toast('Memeriksa status sesi akun...', 'info');
+      return;
+    }
 
     // Anti-bypass entitlement gate
     if (mode === 'bulk' || recipients.length > 1) {
@@ -265,7 +410,7 @@ export function ExportTab({ onNavigate }: ExportTabProps) {
         setUpgradeReason('bulk_locked');
         return;
       }
-    } else if (!canDownloadSingleToday()) {
+    } else if (!singleAllowedToday) {
       setUpgradeReason(user ? 'free_daily_limit' : 'guest_daily_limit');
       return;
     }
@@ -278,9 +423,10 @@ export function ExportTab({ onNavigate }: ExportTabProps) {
     });
 
     try {
-      const rendered = await renderRecipientsBatch(template, recipients, dpi, (ev) =>
-        setProgress(ev)
-      );
+      const rendered = await renderRecipientsBatch(template, recipients, dpi, (ev) => {
+        if (mountedRef.current) setProgress(ev);
+      });
+      if (!mountedRef.current) return;
       if (rendered.length === 0) {
         throw new Error('Tidak ada halaman yang dapat dirender untuk diekspor.');
       }
@@ -316,9 +462,11 @@ export function ExportTab({ onNavigate }: ExportTabProps) {
 
       if (mode === 'single') {
         incrementCountersAfterSingleDownload();
-        await recordSingleDownloadIfFree();
+        if (!paidOrAdmin) {
+          await recordSingleDownloadIfFree();
+        }
       }
-      // Kreditkan komisi insentif kreator (jika template berasal dari Galeri Publik Gratis & memenuhi syarat IP Lock + Pro/Instansi)
+      // Kreditkan komisi insentif kreator (jika template berasal dari Galeri Publik Gratis & memenuhi syarat)
       if (template.sourcePublicTemplateId) {
         void claimFreeTemplateUsageAfterExport({
           template,
@@ -327,25 +475,40 @@ export function ExportTab({ onNavigate }: ExportTabProps) {
           pricing,
         });
       }
-      setDoneKeys((d) => ({ ...d, [key]: true }));
+      if (mountedRef.current) {
+        setDoneKeys((d) => ({ ...d, [key]: true }));
+      }
     } catch (err) {
-      toast(err instanceof Error ? err.message : 'Gagal memproses ekspor', 'error');
+      if (mountedRef.current) {
+        toast(err instanceof Error ? err.message : 'Gagal memproses ekspor', 'error');
+      }
     } finally {
-      setBusyKey(null);
-      setProgress(null);
+      if (mountedRef.current) {
+        setBusyKey(null);
+        setProgress(null);
+      }
     }
   };
 
-  // Sequential "Ekspor Semua Batch Sekaligus"
+  // Sequential "Ekspor Semua Batch Sekaligus" with cancellation support
   const runAllBatchesSequentially = async (format: 'pdf' | 'png') => {
     if (busyKey || batches.length === 0) return;
+    if (!authReady) {
+      toast('Memeriksa status sesi akun...', 'info');
+      return;
+    }
     if (!bulkAllowed) {
       setUpgradeReason('bulk_locked');
       return;
     }
+    cancelAllBatchesRef.current = false;
     setBusyKey(`all-${format}`);
+    let completedBatches = 0;
+
     try {
       for (const b of batches) {
+        if (cancelAllBatchesRef.current || !mountedRef.current) break;
+
         const batchRecipients: ExportRecipientInput[] = bulkRows
           .slice(b.startIdx, b.endIdx)
           .map((row, idx) => ({
@@ -361,13 +524,16 @@ export function ExportTab({ onNavigate }: ExportTabProps) {
           label: `Batch ${b.batchNumber}/${batches.length} — Memulai...`,
         });
 
-        const rendered = await renderRecipientsBatch(template, batchRecipients, dpi, (ev) =>
-          setProgress({
-            ...ev,
-            label: `Batch ${b.batchNumber}/${batches.length} · ${ev.label}`,
-          })
-        );
+        const rendered = await renderRecipientsBatch(template, batchRecipients, dpi, (ev) => {
+          if (mountedRef.current) {
+            setProgress({
+              ...ev,
+              label: `Batch ${b.batchNumber}/${batches.length} · ${ev.label}`,
+            });
+          }
+        });
 
+        if (cancelAllBatchesRef.current || !mountedRef.current) break;
         if (rendered.length === 0) continue;
 
         if (format === 'pdf') {
@@ -382,11 +548,16 @@ export function ExportTab({ onNavigate }: ExportTabProps) {
           );
           setDoneKeys((d) => ({ ...d, [`batch-${b.batchNumber}-zip`]: true }));
         }
+        completedBatches += 1;
 
         // Jeda singkat antar-unduhan agar browser tidak memblokir unduhan beruntun
-        await new Promise((resolve) => setTimeout(resolve, 300));
+        if (!cancelAllBatchesRef.current && mountedRef.current) {
+          await new Promise((resolve) => setTimeout(resolve, 300));
+        }
       }
-      if (template.sourcePublicTemplateId) {
+
+      if (!mountedRef.current) return;
+      if (completedBatches > 0 && template.sourcePublicTemplateId) {
         void claimFreeTemplateUsageAfterExport({
           template,
           callerUid: user?.uid ?? null,
@@ -394,16 +565,33 @@ export function ExportTab({ onNavigate }: ExportTabProps) {
           pricing,
         });
       }
-      toast(`Seluruh ${batches.length} batch (${format.toUpperCase()}) selesai diunduh.`, 'success');
+      if (cancelAllBatchesRef.current) {
+        toast(
+          `Ekspor massal dihentikan (${completedBatches}/${batches.length} batch selesai diunduh).`,
+          'info'
+        );
+      } else {
+        toast(`Seluruh ${batches.length} batch (${format.toUpperCase()}) selesai diunduh.`, 'success');
+      }
     } catch (err) {
-      toast(err instanceof Error ? err.message : 'Gagal menyelesaikan ekspor semua batch', 'error');
+      if (mountedRef.current) {
+        toast(err instanceof Error ? err.message : 'Gagal menyelesaikan ekspor semua batch', 'error');
+      }
     } finally {
-      setBusyKey(null);
-      setProgress(null);
+      if (mountedRef.current) {
+        setBusyKey(null);
+        setProgress(null);
+      }
     }
   };
 
   const handleExportSelectedRecipients = async (format: 'pdf' | 'png') => {
+    if (busyKey) return;
+    if (!bulkAllowed) {
+      closeSelectiveModal();
+      setUpgradeReason('bulk_locked');
+      return;
+    }
     const picked: ExportRecipientInput[] = [];
     bulkRows.forEach((row, idx) => {
       if (selectedRowIds[row.rowId]) {
@@ -414,7 +602,7 @@ export function ExportTab({ onNavigate }: ExportTabProps) {
       toast('Centang minimal 1 peserta terlebih dahulu.', 'info');
       return;
     }
-    setSelectiveOpen(false);
+    closeSelectiveModal();
     await runExport(`selective-${format}`, format, picked, `Terpilih_${picked.length}_Peserta`);
   };
 
@@ -429,18 +617,32 @@ export function ExportTab({ onNavigate }: ExportTabProps) {
     } catch (err) {
       toast(err instanceof Error ? err.message : 'Gagal membuat .certpack', 'error');
     } finally {
-      setBusyKey(null);
+      if (mountedRef.current) {
+        setBusyKey(null);
+      }
     }
   };
 
   const handleOpenPublishModal = () => {
-    if (!paidActive || !user || !subscription) {
+    if (!authReady) {
+      toast('Memeriksa status sesi akun...', 'info');
+      return;
+    }
+    if (!paidOrAdmin || !user || !subscription) {
       setUpgradeReason('publish_locked');
       return;
     }
+    if (!user.emailVerified) {
+      toast(
+        'Verifikasi email akun Google Anda terlebih dahulu sebelum menerbitkan sertifikat Cloud & QR.',
+        'error'
+      );
+      return;
+    }
+    const seq = ++publishMetaSeqRef.current;
     setPublishedResult(null);
-    setPubEventTitle(template.name);
-    setPubIssuerName(profile?.displayName || user.displayName || 'Penyelenggara Resmi');
+    setPubEventTitle(template.name.slice(0, 200));
+    setPubIssuerName((profile?.displayName || user.displayName || 'Penyelenggara Resmi').slice(0, 160));
     setPubPortalSlug(slugifyPortalName(template.name));
     setPubAllowPdf(true);
     setPubRequireAccessCode(false);
@@ -448,13 +650,33 @@ export function ExportTab({ onNavigate }: ExportTabProps) {
     setPubAccessCodeHint('');
     setPubValidUntil('');
     setPubCustomDomain('');
-    if (effectiveTier === 'institution') {
+    setPubLogoDataUrl('');
+    setVerifiedDomains([]);
+    setMyWorkspaces([]);
+
+    if (isInstansiOrAdmin) {
       void listMyCustomDomains(user.uid)
-        .then((list) => setVerifiedDomains(list.filter((d) => d.dnsStatus === 'verified')))
-        .catch(() => setVerifiedDomains([]));
+        .then((list) => {
+          if (mountedRef.current && seq === publishMetaSeqRef.current) {
+            setVerifiedDomains(list.filter((d) => d.dnsStatus === 'verified'));
+          }
+        })
+        .catch(() => {
+          if (mountedRef.current && seq === publishMetaSeqRef.current) {
+            setVerifiedDomains([]);
+          }
+        });
       void listMyWorkspaces(user.uid, user.email)
-        .then((ws) => setMyWorkspaces(ws))
-        .catch(() => setMyWorkspaces([]));
+        .then((ws) => {
+          if (mountedRef.current && seq === publishMetaSeqRef.current) {
+            setMyWorkspaces(ws);
+          }
+        })
+        .catch(() => {
+          if (mountedRef.current && seq === publishMetaSeqRef.current) {
+            setMyWorkspaces([]);
+          }
+        });
     }
     setPublishOpen(true);
   };
@@ -463,18 +685,47 @@ export function ExportTab({ onNavigate }: ExportTabProps) {
     const file = e.target.files?.[0];
     e.target.value = '';
     if (!file) return;
+    if (!ALLOWED_LOGO_MIME.has(file.type)) {
+      toast('Logo hanya mendukung format PNG, JPG, atau WebP.', 'error');
+      return;
+    }
+    if (file.size > MAX_LOGO_BYTES) {
+      toast('Ukuran file logo maksimal 10 MB.', 'error');
+      return;
+    }
+
     const reader = new FileReader();
+    reader.onerror = () => {
+      toast('Gagal membaca file logo. Coba pilih file lain.', 'error');
+    };
     reader.onload = () => {
       const img = new Image();
+      img.onerror = () => {
+        toast('File gambar logo rusak atau tidak dapat diproses.', 'error');
+      };
       img.onload = () => {
         const scale = Math.min(1, 240 / Math.max(img.width || 1, img.height || 1));
         const canvas = document.createElement('canvas');
         canvas.width = Math.max(1, Math.round(img.width * scale));
         canvas.height = Math.max(1, Math.round(img.height * scale));
         const ctx = canvas.getContext('2d');
-        if (!ctx) return;
+        if (!ctx) {
+          toast('Gagal memproses kanvas logo.', 'error');
+          return;
+        }
         ctx.drawImage(img, 0, 0, canvas.width, canvas.height);
-        setPubLogoDataUrl(canvas.toDataURL('image/png'));
+        let dataUrl = canvas.toDataURL('image/png');
+        if (dataUrl.length > MAX_LOGO_DATA_URL_LEN) {
+          dataUrl = canvas.toDataURL('image/webp', 0.85);
+        }
+        if (dataUrl.length > MAX_LOGO_DATA_URL_LEN) {
+          dataUrl = canvas.toDataURL('image/jpeg', 0.82);
+        }
+        if (dataUrl.length > MAX_LOGO_DATA_URL_LEN) {
+          toast('Ukuran logo hasil kompresi terlalu besar. Gunakan gambar logo yang lebih sederhana.', 'error');
+          return;
+        }
+        setPubLogoDataUrl(dataUrl);
       };
       img.src = String(reader.result || '');
     };
@@ -482,7 +733,12 @@ export function ExportTab({ onNavigate }: ExportTabProps) {
   };
 
   const handleSubmitTeamApproval = async () => {
-    if (!user || myWorkspaces.length === 0 || !pubEventTitle.trim() || !pubIssuerName.trim()) return;
+    if (submittingApproval || publishing) return;
+    if (!user || !user.emailVerified) {
+      toast('Sesi akun terverifikasi diperlukan untuk mengajukan persetujuan tim.', 'error');
+      return;
+    }
+    if (myWorkspaces.length === 0 || !pubEventTitle.trim() || !pubIssuerName.trim()) return;
     setSubmittingApproval(true);
     try {
       const count = mode === 'bulk' && bulkRows.length > 0 ? bulkRows.length : 1;
@@ -499,16 +755,30 @@ export function ExportTab({ onNavigate }: ExportTabProps) {
         requireAccessCode: pubRequireAccessCode,
       });
       toast('Pengajuan persetujuan batch dikirim ke Approver Ruang Kerja Tim.', 'success');
-      setPublishOpen(false);
+      resetPublishModalState();
     } catch (err) {
       toast(err instanceof Error ? err.message : 'Gagal mengirim pengajuan persetujuan.', 'error');
     } finally {
-      setSubmittingApproval(false);
+      if (mountedRef.current) {
+        setSubmittingApproval(false);
+      }
     }
   };
 
   const handlePublishBatch = async () => {
-    if (!user || !subscription || !pubEventTitle.trim() || !pubIssuerName.trim()) return;
+    if (publishing || submittingApproval) return;
+    if (!user || !subscription || !paidOrAdmin) {
+      setUpgradeReason('publish_locked');
+      return;
+    }
+    if (!user.emailVerified) {
+      toast('Verifikasi email akun Google Anda terlebih dahulu sebelum menerbitkan ke Cloud.', 'error');
+      return;
+    }
+    if (!pubEventTitle.trim() || !pubIssuerName.trim()) {
+      toast('Nama Kegiatan dan Nama Instansi wajib diisi.', 'error');
+      return;
+    }
     if (pubRequireAccessCode && pubAccessCode.trim().length < 3) {
       toast('Kode Akses Acara minimal 3 karakter saat opsi wajib diaktifkan.', 'error');
       return;
@@ -568,26 +838,27 @@ export function ExportTab({ onNavigate }: ExportTabProps) {
 
       const res = await publishCertificateBatch({
         uid: user.uid,
+        isAdmin,
         template,
         subscription,
         pricing,
         currentUsageBytes: getCloudUsageBytes(),
         eventTitle: pubEventTitle,
         issuerName: pubIssuerName,
-        issuerLogoDataUrl: effectiveTier === 'institution' ? pubLogoDataUrl || undefined : undefined,
+        issuerLogoDataUrl: isInstansiOrAdmin ? pubLogoDataUrl || undefined : undefined,
         customPortalSlug: pubPortalSlug,
         allowPdfDownload: pubAllowPdf,
         requireAccessCode: pubRequireAccessCode,
         accessCode: pubRequireAccessCode ? pubAccessCode.trim() : undefined,
         accessCodeHint: pubRequireAccessCode ? pubAccessCodeHint.trim() || undefined : undefined,
         validUntil: pubValidUntil || undefined,
-        customDomain: effectiveTier === 'institution' ? pubCustomDomain || undefined : undefined,
+        customDomain: isInstansiOrAdmin ? pubCustomDomain || undefined : undefined,
         recipients,
       });
 
       await refreshAccount();
+      if (!mountedRef.current) return;
       setPublishedResult({
-        portalUrl: buildPortalUrl(res.portal.slug, res.portal.customDomain),
         claimUrl: buildClaimUrl(res.portal.slug, res.portal.customDomain),
         sampleVerifyUrl: res.certificates[0]
           ? buildVerifyUrl(res.certificates[0].code, res.portal.customDomain)
@@ -596,9 +867,13 @@ export function ExportTab({ onNavigate }: ExportTabProps) {
       });
       toast(`${res.certificates.length} sertifikat berhasil diterbitkan ke Cloud & QR aktif!`, 'success');
     } catch (err) {
-      toast(err instanceof Error ? err.message : 'Gagal menerbitkan batch ke Cloud.', 'error');
+      if (mountedRef.current) {
+        toast(err instanceof Error ? err.message : 'Gagal menerbitkan batch ke Cloud.', 'error');
+      }
     } finally {
-      setPublishing(false);
+      if (mountedRef.current) {
+        setPublishing(false);
+      }
     }
   };
 
@@ -607,6 +882,25 @@ export function ExportTab({ onNavigate }: ExportTabProps) {
     (preflight?.emptyCells.length ?? 0) +
     (preflight?.missingPhotos.length ?? 0) +
     (preflight?.minFontWarnings.length ?? 0);
+
+  const totalBatchPages = Math.max(1, Math.ceil(batches.length / BATCHES_PER_PAGE));
+  const safeBatchPage = Math.min(batchPage, totalBatchPages);
+  const pagedBatches = batches.slice(
+    (safeBatchPage - 1) * BATCHES_PER_PAGE,
+    safeBatchPage * BATCHES_PER_PAGE
+  );
+
+  const totalSelectivePages = Math.max(
+    1,
+    Math.ceil(filteredSelectiveRows.length / SELECTIVE_PER_PAGE)
+  );
+  const safeSelectivePage = Math.min(selectivePage, totalSelectivePages);
+  const pagedSelectiveRows = filteredSelectiveRows.slice(
+    (safeSelectivePage - 1) * SELECTIVE_PER_PAGE,
+    safeSelectivePage * SELECTIVE_PER_PAGE
+  );
+
+  const isRunningAllBatches = Boolean(busyKey && busyKey.startsWith('all-'));
 
   return (
     <div className="pb-safe min-h-0 flex-1 overflow-y-auto bg-[#F6F6F4] p-3.5 pb-10 sm:p-6 lg:p-8 dark:bg-[#0D1015]">
@@ -634,8 +928,8 @@ export function ExportTab({ onNavigate }: ExportTabProps) {
           </div>
         </div>
 
-        {/* Free Daily Quota Banner (Guests & Free Tier) */}
-        {!paidActive && (
+        {/* Free Daily Quota Banner (Guests & Free Tier, hidden for Paid & Admin) */}
+        {authReady && !paidOrAdmin && (
           <div className="flex flex-wrap items-center justify-between gap-3 rounded-xl border border-indigo-200 bg-white px-4 py-3 text-xs dark:border-indigo-900/60 dark:bg-zinc-900">
             <div className="flex items-center gap-2.5">
               <Crown className="h-4 w-4 shrink-0 text-indigo-600 dark:text-indigo-400" />
@@ -723,15 +1017,33 @@ export function ExportTab({ onNavigate }: ExportTabProps) {
 
         {/* Progress Bar when Rendering */}
         {progress && (
-          <div className="rounded-xl border border-indigo-200 bg-white p-4 shadow-sm dark:border-indigo-900/60 dark:bg-zinc-900">
+          <div
+            role="status"
+            aria-live="polite"
+            className="rounded-xl border border-indigo-200 bg-white p-4 shadow-sm dark:border-indigo-900/60 dark:bg-zinc-900"
+          >
             <div className="flex flex-wrap items-center justify-between gap-2 text-xs font-semibold text-zinc-900 dark:text-zinc-100">
               <span className="flex min-w-0 items-center gap-2">
                 <Loader2 className="h-4 w-4 shrink-0 animate-spin text-indigo-600 dark:text-indigo-400" />
                 <span className="truncate">{progress.label}</span>
               </span>
-              <span className="shrink-0 font-mono tabular-nums">
-                {progress.current} / {progress.total} halaman
-              </span>
+              <div className="flex shrink-0 items-center gap-2">
+                <span className="font-mono tabular-nums">
+                  {progress.current} / {progress.total} halaman
+                </span>
+                {isRunningAllBatches && (
+                  <button
+                    type="button"
+                    onClick={() => {
+                      cancelAllBatchesRef.current = true;
+                    }}
+                    className="inline-flex h-7 items-center gap-1 rounded-md border border-red-200 bg-red-50 px-2.5 text-[11px] font-semibold text-red-700 hover:bg-red-100 dark:border-red-900 dark:bg-red-950/40 dark:text-red-300"
+                  >
+                    <Square className="h-3 w-3" />
+                    <span>Hentikan</span>
+                  </button>
+                )}
+              </div>
             </div>
             <div className="mt-2.5 h-2 w-full overflow-hidden rounded-full bg-zinc-100 dark:bg-zinc-800">
               <div
@@ -763,6 +1075,7 @@ export function ExportTab({ onNavigate }: ExportTabProps) {
                   <button
                     key={val}
                     type="button"
+                    aria-pressed={dpi === val}
                     onClick={() => updateExportSettings({ defaultDpi: val })}
                     className={`rounded-lg border p-3 text-left transition-colors ${
                       dpi === val
@@ -791,7 +1104,7 @@ export function ExportTab({ onNavigate }: ExportTabProps) {
                   <Scissors className="h-4 w-4 text-indigo-600 dark:text-indigo-400" />
                   <span>Alat Percetakan (PDF Siap Potong)</span>
                 </div>
-                {!isInstansi && (
+                {authReady && !isInstansiOrAdmin && (
                   <button
                     type="button"
                     onClick={() => onNavigate('/paket')}
@@ -803,8 +1116,8 @@ export function ExportTab({ onNavigate }: ExportTabProps) {
                 )}
               </div>
 
-              <div className={`mt-3 space-y-2.5 text-xs ${!isInstansi ? 'opacity-60' : ''}`}>
-                <label className="flex cursor-pointer items-center justify-between rounded-lg border border-zinc-200 px-3 py-2 dark:border-zinc-800">
+              <div className={`mt-3 space-y-2.5 text-xs ${!isInstansiOrAdmin ? 'opacity-60' : ''}`}>
+                <label className="flex cursor-pointer items-center justify-between gap-3 rounded-lg border border-zinc-200 px-3 py-2 dark:border-zinc-800">
                   <div>
                     <div className="font-medium text-zinc-800 dark:text-zinc-200">
                       Bleed Cetak 3 mm
@@ -817,11 +1130,11 @@ export function ExportTab({ onNavigate }: ExportTabProps) {
                     type="checkbox"
                     checked={effectivePrintOpts.bleedMm === 3}
                     onChange={(e) => updatePrintOption({ bleedMm: e.target.checked ? 3 : 0 })}
-                    className="h-4 w-4 accent-indigo-600"
+                    className="h-4 w-4 shrink-0 accent-indigo-600"
                   />
                 </label>
 
-                <label className="flex cursor-pointer items-center justify-between rounded-lg border border-zinc-200 px-3 py-2 dark:border-zinc-800">
+                <label className="flex cursor-pointer items-center justify-between gap-3 rounded-lg border border-zinc-200 px-3 py-2 dark:border-zinc-800">
                   <div>
                     <div className="font-medium text-zinc-800 dark:text-zinc-200">
                       Crop Marks (Tanda Potong Sudut)
@@ -834,7 +1147,7 @@ export function ExportTab({ onNavigate }: ExportTabProps) {
                     type="checkbox"
                     checked={effectivePrintOpts.cropMarks}
                     onChange={(e) => updatePrintOption({ cropMarks: e.target.checked })}
-                    className="h-4 w-4 accent-indigo-600"
+                    className="h-4 w-4 shrink-0 accent-indigo-600"
                   />
                 </label>
 
@@ -847,6 +1160,7 @@ export function ExportTab({ onNavigate }: ExportTabProps) {
                       <button
                         key={n}
                         type="button"
+                        aria-pressed={effectivePrintOpts.nUp === n}
                         onClick={() => updatePrintOption({ nUp: n })}
                         className={`h-8 rounded-lg border font-mono text-xs font-semibold transition-colors ${
                           effectivePrintOpts.nUp === n
@@ -864,12 +1178,17 @@ export function ExportTab({ onNavigate }: ExportTabProps) {
 
             {/* 2. Filename Pattern Input */}
             <div className="rounded-xl border border-zinc-200 bg-white p-4 dark:border-zinc-800 dark:bg-zinc-900">
-              <div className="flex items-center gap-2 text-xs font-semibold text-zinc-900 dark:text-zinc-100">
+              <label
+                htmlFor="export-filename-pattern"
+                className="flex items-center gap-2 text-xs font-semibold text-zinc-900 dark:text-zinc-100"
+              >
                 <Braces className="h-4 w-4 text-indigo-600 dark:text-indigo-400" />
                 <span>Pola Nama File Otomatis</span>
-              </div>
+              </label>
               <input
+                id="export-filename-pattern"
                 type="text"
+                maxLength={160}
                 value={pattern}
                 onChange={(e) => updateExportSettings({ filenamePattern: e.target.value })}
                 placeholder="Sertifikat_{{nama_peserta}}"
@@ -882,7 +1201,9 @@ export function ExportTab({ onNavigate }: ExportTabProps) {
                       key={k}
                       type="button"
                       onClick={() =>
-                        updateExportSettings({ filenamePattern: `${pattern}_{{${k}}}` })
+                        updateExportSettings({
+                          filenamePattern: `${pattern}_{{${k}}}`.slice(0, 160),
+                        })
                       }
                       className="rounded border border-zinc-200 px-1.5 py-0.5 font-mono text-[10px] text-zinc-600 hover:border-indigo-500 hover:text-indigo-600 dark:border-zinc-700 dark:text-zinc-300"
                     >
@@ -914,7 +1235,7 @@ export function ExportTab({ onNavigate }: ExportTabProps) {
                   <QrCode className="h-4 w-4 text-indigo-600 dark:text-indigo-400" />
                   <span>Terbitkan ke Cloud &amp; Verifikasi QR</span>
                 </h3>
-                {!paidActive && <Lock className="h-3.5 w-3.5 text-zinc-400" />}
+                {authReady && !paidOrAdmin && <Lock className="h-3.5 w-3.5 text-zinc-400" />}
               </div>
               <p className="mt-1 text-xs leading-relaxed text-zinc-500 dark:text-zinc-400">
                 Terbitkan kode verifikasi resmi <code className="font-mono">MCC-YYYY-...</code> dan
@@ -929,7 +1250,7 @@ export function ExportTab({ onNavigate }: ExportTabProps) {
               >
                 <QrCode className="h-4 w-4" />
                 <span>
-                  {paidActive ? 'Terbitkan & Buat Portal Peserta' : 'Buka dengan Pro / Instansi'}
+                  {paidOrAdmin ? 'Terbitkan & Buat Portal Peserta' : 'Buka dengan Pro / Instansi'}
                 </span>
               </button>
             </div>
@@ -941,7 +1262,7 @@ export function ExportTab({ onNavigate }: ExportTabProps) {
                   <HardDriveUpload className="h-4 w-4 text-emerald-600 dark:text-emerald-400" />
                   <span>Distribusi Google Workspace</span>
                 </h3>
-                <span className="text-[10px] font-medium text-zinc-500">Drive &amp; Gmail</span>
+                <span className="text-[11px] font-medium text-zinc-500">Drive &amp; Gmail</span>
               </div>
               <p className="mt-1 text-xs leading-relaxed text-zinc-500 dark:text-zinc-400">
                 Arsipkan sertifikat PDF langsung ke folder Google Drive Anda beserta tautan siap
@@ -959,7 +1280,7 @@ export function ExportTab({ onNavigate }: ExportTabProps) {
                     <HardDriveUpload className="h-3.5 w-3.5 shrink-0" />
                     <span>Arsip Google Drive &amp; Link WA</span>
                   </span>
-                  {!paidActive && (
+                  {authReady && !paidOrAdmin && (
                     <span className="inline-flex items-center gap-1 text-[10px] text-amber-700 dark:text-amber-400">
                       <Lock className="h-3 w-3" />
                       Pro+
@@ -977,7 +1298,7 @@ export function ExportTab({ onNavigate }: ExportTabProps) {
                     <Mail className="h-3.5 w-3.5 shrink-0 text-indigo-600 dark:text-indigo-400" />
                     <span>Kirim Massal PDF via Gmail</span>
                   </span>
-                  {!isInstansi && (
+                  {authReady && !isInstansiOrAdmin && (
                     <span className="inline-flex items-center gap-1 text-[10px] text-amber-700 dark:text-amber-400">
                       <Lock className="h-3 w-3" />
                       Instansi
@@ -1081,7 +1402,7 @@ export function ExportTab({ onNavigate }: ExportTabProps) {
               <div className="rounded-xl border border-zinc-200 bg-white p-5 dark:border-zinc-800 dark:bg-zinc-900">
                 <div className="flex flex-col gap-3 border-b border-zinc-200 pb-4 sm:flex-row sm:items-start sm:justify-between dark:border-zinc-800">
                   <div>
-                    <h2 className="text-sm font-semibold text-zinc-900 dark:text-zinc-100">
+                    <h2 className="text-sm font-semibold text-zinc-900 tabular-nums dark:text-zinc-100">
                       Antrean Ekspor Massal ({bulkRows.length} Peserta → {batches.length} Batch)
                     </h2>
                     <p className="mt-0.5 text-xs text-zinc-500 dark:text-zinc-400">
@@ -1095,10 +1416,16 @@ export function ExportTab({ onNavigate }: ExportTabProps) {
                     type="button"
                     disabled={Boolean(busyKey)}
                     onClick={() => {
+                      if (!authReady) {
+                        toast('Memeriksa status sesi akun...', 'info');
+                        return;
+                      }
                       if (!bulkAllowed) {
                         setUpgradeReason('bulk_locked');
                         return;
                       }
+                      setSelectiveQuery('');
+                      setSelectivePage(1);
                       setSelectiveOpen(true);
                     }}
                     className="inline-flex h-9 w-full shrink-0 items-center justify-center gap-1.5 rounded-lg border border-zinc-200 bg-zinc-50 px-3 text-xs font-semibold text-zinc-800 hover:bg-zinc-100 disabled:opacity-45 whitespace-nowrap sm:w-auto dark:border-zinc-700 dark:bg-zinc-800 dark:text-zinc-100"
@@ -1112,14 +1439,15 @@ export function ExportTab({ onNavigate }: ExportTabProps) {
                   </button>
                 </div>
 
-                {!bulkAllowed && (
+                {authReady && !bulkAllowed && (
                   <div className="mt-4 flex flex-wrap items-center justify-between gap-3 rounded-lg border border-amber-200 bg-amber-50/70 p-3.5 text-xs text-amber-900 dark:border-amber-900/50 dark:bg-amber-950/30 dark:text-amber-200">
                     <div className="flex items-start gap-2">
                       <Lock className="mt-0.5 h-4 w-4 shrink-0" />
                       <span>
                         <strong>Ekspor Massal Terkunci:</strong> Akun Tamu &amp; Gratis hanya dapat
-                        mengunduh satuan (maks. 2/hari). Aktifkan paket Pro atau Instansi untuk
-                        mengunduh seluruh {bulkRows.length} peserta ini sekaligus.
+                        mengunduh satuan (maks. {FREE_DAILY_DOWNLOAD_LIMIT}/hari). Aktifkan paket
+                        Pro atau Instansi untuk mengunduh seluruh {bulkRows.length} peserta ini
+                        sekaligus.
                       </span>
                     </div>
                     <button
@@ -1137,7 +1465,9 @@ export function ExportTab({ onNavigate }: ExportTabProps) {
                   <div className="mt-4 flex flex-col gap-2.5 rounded-lg border border-zinc-200 bg-zinc-50 p-3 sm:flex-row sm:flex-wrap sm:items-center sm:justify-between dark:border-zinc-800 dark:bg-zinc-950/60">
                     <div className="flex items-center gap-2 text-xs text-zinc-700 dark:text-zinc-300">
                       <Layers className="h-4 w-4 shrink-0 text-indigo-600 dark:text-indigo-400" />
-                      <span>Unduh seluruh {batches.length} batch secara berurutan:</span>
+                      <span className="tabular-nums">
+                        Unduh seluruh {batches.length} batch secara berurutan:
+                      </span>
                     </div>
                     <div className="grid w-full grid-cols-2 gap-2 sm:flex sm:w-auto sm:items-center">
                       <button
@@ -1161,7 +1491,7 @@ export function ExportTab({ onNavigate }: ExportTabProps) {
                 )}
 
                 <div className="mt-3 divide-y divide-zinc-200 dark:divide-zinc-800">
-                  {batches.map((b) => {
+                  {pagedBatches.map((b) => {
                     const pdfKey = `batch-${b.batchNumber}-pdf`;
                     const zipKey = `batch-${b.batchNumber}-zip`;
                     const batchRecipients: ExportRecipientInput[] = bulkRows
@@ -1224,6 +1554,34 @@ export function ExportTab({ onNavigate }: ExportTabProps) {
                     );
                   })}
                 </div>
+
+                {totalBatchPages > 1 && (
+                  <div className="mt-4 flex flex-wrap items-center justify-between gap-2 border-t border-zinc-200 pt-3 text-xs text-zinc-500 tabular-nums dark:border-zinc-800">
+                    <span>
+                      Halaman {safeBatchPage} dari {totalBatchPages} ({batches.length} batch)
+                    </span>
+                    <div className="flex items-center gap-1.5">
+                      <button
+                        type="button"
+                        disabled={safeBatchPage <= 1}
+                        onClick={() => setBatchPage((p) => Math.max(1, p - 1))}
+                        className="inline-flex h-8 items-center gap-1 rounded-lg border border-zinc-200 px-2.5 text-xs font-medium text-zinc-700 hover:bg-zinc-50 disabled:opacity-40 dark:border-zinc-700 dark:text-zinc-200"
+                      >
+                        <ChevronLeft className="h-3.5 w-3.5" />
+                        <span>Sebelumnya</span>
+                      </button>
+                      <button
+                        type="button"
+                        disabled={safeBatchPage >= totalBatchPages}
+                        onClick={() => setBatchPage((p) => Math.min(totalBatchPages, p + 1))}
+                        className="inline-flex h-8 items-center gap-1 rounded-lg border border-zinc-200 px-2.5 text-xs font-medium text-zinc-700 hover:bg-zinc-50 disabled:opacity-40 dark:border-zinc-700 dark:text-zinc-200"
+                      >
+                        <span>Berikutnya</span>
+                        <ChevronRight className="h-3.5 w-3.5" />
+                      </button>
+                    </div>
+                  </div>
+                )}
               </div>
             )}
           </div>
@@ -1233,7 +1591,7 @@ export function ExportTab({ onNavigate }: ExportTabProps) {
       {/* Modal Selective Participant Export (Cetak Ulang Peserta Tertentu) */}
       <Modal
         open={selectiveOpen}
-        onClose={() => setSelectiveOpen(false)}
+        onClose={closeSelectiveModal}
         title="Ekspor Peserta Tertentu (Selective Reprint)"
         subtitle="Centang peserta yang ingin dicetak ulang saja tanpa mengunduh seluruh batch."
         maxWidthClass="max-w-xl"
@@ -1241,23 +1599,23 @@ export function ExportTab({ onNavigate }: ExportTabProps) {
           <>
             <button
               type="button"
-              onClick={() => setSelectiveOpen(false)}
+              onClick={closeSelectiveModal}
               className="h-9 rounded-lg border border-zinc-200 px-3.5 text-xs font-medium text-zinc-700 dark:border-zinc-700 dark:text-zinc-300"
             >
               Batal
             </button>
             <button
               type="button"
-              disabled={selectedCount === 0}
-              onClick={() => handleExportSelectedRecipients('png')}
+              disabled={selectedCount === 0 || Boolean(busyKey)}
+              onClick={() => void handleExportSelectedRecipients('png')}
               className="h-9 rounded-lg border border-zinc-300 bg-white px-3.5 text-xs font-semibold text-zinc-800 disabled:opacity-40 dark:border-zinc-700 dark:bg-zinc-900 dark:text-zinc-200"
             >
               PNG .zip ({selectedCount})
             </button>
             <button
               type="button"
-              disabled={selectedCount === 0}
-              onClick={() => handleExportSelectedRecipients('pdf')}
+              disabled={selectedCount === 0 || Boolean(busyKey)}
+              onClick={() => void handleExportSelectedRecipients('pdf')}
               className="h-9 rounded-lg bg-indigo-600 px-3.5 text-xs font-semibold text-white hover:bg-indigo-700 disabled:opacity-40"
             >
               PDF Duplex ({selectedCount})
@@ -1266,35 +1624,66 @@ export function ExportTab({ onNavigate }: ExportTabProps) {
         }
       >
         <div className="space-y-3">
-          <div className="flex items-center gap-2">
-            <div className="relative flex-1">
+          <div className="flex flex-wrap items-center gap-2">
+            <div className="relative min-w-[180px] flex-1">
               <Search className="pointer-events-none absolute top-1/2 left-2.5 h-3.5 w-3.5 -translate-y-1/2 text-zinc-400" />
               <input
                 type="search"
+                aria-label="Cari nama atau data peserta"
                 value={selectiveQuery}
-                onChange={(e) => setSelectiveQuery(e.target.value)}
-                placeholder="Cari nama peserta..."
+                onChange={(e) => {
+                  setSelectiveQuery(e.target.value);
+                  setSelectivePage(1);
+                }}
+                placeholder="Cari nama atau data peserta..."
                 className="h-9 w-full rounded-lg border border-zinc-200 bg-white pr-3 pl-8 text-xs dark:border-zinc-700 dark:bg-zinc-950"
               />
             </div>
             <button
               type="button"
+              disabled={filteredSelectiveRows.length === 0}
+              onClick={() => {
+                setSelectedRowIds((prev) => {
+                  const next = { ...prev };
+                  filteredSelectiveRows.forEach(({ row }) => {
+                    next[row.rowId] = true;
+                  });
+                  return next;
+                });
+              }}
+              className="h-9 rounded-lg border border-zinc-200 px-2.5 text-xs font-medium text-zinc-700 hover:bg-zinc-50 disabled:opacity-40 dark:border-zinc-700 dark:text-zinc-300"
+            >
+              Pilih Hasil
+            </button>
+            <button
+              type="button"
+              disabled={selectedCount === 0}
               onClick={() => setSelectedRowIds({})}
-              className="h-9 rounded-lg border border-zinc-200 px-2.5 text-xs text-zinc-600 hover:bg-zinc-50 dark:border-zinc-700 dark:text-zinc-300"
+              className="h-9 rounded-lg border border-zinc-200 px-2.5 text-xs text-zinc-600 hover:bg-zinc-50 disabled:opacity-40 dark:border-zinc-700 dark:text-zinc-300"
             >
               Reset
             </button>
           </div>
 
-          <div className="max-h-72 divide-y divide-zinc-200 overflow-y-auto rounded-lg border border-zinc-200 dark:divide-zinc-800 dark:border-zinc-800">
-            {bulkRows
-              .map((row, idx) => ({ row, idx }))
-              .filter(({ row }) => {
-                const q = selectiveQuery.trim().toLowerCase();
-                if (!q) return true;
-                return Object.values(row.values).some((v) => v.toLowerCase().includes(q));
-              })
-              .map(({ row, idx }) => {
+          {filteredSelectiveRows.length === 0 ? (
+            <div className="flex flex-col items-center justify-center rounded-lg border border-dashed border-zinc-200 px-4 py-8 text-center text-xs dark:border-zinc-800">
+              <p className="text-zinc-500 dark:text-zinc-400">
+                Tidak ada peserta yang cocok dengan &ldquo;{selectiveQuery.trim()}&rdquo;.
+              </p>
+              <button
+                type="button"
+                onClick={() => {
+                  setSelectiveQuery('');
+                  setSelectivePage(1);
+                }}
+                className="mt-2.5 h-8 rounded-lg border border-zinc-200 px-3 text-xs font-semibold text-zinc-700 hover:bg-zinc-50 dark:border-zinc-700 dark:text-zinc-200"
+              >
+                Reset Pencarian
+              </button>
+            </div>
+          ) : (
+            <div className="max-h-72 divide-y divide-zinc-200 overflow-y-auto rounded-lg border border-zinc-200 dark:divide-zinc-800 dark:border-zinc-800">
+              {pagedSelectiveRows.map(({ row, idx }) => {
                 const label =
                   (nameVarKey ? row.values[nameVarKey] : '') || `Peserta #${idx + 1}`;
                 const checked = Boolean(selectedRowIds[row.rowId]);
@@ -1320,14 +1709,45 @@ export function ExportTab({ onNavigate }: ExportTabProps) {
                   </label>
                 );
               })}
-          </div>
+            </div>
+          )}
+
+          {totalSelectivePages > 1 && (
+            <div className="flex items-center justify-between text-xs text-zinc-500 tabular-nums">
+              <span>
+                Halaman {safeSelectivePage} dari {totalSelectivePages} (
+                {filteredSelectiveRows.length} peserta)
+              </span>
+              <div className="flex items-center gap-1.5">
+                <button
+                  type="button"
+                  disabled={safeSelectivePage <= 1}
+                  onClick={() => setSelectivePage((p) => Math.max(1, p - 1))}
+                  className="inline-flex h-7 items-center gap-1 rounded border border-zinc-200 px-2 text-[11px] font-medium text-zinc-700 hover:bg-zinc-50 disabled:opacity-40 dark:border-zinc-700 dark:text-zinc-200"
+                >
+                  <ChevronLeft className="h-3.5 w-3.5" />
+                  <span>Prev</span>
+                </button>
+                <button
+                  type="button"
+                  disabled={safeSelectivePage >= totalSelectivePages}
+                  onClick={() => setSelectivePage((p) => Math.min(totalSelectivePages, p + 1))}
+                  className="inline-flex h-7 items-center gap-1 rounded border border-zinc-200 px-2 text-[11px] font-medium text-zinc-700 hover:bg-zinc-50 disabled:opacity-40 dark:border-zinc-700 dark:text-zinc-200"
+                >
+                  <span>Next</span>
+                  <ChevronRight className="h-3.5 w-3.5" />
+                </button>
+              </div>
+            </div>
+          )}
         </div>
       </Modal>
 
       {/* Modal Terbitkan ke Cloud & Aktifkan Verifikasi QR */}
       <Modal
         open={publishOpen}
-        onClose={() => setPublishOpen(false)}
+        onClose={closePublishModal}
+        disableClose={publishing || submittingApproval}
         title="Terbitkan ke Cloud & Aktifkan Verifikasi QR"
         subtitle={
           mode === 'bulk' && bulkRows.length > 0
@@ -1340,7 +1760,7 @@ export function ExportTab({ onNavigate }: ExportTabProps) {
             <>
               <button
                 type="button"
-                onClick={() => setPublishOpen(false)}
+                onClick={closePublishModal}
                 className="h-9 rounded-lg border border-zinc-200 px-3.5 text-xs font-medium dark:border-zinc-700"
               >
                 Tutup
@@ -1348,7 +1768,7 @@ export function ExportTab({ onNavigate }: ExportTabProps) {
               <button
                 type="button"
                 onClick={() => {
-                  setPublishOpen(false);
+                  resetPublishModalState();
                   onNavigate('/riwayat');
                 }}
                 className="inline-flex h-9 items-center gap-1.5 rounded-lg bg-indigo-600 px-4 text-xs font-semibold text-white hover:bg-indigo-700"
@@ -1361,15 +1781,21 @@ export function ExportTab({ onNavigate }: ExportTabProps) {
             <>
               <button
                 type="button"
-                onClick={() => setPublishOpen(false)}
-                className="h-9 rounded-lg border border-zinc-200 px-3.5 text-xs font-medium dark:border-zinc-700"
+                disabled={publishing || submittingApproval}
+                onClick={closePublishModal}
+                className="h-9 rounded-lg border border-zinc-200 px-3.5 text-xs font-medium disabled:opacity-50 dark:border-zinc-700"
               >
                 Batal
               </button>
-              {effectiveTier === 'institution' && myWorkspaces.length > 0 && (
+              {isInstansiOrAdmin && myWorkspaces.length > 0 && (
                 <button
                   type="button"
-                  disabled={submittingApproval || publishing || !pubEventTitle.trim() || !pubIssuerName.trim()}
+                  disabled={
+                    submittingApproval ||
+                    publishing ||
+                    !pubEventTitle.trim() ||
+                    !pubIssuerName.trim()
+                  }
                   onClick={() => void handleSubmitTeamApproval()}
                   className="inline-flex h-9 items-center gap-1.5 rounded-lg border border-indigo-200 bg-indigo-50 px-3 text-xs font-semibold text-indigo-700 hover:bg-indigo-100 disabled:opacity-50 dark:border-indigo-800 dark:bg-indigo-950/40 dark:text-indigo-300"
                 >
@@ -1379,8 +1805,13 @@ export function ExportTab({ onNavigate }: ExportTabProps) {
               )}
               <button
                 type="button"
-                disabled={publishing || !pubEventTitle.trim() || !pubIssuerName.trim()}
-                onClick={handlePublishBatch}
+                disabled={
+                  publishing ||
+                  submittingApproval ||
+                  !pubEventTitle.trim() ||
+                  !pubIssuerName.trim()
+                }
+                onClick={() => void handlePublishBatch()}
                 className="inline-flex h-9 items-center gap-1.5 rounded-lg bg-indigo-600 px-4 text-xs font-semibold text-white hover:bg-indigo-700 disabled:opacity-50"
               >
                 {publishing && <Loader2 className="h-3.5 w-3.5 animate-spin" />}
@@ -1397,11 +1828,15 @@ export function ExportTab({ onNavigate }: ExportTabProps) {
               diverifikasi secara online.
             </div>
             <div>
-              <label className="block font-semibold text-zinc-700 dark:text-zinc-300">
+              <label
+                htmlFor="pub-result-claim-url"
+                className="block font-semibold text-zinc-700 dark:text-zinc-300"
+              >
                 Tautan Portal Klaim Mandiri (/klaim/...)
               </label>
               <div className="mt-1.5 flex gap-2">
                 <input
+                  id="pub-result-claim-url"
                   type="text"
                   readOnly
                   value={publishedResult.claimUrl}
@@ -1409,10 +1844,12 @@ export function ExportTab({ onNavigate }: ExportTabProps) {
                 />
                 <button
                   type="button"
-                  onClick={() => {
-                    void navigator.clipboard.writeText(publishedResult.claimUrl);
-                    toast('Tautan portal klaim disalin.', 'success');
-                  }}
+                  onClick={() =>
+                    void copyToClipboard(
+                      publishedResult.claimUrl,
+                      'Tautan portal klaim disalin.'
+                    )
+                  }
                   className="inline-flex h-9 items-center gap-1 rounded-lg border border-zinc-200 px-3 font-semibold hover:bg-zinc-50 dark:border-zinc-700"
                 >
                   <Copy className="h-3.5 w-3.5" />
@@ -1422,11 +1859,15 @@ export function ExportTab({ onNavigate }: ExportTabProps) {
             </div>
             {publishedResult.sampleVerifyUrl && (
               <div>
-                <label className="block font-semibold text-zinc-700 dark:text-zinc-300">
+                <label
+                  htmlFor="pub-result-verify-url"
+                  className="block font-semibold text-zinc-700 dark:text-zinc-300"
+                >
                   Contoh Tautan Verifikasi QR (Peserta #1)
                 </label>
                 <div className="mt-1.5 flex gap-2">
                   <input
+                    id="pub-result-verify-url"
                     type="text"
                     readOnly
                     value={publishedResult.sampleVerifyUrl}
@@ -1434,10 +1875,12 @@ export function ExportTab({ onNavigate }: ExportTabProps) {
                   />
                   <button
                     type="button"
-                    onClick={() => {
-                      void navigator.clipboard.writeText(publishedResult.sampleVerifyUrl);
-                      toast('Tautan verifikasi disalin.', 'success');
-                    }}
+                    onClick={() =>
+                      void copyToClipboard(
+                        publishedResult.sampleVerifyUrl,
+                        'Tautan verifikasi disalin.'
+                      )
+                    }
                     className="inline-flex h-9 items-center gap-1 rounded-lg border border-zinc-200 px-3 font-semibold hover:bg-zinc-50 dark:border-zinc-700"
                   >
                     <Copy className="h-3.5 w-3.5" />
@@ -1455,6 +1898,7 @@ export function ExportTab({ onNavigate }: ExportTabProps) {
               </span>
               <input
                 type="text"
+                maxLength={200}
                 value={pubEventTitle}
                 onChange={(e) => setPubEventTitle(e.target.value)}
                 className="h-9 w-full rounded-lg border border-zinc-200 bg-white px-3 dark:border-zinc-700 dark:bg-zinc-950"
@@ -1466,6 +1910,7 @@ export function ExportTab({ onNavigate }: ExportTabProps) {
               </span>
               <input
                 type="text"
+                maxLength={160}
                 value={pubIssuerName}
                 onChange={(e) => setPubIssuerName(e.target.value)}
                 className="h-9 w-full rounded-lg border border-zinc-200 bg-white px-3 dark:border-zinc-700 dark:bg-zinc-950"
@@ -1478,6 +1923,7 @@ export function ExportTab({ onNavigate }: ExportTabProps) {
                 </span>
                 <input
                   type="text"
+                  maxLength={64}
                   value={pubPortalSlug}
                   onChange={(e) => setPubPortalSlug(e.target.value.toLowerCase())}
                   className="h-9 w-full rounded-lg border border-zinc-200 bg-white px-3 font-mono dark:border-zinc-700 dark:bg-zinc-950"
@@ -1496,7 +1942,7 @@ export function ExportTab({ onNavigate }: ExportTabProps) {
               </label>
             </div>
 
-            {effectiveTier === 'institution' && verifiedDomains.length > 0 && (
+            {isInstansiOrAdmin && verifiedDomains.length > 0 && (
               <label className="block space-y-1">
                 <span className="font-medium text-zinc-700 dark:text-zinc-300">
                   Domain Verifikasi Kustom (Instansi)
@@ -1516,25 +1962,37 @@ export function ExportTab({ onNavigate }: ExportTabProps) {
               </label>
             )}
 
-            {effectiveTier === 'institution' && (
+            {isInstansiOrAdmin && (
               <div className="rounded-lg border border-zinc-200 p-3 dark:border-zinc-800">
-                <div className="flex items-center justify-between gap-2">
+                <div className="flex flex-wrap items-center justify-between gap-2">
                   <div>
                     <div className="font-semibold">Branding Logo Instansi (Eksklusif Instansi)</div>
                     <div className="text-[11px] text-zinc-500">
-                      Ditampilkan di header halaman Verifikasi &amp; Portal Peserta.
+                      Ditampilkan di header halaman Verifikasi &amp; Portal Peserta (maks. 10 MB).
                     </div>
                   </div>
-                  <label className="inline-flex h-8 cursor-pointer items-center gap-1.5 rounded-lg border border-zinc-200 px-2.5 text-[11px] font-semibold hover:bg-zinc-50 dark:border-zinc-700">
-                    <Upload className="h-3.5 w-3.5" />
-                    <span>{pubLogoDataUrl ? 'Ganti Logo' : 'Unggah Logo'}</span>
-                    <input
-                      type="file"
-                      accept="image/png,image/jpeg,image/webp"
-                      onChange={handleUploadIssuerLogo}
-                      className="hidden"
-                    />
-                  </label>
+                  <div className="flex items-center gap-1.5">
+                    {pubLogoDataUrl && (
+                      <button
+                        type="button"
+                        onClick={() => setPubLogoDataUrl('')}
+                        className="inline-flex h-8 items-center gap-1 rounded-lg border border-red-200 bg-red-50 px-2.5 text-[11px] font-semibold text-red-700 hover:bg-red-100 dark:border-red-900/50 dark:bg-red-950/30 dark:text-red-300"
+                      >
+                        <Trash2 className="h-3.5 w-3.5" />
+                        <span>Hapus</span>
+                      </button>
+                    )}
+                    <label className="inline-flex h-8 cursor-pointer items-center gap-1.5 rounded-lg border border-zinc-200 px-2.5 text-[11px] font-semibold hover:bg-zinc-50 dark:border-zinc-700">
+                      <Upload className="h-3.5 w-3.5" />
+                      <span>{pubLogoDataUrl ? 'Ganti Logo' : 'Unggah Logo'}</span>
+                      <input
+                        type="file"
+                        accept="image/png,image/jpeg,image/webp"
+                        onChange={handleUploadIssuerLogo}
+                        className="hidden"
+                      />
+                    </label>
+                  </div>
                 </div>
                 {pubLogoDataUrl && (
                   <img
@@ -1551,20 +2009,22 @@ export function ExportTab({ onNavigate }: ExportTabProps) {
                 <div>
                   <div className="font-semibold">Wajibkan Kode Akses Acara</div>
                   <div className="text-[11px] text-zinc-500">
-                    Jika aktif, peserta wajib memasukkan Kode Akses selain Email/NIM/ID di Portal Klaim.
+                    Jika aktif, peserta wajib memasukkan Kode Akses selain Email/NIM/ID di Portal
+                    Klaim.
                   </div>
                 </div>
                 <input
                   type="checkbox"
                   checked={pubRequireAccessCode}
                   onChange={(e) => setPubRequireAccessCode(e.target.checked)}
-                  className="h-4 w-4 accent-indigo-600"
+                  className="h-4 w-4 shrink-0 accent-indigo-600"
                 />
               </label>
               {pubRequireAccessCode && (
                 <div className="mt-3 grid grid-cols-1 gap-2 sm:grid-cols-2">
                   <input
                     type="text"
+                    maxLength={40}
                     value={pubAccessCode}
                     onChange={(e) => setPubAccessCode(e.target.value)}
                     placeholder="Kode Akses (mis. SEMNAS2026)"
@@ -1572,6 +2032,7 @@ export function ExportTab({ onNavigate }: ExportTabProps) {
                   />
                   <input
                     type="text"
+                    maxLength={160}
                     value={pubAccessCodeHint}
                     onChange={(e) => setPubAccessCodeHint(e.target.value)}
                     placeholder="Petunjuk opsional (mis. di grup WA)"
@@ -1581,7 +2042,7 @@ export function ExportTab({ onNavigate }: ExportTabProps) {
               )}
             </div>
 
-            <label className="flex cursor-pointer items-center justify-between rounded-lg border border-zinc-200 px-3 py-2.5 dark:border-zinc-800">
+            <label className="flex cursor-pointer items-center justify-between gap-3 rounded-lg border border-zinc-200 px-3 py-2.5 dark:border-zinc-800">
               <div>
                 <div className="font-semibold">Izinkan Peserta Mengunduh PDF 300 DPI</div>
                 <div className="text-[11px] text-zinc-500">
@@ -1592,7 +2053,7 @@ export function ExportTab({ onNavigate }: ExportTabProps) {
                 type="checkbox"
                 checked={pubAllowPdf}
                 onChange={(e) => setPubAllowPdf(e.target.checked)}
-                className="h-4 w-4 accent-indigo-600"
+                className="h-4 w-4 shrink-0 accent-indigo-600"
               />
             </label>
           </div>

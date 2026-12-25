@@ -159,6 +159,7 @@ export function AdminPage({ routeTab = 'payments', onNavigate }: AdminPageProps)
   const [custAddonMb, setCustAddonMb] = useState(0);
   const [custBonusMb, setCustBonusMb] = useState(0);
   const [custBgAddon, setCustBgAddon] = useState(0);
+  const [custAiPrintAddon, setCustAiPrintAddon] = useState(0);
   const [walletDelta, setWalletDelta] = useState(0);
   const [walletNote, setWalletNote] = useState('');
   const [custSearch, setCustSearch] = useState('');
@@ -529,6 +530,7 @@ export function AdminPage({ routeTab = 'payments', onNavigate }: AdminPageProps)
     setCustAddonMb(cust.subscription?.permanentAddonMb ?? 0);
     setCustBonusMb(cust.subscription?.adminBonusMb ?? 0);
     setCustBgAddon(cust.subscription?.bgAddonQuotaRemaining ?? 0);
+    setCustAiPrintAddon(cust.subscription?.aiPrintAddonQuotaRemaining ?? 0);
     setWalletDelta(0);
     setWalletNote('');
   };
@@ -547,6 +549,7 @@ export function AdminPage({ routeTab = 'payments', onNavigate }: AdminPageProps)
         permanentAddonMb: custAddonMb,
         adminBonusMb: custBonusMb,
         bgAddonQuotaRemaining: custBgAddon,
+        aiPrintAddonQuotaRemaining: custAiPrintAddon,
       });
       if (walletDelta !== 0) {
         await adminAdjustCustomerWallet({
@@ -712,9 +715,11 @@ export function AdminPage({ routeTab = 'payments', onNavigate }: AdminPageProps)
                                 ? `Add-On +${p.addonMb} MB`
                                 : p.kind === 'bg_quota_addon'
                                   ? `Add-On Hapus BG (+${p.addonBgQuota ?? 0} Kuota)`
-                                  : p.kind === 'template_purchase'
-                                    ? `Beli Template: ${p.publicTemplateTitle || p.publicTemplateId || 'Galeri'}`
-                                    : `${p.targetTier === 'institution' ? 'Instansi' : 'Pro'} (${p.billingCycle === 'yearly' ? 'Thn' : 'Bln'})`}
+                                  : p.kind === 'ai_print_quota_addon'
+                                    ? `Add-On Analisis AI (+${p.addonAiPrintQuota ?? 0} Analisis)`
+                                    : p.kind === 'template_purchase'
+                                      ? `Beli Template: ${p.publicTemplateTitle || p.publicTemplateId || 'Galeri'}`
+                                      : `${p.targetTier === 'institution' ? 'Instansi' : 'Pro'} (${p.billingCycle === 'yearly' ? 'Thn' : 'Bln'})`}
                             {p.couponCode && (
                               <div className="font-mono text-[10px] text-emerald-600">
                                 Kupon: {p.couponCode}
@@ -1631,6 +1636,95 @@ export function AdminPage({ routeTab = 'payments', onNavigate }: AdminPageProps)
               </div>
             </div>
 
+            {/* Kuota & Add-On Analisis Dokumen AI (Kalkulator Cetak) */}
+            <div className="space-y-3 border-t border-zinc-200 pt-6 text-xs dark:border-zinc-800">
+              <div>
+                <h2 className="text-sm font-bold">
+                  Analisis Dokumen AI — Kalkulator Cetak (Kuota, Add-On &amp; Diskon Member)
+                </h2>
+                <p className="mt-1 text-[11px] text-zinc-500">
+                  Khusus pelanggan aktif Pro &amp; Instansi (reset otomatis harian/bulanan WIB). Add-On berlaku
+                  permanen (maks. 300 kuota) dengan diskon member aktif Pro &amp; Instansi untuk paket hemat maupun satuan.
+                </p>
+              </div>
+              <div className="grid grid-cols-1 gap-3 sm:grid-cols-2 lg:grid-cols-4">
+                <NumInput
+                  label="Kuota Analisis AI Pro / Hari"
+                  value={pricingDraft.proDailyAiPrintQuota ?? 10}
+                  onChange={(v) => setPricingDraft({ ...pricingDraft, proDailyAiPrintQuota: v })}
+                />
+                <NumInput
+                  label="Kuota Analisis AI Pro / Bulan"
+                  value={pricingDraft.proMonthlyAiPrintQuota ?? 150}
+                  onChange={(v) => setPricingDraft({ ...pricingDraft, proMonthlyAiPrintQuota: v })}
+                />
+                <NumInput
+                  label="Kuota Analisis AI Instansi / Hari"
+                  value={pricingDraft.instDailyAiPrintQuota ?? 30}
+                  onChange={(v) => setPricingDraft({ ...pricingDraft, instDailyAiPrintQuota: v })}
+                />
+                <NumInput
+                  label="Kuota Analisis AI Instansi / Bulan"
+                  value={pricingDraft.instMonthlyAiPrintQuota ?? 500}
+                  onChange={(v) => setPricingDraft({ ...pricingDraft, instMonthlyAiPrintQuota: v })}
+                />
+                <NumInput
+                  label="Harga Add-On Satuan / Analisis (Rp)"
+                  value={pricingDraft.aiPrintAddonPricePerQuotaIdr ?? 1045}
+                  onChange={(v) =>
+                    setPricingDraft({ ...pricingDraft, aiPrintAddonPricePerQuotaIdr: v })
+                  }
+                />
+                <NumInput
+                  label="Paket Hemat +20 Analisis (Rp)"
+                  value={pricingDraft.aiPrintAddonBlock20Idr ?? 16500}
+                  onChange={(v) => setPricingDraft({ ...pricingDraft, aiPrintAddonBlock20Idr: v })}
+                />
+                <NumInput
+                  label="Paket Hemat +50 Analisis (Rp)"
+                  value={pricingDraft.aiPrintAddonBlock50Idr ?? 34375}
+                  onChange={(v) => setPricingDraft({ ...pricingDraft, aiPrintAddonBlock50Idr: v })}
+                />
+                <NumInput
+                  label="Paket Hemat +150 Analisis (Rp)"
+                  value={pricingDraft.aiPrintAddonBlock150Idr ?? 82500}
+                  onChange={(v) =>
+                    setPricingDraft({ ...pricingDraft, aiPrintAddonBlock150Idr: v })
+                  }
+                />
+                <NumInput
+                  label="Maks. Saldo Add-On AI (Maks. 300)"
+                  value={pricingDraft.aiPrintAddonMaxPurchaseQuota ?? 300}
+                  onChange={(v) =>
+                    setPricingDraft({
+                      ...pricingDraft,
+                      aiPrintAddonMaxPurchaseQuota: Math.max(1, Math.min(300, v)),
+                    })
+                  }
+                />
+                <NumInput
+                  label="Diskon Add-On Member Pro Aktif (%)"
+                  value={pricingDraft.aiPrintAddonProDiscountPct ?? 5}
+                  onChange={(v) =>
+                    setPricingDraft({
+                      ...pricingDraft,
+                      aiPrintAddonProDiscountPct: Math.max(0, Math.min(80, v)),
+                    })
+                  }
+                />
+                <NumInput
+                  label="Diskon Add-On Member Instansi Aktif (%)"
+                  value={pricingDraft.aiPrintAddonInstDiscountPct ?? 10}
+                  onChange={(v) =>
+                    setPricingDraft({
+                      ...pricingDraft,
+                      aiPrintAddonInstDiscountPct: Math.max(0, Math.min(80, v)),
+                    })
+                  }
+                />
+              </div>
+            </div>
+
             <div className="grid grid-cols-1 gap-6 border-t border-zinc-200 pt-6 lg:grid-cols-2 dark:border-zinc-800">
               {/* Diskon Perpanjangan & Referral */}
               <div className="space-y-3 text-xs">
@@ -2331,7 +2425,8 @@ export function AdminPage({ routeTab = 'payments', onNavigate }: AdminPageProps)
                             {c.subscription?.adminBonusMb ?? 0} MB
                           </div>
                           <div className="text-[11px] text-indigo-600 dark:text-indigo-400">
-                            Hapus BG Add-On: {c.subscription?.bgAddonQuotaRemaining ?? 0}/150
+                            Hapus BG Add-On: {c.subscription?.bgAddonQuotaRemaining ?? 0}/150 · AI Cetak:{' '}
+                            {c.subscription?.aiPrintAddonQuotaRemaining ?? 0}/300
                           </div>
                         </td>
                         <td className="py-3.5 pr-3 font-mono font-semibold tabular-nums">
@@ -2444,13 +2539,16 @@ export function AdminPage({ routeTab = 'payments', onNavigate }: AdminPageProps)
               value={custBonusMb}
               onChange={setCustBonusMb}
             />
-            <div className="col-span-2">
-              <NumInput
-                label="Saldo Add-On Hapus Background Permanen (0 – 150 Kuota)"
-                value={custBgAddon}
-                onChange={(v) => setCustBgAddon(Math.max(0, Math.min(150, v)))}
-              />
-            </div>
+            <NumInput
+              label="Add-On Hapus BG (0 – 150)"
+              value={custBgAddon}
+              onChange={(v) => setCustBgAddon(Math.max(0, Math.min(150, v)))}
+            />
+            <NumInput
+              label="Add-On Analisis AI Cetak (0 – 300)"
+              value={custAiPrintAddon}
+              onChange={(v) => setCustAiPrintAddon(Math.max(0, Math.min(300, v)))}
+            />
           </div>
 
           <div className="space-y-2 border-t border-zinc-200 pt-3 dark:border-zinc-800">

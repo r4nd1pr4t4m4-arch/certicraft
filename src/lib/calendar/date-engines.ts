@@ -1,6 +1,6 @@
 import type { HijriDate, JavaneseDate } from './types';
 
-export const PASARAN_NAMES: JavaneseDate['pasaran'][] = [
+const PASARAN_NAMES: JavaneseDate['pasaran'][] = [
   'Legi',
   'Pahing',
   'Pon',
@@ -8,7 +8,7 @@ export const PASARAN_NAMES: JavaneseDate['pasaran'][] = [
   'Kliwon',
 ];
 
-export const PASARAN_SHORT: Record<JavaneseDate['pasaran'], string> = {
+const PASARAN_SHORT: Record<JavaneseDate['pasaran'], string> = {
   Legi: 'Lg',
   Pahing: 'Ph',
   Pon: 'Pn',
@@ -16,7 +16,7 @@ export const PASARAN_SHORT: Record<JavaneseDate['pasaran'], string> = {
   Kliwon: 'Kw',
 };
 
-export const WUKU_NAMES: string[] = [
+const WUKU_NAMES: string[] = [
   'Sinta',
   'Landep',
   'Wukir',
@@ -49,7 +49,7 @@ export const WUKU_NAMES: string[] = [
   'Watugunung',
 ];
 
-export const HIJRI_MONTHS_ID: string[] = [
+const HIJRI_MONTHS_ID: string[] = [
   'Muharram',
   'Safar',
   'Rabiul Awal',
@@ -64,7 +64,7 @@ export const HIJRI_MONTHS_ID: string[] = [
   'Dzulhijjah',
 ];
 
-export const HIJRI_MONTHS_AR: string[] = [
+const HIJRI_MONTHS_AR: string[] = [
   'محرم',
   'صفر',
   'ربيع الأول',
@@ -79,7 +79,7 @@ export const HIJRI_MONTHS_AR: string[] = [
   'ذو الحجة',
 ];
 
-export const JAVANESE_MONTHS: string[] = [
+const JAVANESE_MONTHS: string[] = [
   'Sura',
   'Sapar',
   'Mulud',
@@ -94,27 +94,44 @@ export const JAVANESE_MONTHS: string[] = [
   'Besar',
 ];
 
-export interface LocalePreset {
+interface LocalePreset {
   code: string;
-  label: string;
   nativeLabel: string;
-  rtl?: boolean;
 }
 
 export const LOCALE_PRESETS: LocalePreset[] = [
-  { code: 'id-ID', label: 'Indonesia', nativeLabel: 'Bahasa Indonesia' },
-  { code: 'en-US', label: 'English', nativeLabel: 'English (US)' },
-  { code: 'ar-SA', label: 'Arabic', nativeLabel: 'العربية', rtl: true },
-  { code: 'jv-ID', label: 'Jawa', nativeLabel: 'Basa Jawa' },
-  { code: 'ms-MY', label: 'Melayu', nativeLabel: 'Bahasa Melayu' },
-  { code: 'ja-JP', label: 'Japanese', nativeLabel: '日本語' },
-  { code: 'zh-CN', label: 'Chinese', nativeLabel: '中文 (简体)' },
-  { code: 'ko-KR', label: 'Korean', nativeLabel: '한국어' },
-  { code: 'fr-FR', label: 'French', nativeLabel: 'Français' },
-  { code: 'de-DE', label: 'German', nativeLabel: 'Deutsch' },
-  { code: 'es-ES', label: 'Spanish', nativeLabel: 'Español' },
-  { code: 'tr-TR', label: 'Turkish', nativeLabel: 'Türkçe' },
+  { code: 'id-ID', nativeLabel: 'Bahasa Indonesia' },
+  { code: 'en-US', nativeLabel: 'English (US)' },
+  { code: 'ar-SA', nativeLabel: 'العربية' },
+  { code: 'jv-ID', nativeLabel: 'Basa Jawa' },
+  { code: 'ms-MY', nativeLabel: 'Bahasa Melayu' },
+  { code: 'ja-JP', nativeLabel: '日本語' },
+  { code: 'zh-CN', nativeLabel: '中文 (简体)' },
+  { code: 'ko-KR', nativeLabel: '한국어' },
+  { code: 'fr-FR', nativeLabel: 'Français' },
+  { code: 'de-DE', nativeLabel: 'Deutsch' },
+  { code: 'es-ES', nativeLabel: 'Español' },
+  { code: 'tr-TR', nativeLabel: 'Türkçe' },
 ];
+
+const BCP47_LOCALE_RE = /^[a-zA-Z]{2,3}(?:-[a-zA-Z0-9]{2,8})*$/;
+
+export function normalizeBcp47Locale(raw: unknown): string | null {
+  if (typeof raw !== 'string') return null;
+  const trimmed = raw.trim().replace(/_/g, '-');
+  if (!trimmed || trimmed.length > 35 || !BCP47_LOCALE_RE.test(trimmed)) {
+    return null;
+  }
+  try {
+    const canonical = Intl.getCanonicalLocales(trimmed)[0];
+    if (!canonical || canonical.length > 35) return null;
+    // Probe DateTimeFormat to ensure browser accepts the tag
+    new Intl.DateTimeFormat(canonical, { month: 'long', timeZone: 'UTC' });
+    return canonical;
+  } catch {
+    return null;
+  }
+}
 
 export function isRtlLocale(locale: string): boolean {
   const base = locale.split('-')[0].toLowerCase();
@@ -132,7 +149,7 @@ export function toIsoDate(year: number, month: number, day: number): string {
 /**
  * Julian Day Number (integer) at noon UTC for a Gregorian date.
  */
-export function gregorianToJdn(year: number, month: number, day: number): number {
+function gregorianToJdn(year: number, month: number, day: number): number {
   const a = Math.floor((14 - month) / 12);
   const y = year + 4800 - a;
   const m = month + 12 * a - 3;

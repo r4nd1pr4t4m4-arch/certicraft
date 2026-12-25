@@ -1363,6 +1363,7 @@ export async function generateSpkPdfBlob(quote: PrintQuoteRecord): Promise<Blob>
     if (it.finishingSummary) linesToDraw.push(`Finishing     : ${it.finishingSummary}`);
     if (it.cuttingSummary) linesToDraw.push(`Potong        : ${it.cuttingSummary}`);
     if (it.editSummary) linesToDraw.push(`Edit File     : ${it.editSummary}`);
+    if (it.aiOperatorNote) linesToDraw.push(`Catatan AI    : ${it.aiOperatorNote}`);
 
     const wrappedAll: string[] = [];
     for (const l of linesToDraw) {
@@ -1391,13 +1392,13 @@ export async function generateSpkPdfBlob(quote: PrintQuoteRecord): Promise<Blob>
 
     let lineY = y - 20;
     for (const ln of wrappedAll) {
-      const isMachineLine = ln.startsWith('Mesin ');
+      const isHighlightLine = ln.startsWith('Mesin ') || ln.startsWith('Catatan AI');
       page.drawText(ln, {
         x: marginX + 12,
         y: lineY,
         size: 8.6,
-        font: isMachineLine ? fontBold : fontRegular,
-        color: isMachineLine ? darkInk : mutedInk,
+        font: isHighlightLine ? fontBold : fontRegular,
+        color: isHighlightLine ? darkInk : mutedInk,
       });
       lineY -= 12;
     }

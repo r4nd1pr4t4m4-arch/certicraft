@@ -16,6 +16,7 @@ import {
   getEffectiveMonthsPerPage,
   getEffectivePageMediaStyle,
   getStoredPageImages,
+  isSafeCalendarImageSrc,
   isWeekendDay,
 } from './presets';
 import type {
@@ -57,13 +58,6 @@ export function getActivePageImages(
   const style = getEffectivePageMediaStyle(media, pageIndex);
   if (style.slot === 'none') return [];
   return getStoredPageImages(media, pageIndex);
-}
-
-export function getActivePageImage(
-  media: CalendarMediaConfig,
-  pageIndex: number
-): CalendarImageAsset | null {
-  return getActivePageImages(media, pageIndex)[0] ?? null;
 }
 
 /**
@@ -273,7 +267,7 @@ export function computeCalendarSlotBoxes(
   };
 }
 
-export function getGridDimensionsForCount(
+function getGridDimensionsForCount(
   perPage: number,
   availWMm: number,
   availHMm: number
@@ -336,31 +330,38 @@ export function computeCalendarPages(
   return pages;
 }
 
+export { isSafeCalendarImageSrc };
+
 export function collectCalendarMediaUrls(config: CalendarConfig): string[] {
   const media = getEffectiveCalendarMedia(config);
   const urls = new Set<string>();
+  const addSafe = (src: unknown) => {
+    if (isSafeCalendarImageSrc(src)) {
+      urls.add(src.trim());
+    }
+  };
   if (media.sharedImages) {
     for (const img of media.sharedImages) {
-      if (img?.srcDataUrl) urls.add(img.srcDataUrl);
+      addSafe(img?.srcDataUrl);
     }
   }
-  if (media.sharedImage?.srcDataUrl) urls.add(media.sharedImage.srcDataUrl);
+  addSafe(media.sharedImage?.srcDataUrl);
   if (media.pageImageSets) {
     for (const list of Object.values(media.pageImageSets)) {
       if (Array.isArray(list)) {
         for (const img of list) {
-          if (img?.srcDataUrl) urls.add(img.srcDataUrl);
+          addSafe(img?.srcDataUrl);
         }
       }
     }
   }
   if (media.pageImages) {
     for (const img of Object.values(media.pageImages)) {
-      if (img?.srcDataUrl) urls.add(img.srcDataUrl);
+      addSafe(img?.srcDataUrl);
     }
   }
-  if (media.logo?.srcDataUrl) urls.add(media.logo.srcDataUrl);
-  if (media.secondaryLogo?.srcDataUrl) urls.add(media.secondaryLogo.srcDataUrl);
+  addSafe(media.logo?.srcDataUrl);
+  addSafe(media.secondaryLogo?.srcDataUrl);
   return Array.from(urls);
 }
 
@@ -373,6 +374,10 @@ export async function preloadCalendarMediaImages(
     urls.map(
       (src) =>
         new Promise<void>((resolve) => {
+          if (!isSafeCalendarImageSrc(src)) {
+            resolve();
+            return;
+          }
           const img = new Image();
           img.crossOrigin = 'anonymous';
           img.onload = () => {
@@ -738,7 +743,7 @@ function drawHeaderLogos(
   };
 }
 
-export function drawCanvasCuttingGuides(
+function drawCanvasCuttingGuides(
   ctx: CanvasRenderingContext2D,
   cutBoxes: CalendarPageCutBox[],
   pxPerMm: number,
@@ -1214,8 +1219,10 @@ export function renderCalendarPageToCanvas(
     ctx.font = `700 ${dowFontSize}px ${font}`;
 
     if (showWkCol) {
+      const baseLang = (config.locale || 'id').split('-')[0].toLowerCase();
+      const wkHeader = baseLang === 'id' || baseLang === 'jv' || baseLang === 'ms' ? 'M' : 'W';
       ctx.fillStyle = theme.muted;
-      ctx.fillText('M', gridX + wkColW / 2, y + headerH + dowH / 2);
+      ctx.fillText(wkHeader, gridX + wkColW / 2, y + headerH + dowH / 2);
     }
 
     orderedWeekdays.forEach((wd, i) => {

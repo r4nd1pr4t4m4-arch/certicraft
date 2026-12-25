@@ -38,6 +38,7 @@ export type PrintUiControlKey =
   | 'calc_quick_presets'
   | 'calc_apply_all'
   | 'calc_page_inspector'
+  | 'calc_ai_optimize'
   | 'calc_smart_split'
   | 'calc_preflight_warning'
   | 'calc_file_quality_nup'
@@ -304,6 +305,73 @@ export interface CartServiceSelection {
   quantity: number;
 }
 
+export interface AiColorSuggestion {
+  pageNumber: number;
+  currentTier: ColorTier;
+  suggestedTier: ColorTier;
+  reason: string;
+  isFalsePositive: boolean;
+}
+
+export type AiPreflightSeverity = 'info' | 'warning' | 'critical';
+
+export interface AiPreflightIssue {
+  pageNumber: number | null;
+  category: 'blank_page' | 'low_resolution' | 'skew_orientation' | 'tight_margin' | 'scan_shadow' | 'other';
+  severity: AiPreflightSeverity;
+  title: string;
+  detail: string;
+}
+
+export interface AiPrintRecommendation {
+  paperTypeId: string | null;
+  paperLabel: string | null;
+  sideMode: PrintSideMode | null;
+  printQualityId: PrintQualityId | null;
+  nupLayoutId: NupLayoutId | null;
+  coverOptionId: string | null;
+  coverLabel: string | null;
+  finishingIds: string[];
+  finishingLabels: string[];
+  rationale: string;
+}
+
+export interface AiDocumentAnalysis {
+  analyzedAt: string;
+  model: string;
+  sampledPageNumbers: number[];
+  totalPages: number;
+  documentTypeLabel: string;
+  documentSummary: string;
+  colorSuggestions: AiColorSuggestion[];
+  blankPageNumbers: number[];
+  preflightIssues: AiPreflightIssue[];
+  printRecommendation: AiPrintRecommendation;
+  spkOperatorNote: string;
+}
+
+export interface AiAppliedSnapshot {
+  pages: Array<{
+    pageNumber: number;
+    manualTierOverride: ColorTier | null;
+    included: boolean;
+  }>;
+  paperTypeId: string;
+  sideMode: PrintSideMode;
+  printQualityId: PrintQualityId;
+  nupLayoutId: NupLayoutId;
+  coverOptionId: string;
+  finishingIds: string[];
+  aiOperatorNote?: string;
+}
+
+export interface AiAppliedFlags {
+  colorPageNumbers: number[];
+  blankPageNumbers: number[];
+  printRecommendationApplied: boolean;
+  spkNoteApplied: boolean;
+}
+
 export interface CartFileItem {
   id: string;
   fileName: string;
@@ -333,6 +401,10 @@ export interface CartFileItem {
   finishingIds: string[];
   cuttingSelections: CartServiceSelection[];
   editSelections: CartServiceSelection[];
+  aiAnalysis?: AiDocumentAnalysis;
+  aiAppliedSnapshot?: AiAppliedSnapshot;
+  aiAppliedFlags?: AiAppliedFlags;
+  aiOperatorNote?: string;
 }
 
 export interface CartOrderExtra {
@@ -467,6 +539,7 @@ export interface PrintQuoteItemSummary {
   finishingSummary: string;
   cuttingSummary: string;
   editSummary: string;
+  aiOperatorNote?: string;
   printSubtotalIdr: number;
   servicesSubtotalIdr: number;
   fileTotalIdr: number;

@@ -22,6 +22,7 @@ import { useUiStore } from '@/src/store/useThemeStore';
 import type { CouponRecord, ManualPaymentChannelSelection } from '@/src/types/cloud';
 import {
   calculateAddonCheckout,
+  calculateAiPrintAddonCheckout,
   calculateBgAddonCheckout,
   calculateSubscriptionCheckout,
   formatFeeRuleBadge,
@@ -29,12 +30,15 @@ import {
   formatMb,
   generateUniquePaymentCode,
   getActiveManualBanks,
+  getAiPrintAddonMemberDiscountPct,
+  getAiPrintQuotaStatus,
   getBasePlanPrice,
   getBgQuotaStatus,
   getOriginalPlanPrice,
   getRenewalDiscountPct,
 } from '@/src/lib/cloud/pricing-engine';
 import {
+  createAiPrintAddonOrder,
   fetchMidtransGatewayStatus,
   lookupCoupon,
   redeemActivationVoucher,
@@ -130,8 +134,21 @@ export function PricingPage({ onNavigate }: PricingPageProps) {
   const [bgAddonUniqueCode, setBgAddonUniqueCode] = useState<number>(0);
   const [submittingBgAddon, setSubmittingBgAddon] = useState(false);
 
+  // Permanent Print Calculator AI Document Analysis Quota Add-On state
+  const [aiPrintAddonQty, setAiPrintAddonQty] = useState<number>(20);
+  const [aiPrintAddonModalOpen, setAiPrintAddonModalOpen] = useState(false);
+  const [useWalletAiPrintAddon, setUseWalletAiPrintAddon] = useState(true);
+  const [payMethodAiPrintAddon, setPayMethodAiPrintAddon] = useState<'midtrans' | 'manual_transfer'>('midtrans');
+  const [manualChannelAiPrintAddon, setManualChannelAiPrintAddon] =
+    useState<ManualPaymentChannelSelection | null>(null);
+  const [manualRefAiPrintAddon, setManualRefAiPrintAddon] = useState('');
+  const [aiPrintAddonUniqueCode, setAiPrintAddonUniqueCode] = useState<number>(0);
+  const [submittingAiPrintAddon, setSubmittingAiPrintAddon] = useState(false);
+
   // Popup konfirmasi wajib transfer sama persis (muncul setelah klik Buat Pesanan)
-  const [exactConfirmKind, setExactConfirmKind] = useState<'sub' | 'addon' | 'bg_addon' | null>(null);
+  const [exactConfirmKind, setExactConfirmKind] = useState<
+    'sub' | 'addon' | 'bg_addon' | 'ai_print_addon' | null
+  >(null);
 
   const resolveManualChannelLabel = (sel: ManualPaymentChannelSelection | null): string => {
     if (!sel) return 'Transfer Manual';
@@ -153,6 +170,7 @@ export function PricingPage({ onNavigate }: PricingPageProps) {
         setPayMethodSub('manual_transfer');
         setPayMethodAddon('manual_transfer');
         setPayMethodBgAddon('manual_transfer');
+        setPayMethodAiPrintAddon('manual_transfer');
       }
     });
   }, [pricing.midtransEnabled]);
@@ -260,6 +278,49 @@ export function PricingPage({ onNavigate }: PricingPageProps) {
 
   const bgAddonWalletUsed = bgAddonCalc.walletUsedIdr;
   const bgAddonFinalPayable = bgAddonCalc.finalPayableIdr;
+
+  const aiPrintStatus = useMemo(
+    () => getAiPrintQuotaStatus(subscription, pricing, isAdmin),
+    [subscription, pricing, isAdmin]
+  );
+
+  const aiPrintMemberDiscountPct = useMemo(
+    () => getAiPrintAddonMemberDiscountPct(subscription, pricing).discountPct,
+    [subscription, pricing]
+  );
+
+  const aiPrintMaxSelectable = Math.max(1, aiPrintStatus.maxPurchasableAddon);
+  const effectiveAiPrintAddonQty = Math.max(
+    1,
+    Math.min(aiPrintMaxSelectable, Math.floor(aiPrintAddonQty || 1))
+  );
+
+  const aiPrintAddonCalc = useMemo(
+    () =>
+      calculateAiPrintAddonCheckout({
+        addonAiPrintQuota: effectiveAiPrintAddonQty,
+        pricing,
+        subscription,
+        walletBalanceIdr: wallet?.balanceIdr ?? 0,
+        useWallet: useWalletAiPrintAddon,
+        uniqueCodeIdr: aiPrintAddonUniqueCode,
+        paymentMethod: payMethodAiPrintAddon,
+        manualChannel: manualChannelAiPrintAddon,
+      }),
+    [
+      effectiveAiPrintAddonQty,
+      pricing,
+      subscription,
+      wallet?.balanceIdr,
+      useWalletAiPrintAddon,
+      aiPrintAddonUniqueCode,
+      payMethodAiPrintAddon,
+      manualChannelAiPrintAddon,
+    ]
+  );
+
+  const aiPrintAddonWalletUsed = aiPrintAddonCalc.walletUsedIdr;
+  const aiPrintAddonFinalPayable = aiPrintAddonCalc.finalPayableIdr;
 
   const ensureLoggedIn = async (): Promise<boolean> => {
     if (user) return true;
@@ -574,6 +635,77 @@ export function PricingPage({ onNavigate }: PricingPageProps) {
     void handleConfirmBgAddonOrder();
   };
 
+  const handleConfirmAiPrintAddonOrder = async () => {
+    if (!user || !subscription || !wallet) return;
+    if (aiPrintStatus.maxPurchasableAddon <= 0) {
+      toast(
+        `Saldo Add-On Analisis AI Anda sudah mencapai batas maksimal (${aiPrintStatus.addonMaxCap} kuota).`,
+        'info'
+      );
+      return;
+    }
+    setSubmittingAiPrintAddon(true);
+    try {
+      const res = await createAiPrintAddonOrder({
+        uid: user.uid,
+        userEmail: user.email || '',
+        userName: profile?.displayName || user.displayName || 'Pengguna',
+        addonAiPrintQuota: aiPrintAddonCalc.addonAiPrintQuota,
+        pricing,
+        currentSub: subscription,
+        wallet,
+        useWallet: useWalletAiPrintAddon,
+        preferredGateway: payMethodAiPrintAddon,
+        manualChannel: manualChannelAiPrintAddon,
+        manualReference: manualRefAiPrintAddon,
+        uniqueCodeIdr: aiPrintAddonUniqueCode,
+      });
+
+      setExactConfirmKind(null);
+      setAiPrintAddonModalOpen(false);
+      await refreshAccount();
+
+      if (res.instantActivated) {
+        toast(
+          `Add-On +${aiPrintAddonCalc.addonAiPrintQuota} Kuota Analisis Dokumen AI berhasil ditambahkan permanen ke akun Anda!`,
+          'success'
+        );
+      } else if (res.midtransNotice) {
+        toast(res.midtransNotice, 'info');
+      } else if (res.order.method === 'manual_transfer') {
+        toast(
+          `Pesanan Add-On Analisis AI ${res.order.id} dibuat! Silakan lakukan transfer tepat ${formatIdr(res.order.finalPayableIdr)} dan unggah bukti di Riwayat.`,
+          'success'
+        );
+        onNavigate(`/dompet?payOrder=${encodeURIComponent(res.order.id)}`);
+      } else {
+        toast(
+          `Pesanan Add-On Analisis AI ${res.order.id} tercatat. Kuota akan bertambah segera setelah konfirmasi.`,
+          'success'
+        );
+      }
+    } catch (err) {
+      toast(
+        err instanceof Error ? err.message : 'Gagal memproses Add-On Analisis Dokumen AI.',
+        'error'
+      );
+    } finally {
+      setSubmittingAiPrintAddon(false);
+    }
+  };
+
+  const handleAiPrintAddonPrimaryClick = () => {
+    if (aiPrintAddonFinalPayable > 0 && payMethodAiPrintAddon === 'manual_transfer') {
+      if (!manualChannelAiPrintAddon) {
+        toast('Pilih bank atau QRIS tujuan transfer manual terlebih dahulu.', 'info');
+        return;
+      }
+      setExactConfirmKind('ai_print_addon');
+      return;
+    }
+    void handleConfirmAiPrintAddonOrder();
+  };
+
   const proPrice = getBasePlanPrice('pro', cycle, pricing);
   const proOriginal = getOriginalPlanPrice('pro', cycle, pricing);
   const proDisplayPrice = hasRefDiscount
@@ -748,6 +880,12 @@ export function PricingPage({ onNavigate }: PricingPageProps) {
             free: false,
             pro: true,
             inst: true,
+          },
+          {
+            label: 'Analisis & Optimasi Dokumen AI (Filter Warna, Preflight, Rekomendasi & SPK)',
+            free: false,
+            pro: `${pricing.proDailyAiPrintQuota ?? 10}/hr · ${pricing.proMonthlyAiPrintQuota ?? 150}/bln + Diskon Add-On ${pricing.aiPrintAddonProDiscountPct ?? 5}%`,
+            inst: `${pricing.instDailyAiPrintQuota ?? 30}/hr · ${pricing.instMonthlyAiPrintQuota ?? 500}/bln + Diskon Add-On ${pricing.aiPrintAddonInstDiscountPct ?? 10}%`,
           },
           {
             label: 'Preset 1-Klik Kustom & Terapkan Pengaturan ke Semua File',
@@ -1133,8 +1271,9 @@ export function PricingPage({ onNavigate }: PricingPageProps) {
                 <li className="flex items-start gap-2">
                   <Check className="mt-0.5 h-4 w-4 shrink-0 text-emerald-600 dark:text-emerald-400" />
                   <span>
-                    <strong>Kalkulator Cetak Mode Lengkap</strong>: file &amp; konversi DOCX/PPTX
-                    tanpa batas, Smart Split PDF &amp; Preflight
+                    <strong>Kalkulator Cetak Mode Lengkap + Analisis Dokumen AI</strong> (
+                    {pricing.proDailyAiPrintQuota ?? 10}/hari · {pricing.proMonthlyAiPrintQuota ?? 150}
+                    /bln, diskon Add-On {pricing.aiPrintAddonProDiscountPct ?? 5}%) &amp; Smart Split PDF
                   </span>
                 </li>
                 <li className="flex items-start gap-2">
@@ -1263,8 +1402,9 @@ export function PricingPage({ onNavigate }: PricingPageProps) {
                 <li className="flex items-start gap-2">
                   <Check className="mt-0.5 h-4 w-4 shrink-0 text-emerald-600 dark:text-emerald-400" />
                   <span>
-                    <strong>POS Percetakan Tanpa Batas</strong>: Profil Harga, Riwayat Cloud &amp;{' '}
-                    <strong>CRM + Auto-Switch Tarif</strong>
+                    <strong>POS Percetakan Tanpa Batas + Analisis Dokumen AI</strong> (
+                    {pricing.instDailyAiPrintQuota ?? 30}/hari · {pricing.instMonthlyAiPrintQuota ?? 500}
+                    /bln, diskon Add-On {pricing.aiPrintAddonInstDiscountPct ?? 10}%) &amp; CRM Auto-Switch
                   </span>
                 </li>
                 <li className="flex items-start gap-2">
@@ -1594,6 +1734,197 @@ export function PricingPage({ onNavigate }: PricingPageProps) {
                   : bgStatus.maxPurchasableAddon <= 0
                     ? `Saldo Penuh (${bgStatus.addonMaxCap}/${bgStatus.addonMaxCap})`
                     : `Beli +${bgAddonCalc.addonBgQuota} Kuota`}
+              </button>
+            </div>
+          </div>
+        </section>
+
+        {/* Add-On Kuota Analisis Dokumen AI — Kalkulator Cetak (Permanen) */}
+        <section className="studio-surface mt-6 rounded-2xl p-6 sm:p-7">
+          <div className="flex flex-wrap items-center justify-between gap-2">
+            <div className="flex items-center gap-2 text-[15px] font-bold text-zinc-900 dark:text-zinc-50">
+              <Sparkles className="h-4 w-4 text-indigo-600 dark:text-indigo-400" />
+              <span>Add-On Kuota Analisis Dokumen AI — Kalkulator Cetak (Permanen)</span>
+            </div>
+            <div className="flex flex-wrap items-center gap-3 text-xs">
+              {paidActive && (
+                <span className="font-mono font-semibold text-zinc-700 tabular-nums dark:text-zinc-300">
+                  Saldo Add-On: {aiPrintStatus.addonBalance} / {aiPrintStatus.addonMaxCap} Kuota
+                  {aiPrintStatus.maxPurchasableAddon > 0
+                    ? ` (bisa tambah maks. +${aiPrintStatus.maxPurchasableAddon})`
+                    : ' (Penuh)'}
+                </span>
+              )}
+              {aiPrintMemberDiscountPct > 0 ? (
+                <span className="font-semibold text-emerald-700 dark:text-emerald-400">
+                  Diskon Member Aktif {aiPrintMemberDiscountPct}% ({effectiveTier === 'institution' ? 'Instansi' : 'Pro'})
+                </span>
+              ) : (
+                <span className="font-semibold text-indigo-600 dark:text-indigo-400">
+                  Diskon Pro {pricing.aiPrintAddonProDiscountPct ?? 5}% · Instansi {pricing.aiPrintAddonInstDiscountPct ?? 10}%
+                </span>
+              )}
+            </div>
+          </div>
+          <p className="mt-2 text-[13px] leading-relaxed text-zinc-500 dark:text-zinc-400">
+            Otomatis terpakai saat kuota Analisis AI harian/bulanan Kalkulator Cetak habis. Saldo Add-On{' '}
+            <strong>permanen (tidak hangus ganti bulan)</strong> dan bebas batas harian. Tarif dasar satuan{' '}
+            <strong className="font-mono">
+              {formatIdr(pricing.aiPrintAddonPricePerQuotaIdr ?? 1045)}/analisis
+            </strong>{' '}
+            atau pilih paket hemat. Pelanggan aktif{' '}
+            <strong>Pro hemat {pricing.aiPrintAddonProDiscountPct ?? 5}%</strong> dan{' '}
+            <strong>Instansi hemat {pricing.aiPrintAddonInstDiscountPct ?? 10}%</strong> untuk paket hemat maupun satuan
+            (batas total saldo akun <strong>{aiPrintStatus.addonMaxCap} kuota</strong>).
+          </p>
+
+          {/* 3 Quick Discount Blocks */}
+          <div className="mt-4 grid grid-cols-1 gap-2.5 sm:grid-cols-3">
+            {(
+              [
+                {
+                  qty: 20,
+                  label: '+20 Analisis AI',
+                  basePrice: pricing.aiPrintAddonBlock20Idr ?? 16500,
+                  normal: (pricing.aiPrintAddonPricePerQuotaIdr ?? 1045) * 20,
+                },
+                {
+                  qty: 50,
+                  label: '+50 Analisis AI',
+                  basePrice: pricing.aiPrintAddonBlock50Idr ?? 34375,
+                  normal: (pricing.aiPrintAddonPricePerQuotaIdr ?? 1045) * 50,
+                },
+                {
+                  qty: 150,
+                  label: '+150 Analisis AI',
+                  basePrice: pricing.aiPrintAddonBlock150Idr ?? 82500,
+                  normal: (pricing.aiPrintAddonPricePerQuotaIdr ?? 1045) * 150,
+                },
+              ] as const
+            ).map((blk) => {
+              const exceedsCap = paidActive && blk.qty > aiPrintStatus.maxPurchasableAddon;
+              const isSelected = effectiveAiPrintAddonQty === blk.qty && !exceedsCap;
+              const memberDiscIdr = Math.round((blk.basePrice * aiPrintMemberDiscountPct) / 100);
+              const finalBlkPrice = Math.max(0, blk.basePrice - memberDiscIdr);
+              const totalSaveVsUnit = Math.max(0, blk.normal - finalBlkPrice);
+              return (
+                <button
+                  key={blk.qty}
+                  type="button"
+                  disabled={exceedsCap}
+                  onClick={() => setAiPrintAddonQty(blk.qty)}
+                  className={`rounded-lg border p-3 text-left transition-colors disabled:cursor-not-allowed disabled:opacity-45 ${
+                    isSelected
+                      ? 'border-indigo-600 bg-indigo-50/60 dark:border-indigo-400 dark:bg-indigo-950/30'
+                      : 'border-zinc-200 hover:border-zinc-300 dark:border-zinc-800'
+                  }`}
+                >
+                  <div className="flex items-center justify-between gap-2">
+                    <span className="text-xs font-bold text-zinc-900 dark:text-zinc-100">
+                      {blk.label}
+                    </span>
+                    {totalSaveVsUnit > 0 && (
+                      <span className="text-[10px] font-semibold text-emerald-600 dark:text-emerald-400">
+                        Hemat {formatIdr(totalSaveVsUnit)}
+                      </span>
+                    )}
+                  </div>
+                  <div className="mt-0.5 flex items-baseline gap-1.5 font-mono tabular-nums">
+                    {aiPrintMemberDiscountPct > 0 && (
+                      <span className="text-[11px] text-zinc-400 line-through">
+                        {formatIdr(blk.basePrice)}
+                      </span>
+                    )}
+                    <span className="text-xs font-semibold text-indigo-600 dark:text-indigo-400">
+                      {formatIdr(finalBlkPrice)}
+                    </span>
+                  </div>
+                </button>
+              );
+            })}
+          </div>
+
+          {/* Custom Quantity Slider + Input */}
+          <div className="mt-4 rounded-lg border border-zinc-200 bg-zinc-50 p-3.5 dark:border-zinc-800 dark:bg-zinc-950">
+            <div className="flex flex-wrap items-center justify-between gap-2 text-xs">
+              <label
+                htmlFor="ai-print-addon-qty-slider"
+                className="font-medium text-zinc-700 dark:text-zinc-300"
+              >
+                Atau atur jumlah satuan bebas (1 – {paidActive ? aiPrintMaxSelectable : aiPrintStatus.addonMaxCap}{' '}
+                analisis):
+              </label>
+              <div className="flex items-center gap-1.5">
+                <input
+                  type="number"
+                  min={1}
+                  max={paidActive ? aiPrintMaxSelectable : aiPrintStatus.addonMaxCap}
+                  step={1}
+                  disabled={paidActive && aiPrintStatus.maxPurchasableAddon <= 0}
+                  value={effectiveAiPrintAddonQty}
+                  onChange={(e) => {
+                    const maxVal = paidActive ? aiPrintMaxSelectable : aiPrintStatus.addonMaxCap;
+                    setAiPrintAddonQty(Math.max(1, Math.min(maxVal, Number(e.target.value) || 1)));
+                  }}
+                  className="h-8 w-24 rounded-md border border-zinc-200 bg-white px-2 text-right font-mono text-xs font-semibold tabular-nums disabled:opacity-50 dark:border-zinc-700 dark:bg-zinc-900"
+                />
+                <span className="font-mono text-xs text-zinc-500">Analisis</span>
+              </div>
+            </div>
+            <input
+              id="ai-print-addon-qty-slider"
+              type="range"
+              min={1}
+              max={paidActive ? aiPrintMaxSelectable : aiPrintStatus.addonMaxCap}
+              step={1}
+              disabled={paidActive && aiPrintStatus.maxPurchasableAddon <= 0}
+              value={effectiveAiPrintAddonQty}
+              onChange={(e) => setAiPrintAddonQty(Number(e.target.value))}
+              className="mt-2.5 w-full accent-indigo-600 disabled:opacity-45"
+            />
+            <div className="mt-3 flex flex-wrap items-center justify-between gap-3">
+              <div className="flex flex-wrap items-baseline gap-1.5 text-xs">
+                <span className="text-zinc-500 dark:text-zinc-400">
+                  Estimasi harga sekali bayar:
+                </span>
+                {aiPrintAddonCalc.memberDiscountIdr > 0 && (
+                  <span className="font-mono text-xs text-zinc-400 line-through tabular-nums">
+                    {formatIdr(aiPrintAddonCalc.baseAmountIdr)}
+                  </span>
+                )}
+                <strong className="font-mono text-sm text-zinc-900 tabular-nums dark:text-zinc-100">
+                  {formatIdr(aiPrintAddonCalc.afterMemberDiscountIdr)}
+                </strong>
+                {aiPrintAddonCalc.isBlockDiscount && (
+                  <span className="text-[11px] font-semibold text-indigo-600 dark:text-indigo-400">
+                    (Paket Hemat)
+                  </span>
+                )}
+                {aiPrintAddonCalc.memberDiscountPct > 0 && (
+                  <span className="text-[11px] font-semibold text-emerald-600 dark:text-emerald-400">
+                    · Diskon {aiPrintAddonCalc.memberDiscountPct}% (-
+                    {formatIdr(aiPrintAddonCalc.memberDiscountIdr)})
+                  </span>
+                )}
+              </div>
+              <button
+                type="button"
+                disabled={!paidActive || aiPrintStatus.maxPurchasableAddon <= 0}
+                onClick={() => {
+                  setManualRefAiPrintAddon('');
+                  setManualChannelAiPrintAddon(null);
+                  setExactConfirmKind(null);
+                  setUseWalletAiPrintAddon((wallet?.balanceIdr ?? 0) > 0);
+                  setAiPrintAddonUniqueCode(generateUniquePaymentCode());
+                  setAiPrintAddonModalOpen(true);
+                }}
+                className="h-9 rounded-lg bg-indigo-600 px-4 text-xs font-semibold text-white hover:bg-indigo-700 disabled:cursor-not-allowed disabled:opacity-45"
+              >
+                {!paidActive
+                  ? 'Aktifkan Pro/Instansi Dulu'
+                  : aiPrintStatus.maxPurchasableAddon <= 0
+                    ? `Saldo Penuh (${aiPrintStatus.addonMaxCap}/${aiPrintStatus.addonMaxCap})`
+                    : `Beli +${aiPrintAddonCalc.addonAiPrintQuota} Analisis AI`}
               </button>
             </div>
           </div>
@@ -2324,54 +2655,255 @@ export function PricingPage({ onNavigate }: PricingPageProps) {
         </div>
       </Modal>
 
+      {/* Modal Checkout Add-On Kuota Analisis Dokumen AI */}
+      <Modal
+        open={aiPrintAddonModalOpen && exactConfirmKind !== 'ai_print_addon'}
+        onClose={() => setAiPrintAddonModalOpen(false)}
+        title={`Beli Add-On Analisis AI +${aiPrintAddonCalc.addonAiPrintQuota} Kuota`}
+        subtitle="Permanen (tidak hangus ganti bulan), bebas batas harian, dan otomatis terpakai saat kuota paket habis."
+        maxWidthClass="max-w-lg"
+        footer={
+          <>
+            <button
+              type="button"
+              onClick={() => setAiPrintAddonModalOpen(false)}
+              className="h-9 rounded-lg border border-zinc-200 px-3.5 text-xs font-medium text-zinc-700 dark:border-zinc-700 dark:text-zinc-300"
+            >
+              Batal
+            </button>
+            <button
+              type="button"
+              disabled={
+                submittingAiPrintAddon ||
+                (aiPrintAddonFinalPayable > 0 &&
+                  payMethodAiPrintAddon === 'manual_transfer' &&
+                  !manualChannelAiPrintAddon)
+              }
+              onClick={handleAiPrintAddonPrimaryClick}
+              className="inline-flex h-9 items-center gap-1.5 rounded-lg bg-indigo-600 px-4 text-xs font-semibold text-white hover:bg-indigo-700 disabled:opacity-50"
+            >
+              {submittingAiPrintAddon && <Loader2 className="h-3.5 w-3.5 animate-spin" />}
+              <span>
+                {aiPrintAddonFinalPayable === 0
+                  ? 'Bayar Lunas dengan Saldo'
+                  : payMethodAiPrintAddon === 'midtrans'
+                    ? 'Bayar via Midtrans'
+                    : !manualChannelAiPrintAddon
+                      ? 'Pilih Tujuan Transfer Dulu'
+                      : 'Buat Pesanan'}
+              </span>
+            </button>
+          </>
+        }
+      >
+        <div className="space-y-4 text-xs">
+          {(wallet?.balanceIdr ?? 0) > 0 && (
+            <label className="flex cursor-pointer items-center justify-between rounded-lg border border-zinc-200 px-3.5 py-2.5 dark:border-zinc-800">
+              <div className="flex items-center gap-2">
+                <Wallet className="h-4 w-4 text-emerald-600 dark:text-emerald-400" />
+                <div>
+                  <div className="font-semibold">
+                    Potong dari Saldo Akun ({formatIdr(wallet?.balanceIdr ?? 0)})
+                  </div>
+                  <div className="text-[11px] text-zinc-500">
+                    Jika saldo mencukupi, kuota langsung masuk permanen secara instan.
+                  </div>
+                </div>
+              </div>
+              <input
+                type="checkbox"
+                checked={useWalletAiPrintAddon}
+                onChange={(e) => setUseWalletAiPrintAddon(e.target.checked)}
+                className="h-4 w-4 accent-indigo-600"
+              />
+            </label>
+          )}
+
+          <div className="space-y-2 rounded-lg border border-zinc-200 bg-zinc-50 p-3.5 dark:border-zinc-800 dark:bg-zinc-950">
+            <div className="flex justify-between">
+              <span className="text-zinc-500">Tambahan Kuota Analisis AI</span>
+              <span className="font-mono font-semibold">
+                +{aiPrintAddonCalc.addonAiPrintQuota} Analisis
+              </span>
+            </div>
+            <div className="flex justify-between">
+              <span className="text-zinc-500">Total Saldo Setelah Pembelian</span>
+              <span className="font-mono text-zinc-700 dark:text-zinc-300">
+                {aiPrintStatus.addonBalance + aiPrintAddonCalc.addonAiPrintQuota} /{' '}
+                {aiPrintStatus.addonMaxCap} Kuota
+              </span>
+            </div>
+            <div className="flex justify-between">
+              <span className="text-zinc-500">
+                Harga Dasar Add-On{aiPrintAddonCalc.isBlockDiscount ? ' (Paket Hemat)' : ' (Satuan)'}
+              </span>
+              <span className="font-mono tabular-nums">
+                {formatIdr(aiPrintAddonCalc.baseAmountIdr)}
+              </span>
+            </div>
+            {aiPrintAddonCalc.memberDiscountIdr > 0 && (
+              <div className="flex justify-between text-emerald-700 dark:text-emerald-400">
+                <span>
+                  Diskon Member Aktif {effectiveTier === 'institution' ? 'Instansi' : 'Pro'} (
+                  {aiPrintAddonCalc.memberDiscountPct}%)
+                </span>
+                <span className="font-mono tabular-nums">
+                  -{formatIdr(aiPrintAddonCalc.memberDiscountIdr)}
+                </span>
+              </div>
+            )}
+            {aiPrintAddonWalletUsed > 0 && (
+              <div className="flex justify-between text-indigo-600 dark:text-indigo-400">
+                <span>Potongan Saldo Akun</span>
+                <span className="font-mono tabular-nums">-{formatIdr(aiPrintAddonWalletUsed)}</span>
+              </div>
+            )}
+            {aiPrintAddonCalc.transactionFeeIdr > 0 && (
+              <div className="flex justify-between text-zinc-700 dark:text-zinc-300">
+                <span>Biaya Transaksi ({aiPrintAddonCalc.transactionFeeRuleLabel})</span>
+                <span className="font-mono tabular-nums">
+                  +{formatIdr(aiPrintAddonCalc.transactionFeeIdr)}
+                </span>
+              </div>
+            )}
+            {aiPrintAddonCalc.qrisWaivedUnderThreshold && (
+              <div className="flex justify-between text-emerald-700 dark:text-emerald-400">
+                <span>Biaya Transaksi QRIS</span>
+                <span className="font-semibold">Gratis (≤ Rp 499.999)</span>
+              </div>
+            )}
+            {aiPrintAddonCalc.uniqueCodeIdr > 0 && (
+              <div className="flex justify-between text-amber-700 dark:text-amber-400">
+                <span>Kode Unik Pembayaran (Kembali ke Saldo)</span>
+                <span className="font-mono tabular-nums">
+                  +{formatIdr(aiPrintAddonCalc.uniqueCodeIdr)}
+                </span>
+              </div>
+            )}
+            <div className="flex justify-between border-t border-zinc-200 pt-2 text-sm font-bold dark:border-zinc-800">
+              <span>Total Dibayar</span>
+              <span className="font-mono tabular-nums">{formatIdr(aiPrintAddonFinalPayable)}</span>
+            </div>
+            {aiPrintAddonCalc.uniqueCodeIdr > 0 && (
+              <p className="text-[11px] text-zinc-500 dark:text-zinc-400">
+                Kode unik (Rp 100 – Rp 1.999) otomatis kembali ke Saldo Akun Anda (kredit non-tunai) setelah pembayaran disetujui.
+              </p>
+            )}
+          </div>
+
+          {aiPrintAddonFinalPayable > 0 && (
+            <div className="space-y-3">
+              <div className="grid grid-cols-2 gap-2">
+                <button
+                  type="button"
+                  onClick={() => setPayMethodAiPrintAddon('midtrans')}
+                  className={`rounded-lg border p-2.5 text-left font-semibold ${
+                    payMethodAiPrintAddon === 'midtrans'
+                      ? 'border-indigo-600 bg-indigo-50/60 dark:border-indigo-400 dark:bg-indigo-950/30'
+                      : 'border-zinc-200 dark:border-zinc-800'
+                  }`}
+                >
+                  <div>Midtrans (QRIS / VA)</div>
+                  {midtransFeeBadge !== 'Gratis' && (
+                    <div className="text-[10px] font-normal text-zinc-500">
+                      Biaya: {midtransFeeBadge}
+                    </div>
+                  )}
+                </button>
+                <button
+                  type="button"
+                  onClick={() => setPayMethodAiPrintAddon('manual_transfer')}
+                  className={`rounded-lg border p-2.5 text-left font-semibold ${
+                    payMethodAiPrintAddon === 'manual_transfer'
+                      ? 'border-indigo-600 bg-indigo-50/60 dark:border-indigo-400 dark:bg-indigo-950/30'
+                      : 'border-zinc-200 dark:border-zinc-800'
+                  }`}
+                >
+                  <div>Transfer Manual</div>
+                  <div className="text-[10px] font-normal text-zinc-500">Bank / QRIS</div>
+                </button>
+              </div>
+              {payMethodAiPrintAddon === 'manual_transfer' && (
+                <ManualPaymentPanel
+                  pricing={pricing}
+                  selectedChannel={manualChannelAiPrintAddon}
+                  onSelectChannel={setManualChannelAiPrintAddon}
+                  finalPayableIdr={aiPrintAddonFinalPayable}
+                  transactionFeeIdr={aiPrintAddonCalc.transactionFeeIdr}
+                  transactionFeeRuleLabel={aiPrintAddonCalc.transactionFeeRuleLabel}
+                  qrisWaivedUnderThreshold={aiPrintAddonCalc.qrisWaivedUnderThreshold}
+                  manualReference={manualRefAiPrintAddon}
+                  onManualReferenceChange={setManualRefAiPrintAddon}
+                  referencePlaceholder="Nama pengirim / referensi transfer (opsional)"
+                />
+              )}
+            </div>
+          )}
+        </div>
+      </Modal>
+
       {/* Popup Konfirmasi Profesional: Wajib Transfer Sama Persis Hingga Digit Terakhir */}
       <ManualTransferExactConfirmModal
         open={
           (exactConfirmKind === 'sub' && Boolean(checkoutTier && subBreakdown)) ||
           (exactConfirmKind === 'addon' && addonModalOpen) ||
-          (exactConfirmKind === 'bg_addon' && bgAddonModalOpen)
+          (exactConfirmKind === 'bg_addon' && bgAddonModalOpen) ||
+          (exactConfirmKind === 'ai_print_addon' && aiPrintAddonModalOpen)
         }
         itemLabel={
           exactConfirmKind === 'sub'
             ? `Paket ${checkoutTier === 'institution' ? 'Instansi / Percetakan' : 'Pro'} (${cycle === 'yearly' ? 'Tahunan' : 'Bulanan'})`
             : exactConfirmKind === 'addon'
               ? `Add-On Cloud +${formatMb(addonCalc.addonMb)}`
-              : `Add-On Hapus Background +${bgAddonCalc.addonBgQuota} Kuota`
+              : exactConfirmKind === 'bg_addon'
+                ? `Add-On Hapus Background +${bgAddonCalc.addonBgQuota} Kuota`
+                : `Add-On Analisis Dokumen AI +${aiPrintAddonCalc.addonAiPrintQuota} Kuota`
         }
         channelLabel={
           exactConfirmKind === 'sub'
             ? resolveManualChannelLabel(manualChannelSub)
             : exactConfirmKind === 'addon'
               ? resolveManualChannelLabel(manualChannelAddon)
-              : resolveManualChannelLabel(manualChannelBgAddon)
+              : exactConfirmKind === 'bg_addon'
+                ? resolveManualChannelLabel(manualChannelBgAddon)
+                : resolveManualChannelLabel(manualChannelAiPrintAddon)
         }
         finalPayableIdr={
           exactConfirmKind === 'sub'
             ? (subBreakdown?.finalPayableIdr ?? 0)
             : exactConfirmKind === 'addon'
               ? addonFinalPayable
-              : bgAddonFinalPayable
+              : exactConfirmKind === 'bg_addon'
+                ? bgAddonFinalPayable
+                : aiPrintAddonFinalPayable
         }
         transactionFeeIdr={
           exactConfirmKind === 'sub'
             ? (subBreakdown?.transactionFeeIdr ?? 0)
             : exactConfirmKind === 'addon'
               ? addonCalc.transactionFeeIdr
-              : bgAddonCalc.transactionFeeIdr
+              : exactConfirmKind === 'bg_addon'
+                ? bgAddonCalc.transactionFeeIdr
+                : aiPrintAddonCalc.transactionFeeIdr
         }
         uniqueCodeIdr={
           exactConfirmKind === 'sub'
             ? (subBreakdown?.uniqueCodeIdr ?? 0)
             : exactConfirmKind === 'addon'
               ? addonCalc.uniqueCodeIdr
-              : bgAddonCalc.uniqueCodeIdr
+              : exactConfirmKind === 'bg_addon'
+                ? bgAddonCalc.uniqueCodeIdr
+                : aiPrintAddonCalc.uniqueCodeIdr
         }
-        submitting={submittingSub || submittingAddon || submittingBgAddon}
+        submitting={
+          submittingSub || submittingAddon || submittingBgAddon || submittingAiPrintAddon
+        }
         onCancel={() => setExactConfirmKind(null)}
         onConfirm={() => {
           if (exactConfirmKind === 'sub') void handleConfirmSubOrder();
           else if (exactConfirmKind === 'addon') void handleConfirmAddonOrder();
           else if (exactConfirmKind === 'bg_addon') void handleConfirmBgAddonOrder();
+          else if (exactConfirmKind === 'ai_print_addon') void handleConfirmAiPrintAddonOrder();
         }}
       />
 

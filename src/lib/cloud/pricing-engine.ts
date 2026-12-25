@@ -833,4 +833,256 @@ export function calculateDirectExternalCheckout(params: {
   };
 }
 
+// ============================================================================
+// AI PRINT DOCUMENT ANALYSIS QUOTA & ADD-ON PRICING (with Active Tier Discount)
+// ============================================================================
+
+export const AI_PRINT_ADDON_ABSOLUTE_MAX_QUOTA = 300;
+
+export function getAiPrintAddonMaxCap(pricing: PricingConfig): number {
+  const raw = Number(pricing.aiPrintAddonMaxPurchaseQuota ?? AI_PRINT_ADDON_ABSOLUTE_MAX_QUOTA);
+  if (!Number.isFinite(raw)) return AI_PRINT_ADDON_ABSOLUTE_MAX_QUOTA;
+  return Math.max(1, Math.min(AI_PRINT_ADDON_ABSOLUTE_MAX_QUOTA, Math.floor(raw)));
+}
+
+export function getAiPrintQuotaLimits(
+  tier: SubscriptionTier,
+  pricing: PricingConfig
+): { dailyLimit: number; monthlyLimit: number } {
+  if (tier === 'institution') {
+    return {
+      dailyLimit: Math.max(0, Math.round(pricing.instDailyAiPrintQuota ?? 30)),
+      monthlyLimit: Math.max(0, Math.round(pricing.instMonthlyAiPrintQuota ?? 500)),
+    };
+  }
+  if (tier === 'pro') {
+    return {
+      dailyLimit: Math.max(0, Math.round(pricing.proDailyAiPrintQuota ?? 10)),
+      monthlyLimit: Math.max(0, Math.round(pricing.proMonthlyAiPrintQuota ?? 150)),
+    };
+  }
+  return { dailyLimit: 0, monthlyLimit: 0 };
+}
+
+export function getAiPrintAddonMemberDiscountPct(
+  sub: SubscriptionRecord | null | undefined,
+  pricing: PricingConfig
+): { discountPct: number; activeTier: SubscriptionTier } {
+  if (!isPaidSubscriptionActive(sub)) {
+    return { discountPct: 0, activeTier: 'free' };
+  }
+  if (sub?.tier === 'institution') {
+    const pct = Math.max(0, Math.min(50, Math.round(pricing.aiPrintAddonInstDiscountPct ?? 10)));
+    return { discountPct: pct, activeTier: 'institution' };
+  }
+  if (sub?.tier === 'pro') {
+    const pct = Math.max(0, Math.min(50, Math.round(pricing.aiPrintAddonProDiscountPct ?? 5)));
+    return { discountPct: pct, activeTier: 'pro' };
+  }
+  return { discountPct: 0, activeTier: 'free' };
+}
+
+export interface AiPrintQuotaStatus {
+  tier: SubscriptionTier;
+  isEligible: boolean;
+  dateKey: string;
+  periodKey: string;
+  dailyLimit: number;
+  dailyUsed: number;
+  dailyRemaining: number;
+  monthlyLimit: number;
+  monthlyUsed: number;
+  monthlyRemaining: number;
+  addonBalance: number;
+  addonMaxCap: number;
+  maxPurchasableAddon: number;
+  canUseIncluded: boolean;
+  canUseAddon: boolean;
+  canUseNow: boolean;
+  nextSource: 'included' | 'addon' | 'none';
+}
+
+export function getAiPrintQuotaStatus(
+  sub: SubscriptionRecord | null | undefined,
+  pricing: PricingConfig,
+  isAdmin = false,
+  now: Date = new Date()
+): AiPrintQuotaStatus {
+  const rawTier = getEffectiveTier(sub);
+  const tier: SubscriptionTier = isAdmin && rawTier === 'free' ? 'institution' : rawTier;
+  const isEligible = isAdmin || tier === 'pro' || tier === 'institution';
+  const dateKey = getWibDateKey(now);
+  const periodKey = getWibPeriodKey(now);
+  const { dailyLimit, monthlyLimit } = getAiPrintQuotaLimits(tier, pricing);
+  const addonMaxCap = getAiPrintAddonMaxCap(pricing);
+
+  const dailyUsed =
+    sub?.aiPrintDailyUsedDate === dateKey
+      ? Math.max(0, Math.floor(Number(sub?.aiPrintDailyUsedCount ?? 0)))
+      : 0;
+  const monthlyUsed =
+    sub?.aiPrintMonthlyUsedPeriod === periodKey
+      ? Math.max(0, Math.floor(Number(sub?.aiPrintMonthlyUsedCount ?? 0)))
+      : 0;
+  const addonBalance = Math.max(
+    0,
+    Math.min(addonMaxCap, Math.floor(Number(sub?.aiPrintAddonQuotaRemaining ?? 0)))
+  );
+
+  const dailyRemaining = Math.max(0, dailyLimit - dailyUsed);
+  const monthlyRemaining = Math.max(0, monthlyLimit - monthlyUsed);
+  const canUseIncluded = isEligible && dailyRemaining > 0 && monthlyRemaining > 0;
+  const canUseAddon = isEligible && addonBalance > 0;
+  const canUseNow = isAdmin || canUseIncluded || canUseAddon;
+  const nextSource: 'included' | 'addon' | 'none' = canUseIncluded
+    ? 'included'
+    : canUseAddon
+    ? 'addon'
+    : isAdmin
+    ? 'included'
+    : 'none';
+
+  return {
+    tier,
+    isEligible,
+    dateKey,
+    periodKey,
+    dailyLimit,
+    dailyUsed,
+    dailyRemaining,
+    monthlyLimit,
+    monthlyUsed,
+    monthlyRemaining,
+    addonBalance,
+    addonMaxCap,
+    maxPurchasableAddon: Math.max(0, addonMaxCap - addonBalance),
+    canUseIncluded,
+    canUseAddon,
+    canUseNow,
+    nextSource,
+  };
+}
+
+export function calculateAiPrintAddonPrice(
+  addonAiPrintQuota: number,
+  pricing: PricingConfig,
+  sub?: SubscriptionRecord | null
+): {
+  addonAiPrintQuota: number;
+  baseAmountIdr: number;
+  normalAmountIdr: number;
+  blockSavingsIdr: number;
+  isBlockDiscount: boolean;
+  memberDiscountPct: number;
+  memberDiscountIdr: number;
+  activeMemberTier: SubscriptionTier;
+  afterMemberDiscountIdr: number;
+  totalSavingsIdr: number;
+} {
+  const maxCap = getAiPrintAddonMaxCap(pricing);
+  const cleanQty = Math.max(1, Math.min(maxCap, Math.floor(Number(addonAiPrintQuota) || 1)));
+  const unitPrice = Math.max(100, Math.round(pricing.aiPrintAddonPricePerQuotaIdr ?? 1045));
+  const block20 = Math.max(1000, Math.round(pricing.aiPrintAddonBlock20Idr ?? 16500));
+  const block50 = Math.max(5000, Math.round(pricing.aiPrintAddonBlock50Idr ?? 34375));
+  const block150 = Math.max(10000, Math.round(pricing.aiPrintAddonBlock150Idr ?? 82500));
+  const normalAmountIdr = cleanQty * unitPrice;
+
+  let baseAmountIdr = normalAmountIdr;
+  let isBlockDiscount = false;
+  if (cleanQty === 20) {
+    baseAmountIdr = block20;
+    isBlockDiscount = block20 < normalAmountIdr;
+  } else if (cleanQty === 50) {
+    baseAmountIdr = block50;
+    isBlockDiscount = block50 < normalAmountIdr;
+  } else if (cleanQty === 150) {
+    baseAmountIdr = block150;
+    isBlockDiscount = block150 < normalAmountIdr;
+  }
+
+  const blockSavingsIdr = Math.max(0, normalAmountIdr - baseAmountIdr);
+  const { discountPct: memberDiscountPct, activeTier: activeMemberTier } =
+    getAiPrintAddonMemberDiscountPct(sub, pricing);
+  const memberDiscountIdr = Math.round((baseAmountIdr * memberDiscountPct) / 100);
+  const afterMemberDiscountIdr = Math.max(0, baseAmountIdr - memberDiscountIdr);
+
+  return {
+    addonAiPrintQuota: cleanQty,
+    baseAmountIdr,
+    normalAmountIdr,
+    blockSavingsIdr,
+    isBlockDiscount,
+    memberDiscountPct,
+    memberDiscountIdr,
+    activeMemberTier,
+    afterMemberDiscountIdr,
+    totalSavingsIdr: blockSavingsIdr + memberDiscountIdr,
+  };
+}
+
+export interface AiPrintAddonCheckoutBreakdown {
+  addonAiPrintQuota: number;
+  baseAmountIdr: number;
+  normalAmountIdr: number;
+  blockSavingsIdr: number;
+  isBlockDiscount: boolean;
+  memberDiscountPct: number;
+  memberDiscountIdr: number;
+  activeMemberTier: SubscriptionTier;
+  afterMemberDiscountIdr: number;
+  totalSavingsIdr: number;
+  walletUsedIdr: number;
+  subtotalBeforeUniqueCodeIdr: number;
+  transactionFeeIdr: number;
+  transactionFeeRuleLabel: string;
+  qrisWaivedUnderThreshold: boolean;
+  uniqueCodeIdr: number;
+  finalPayableIdr: number;
+}
+
+export function calculateAiPrintAddonCheckout(params: {
+  addonAiPrintQuota: number;
+  pricing: PricingConfig;
+  subscription?: SubscriptionRecord | null;
+  walletBalanceIdr: number;
+  useWallet: boolean;
+  uniqueCodeIdr?: number;
+  paymentMethod?: 'midtrans' | 'manual_transfer' | 'wallet';
+  manualChannel?: ManualPaymentChannelSelection | null;
+}): AiPrintAddonCheckoutBreakdown {
+  const price = calculateAiPrintAddonPrice(
+    params.addonAiPrintQuota,
+    params.pricing,
+    params.subscription
+  );
+  const walletUsedIdr = params.useWallet
+    ? Math.min(price.afterMemberDiscountIdr, Math.max(0, Math.floor(params.walletBalanceIdr)))
+    : 0;
+  const subtotalBeforeUniqueCodeIdr = Math.max(0, price.afterMemberDiscountIdr - walletUsedIdr);
+  const clampedUniqueCode =
+    subtotalBeforeUniqueCodeIdr > 0
+      ? Math.max(0, Math.min(UNIQUE_CODE_MAX, Math.floor(Number(params.uniqueCodeIdr) || 0)))
+      : 0;
+  const resolvedFee = resolveCheckoutTransactionFee({
+    method: params.paymentMethod,
+    manualChannel: params.manualChannel,
+    baseAmountIdr: price.afterMemberDiscountIdr,
+    afterWalletIdr: subtotalBeforeUniqueCodeIdr,
+    uniqueCodeIdr: clampedUniqueCode,
+    pricing: params.pricing,
+  });
+  return {
+    ...price,
+    walletUsedIdr,
+    subtotalBeforeUniqueCodeIdr,
+    transactionFeeIdr: resolvedFee.transactionFeeIdr,
+    transactionFeeRuleLabel: resolvedFee.feeRuleLabel,
+    qrisWaivedUnderThreshold: resolvedFee.qrisWaivedUnderThreshold,
+    uniqueCodeIdr: clampedUniqueCode,
+    finalPayableIdr:
+      subtotalBeforeUniqueCodeIdr + resolvedFee.transactionFeeIdr + clampedUniqueCode,
+  };
+}
+
+
 

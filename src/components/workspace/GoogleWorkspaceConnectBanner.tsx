@@ -11,15 +11,17 @@ import { useUiStore } from '@/src/store/useThemeStore';
 interface GoogleWorkspaceConnectBannerProps {
   serviceLabel: string;
   permissionSummary: string;
+  disabled?: boolean;
   onConnected?: (accessToken: string) => void;
 }
 
 export function GoogleWorkspaceConnectBanner({
   serviceLabel,
   permissionSummary,
+  disabled = false,
   onConnected,
 }: GoogleWorkspaceConnectBannerProps) {
-  const { toast } = useUiStore();
+  const toast = useUiStore((s) => s.toast);
   const [snap, setSnap] = useState(() => getWorkspaceAuthSnapshot());
   const [connecting, setConnecting] = useState(false);
   const [notice, setNotice] = useState<string | null>(null);
@@ -31,6 +33,7 @@ export function GoogleWorkspaceConnectBanner({
   }, []);
 
   const handleConnect = async () => {
+    if (connecting || disabled) return;
     setConnecting(true);
     setNotice(null);
     try {
@@ -65,19 +68,21 @@ export function GoogleWorkspaceConnectBanner({
         <div className="flex items-center gap-2">
           <button
             type="button"
-            disabled={connecting}
+            disabled={connecting || disabled}
             onClick={handleConnect}
-            className="text-[11px] font-semibold text-emerald-800 underline hover:text-emerald-950 dark:text-emerald-300"
+            className="text-[11px] font-semibold text-emerald-800 underline hover:text-emerald-950 disabled:cursor-not-allowed disabled:opacity-50 dark:text-emerald-300"
           >
             Ganti Akun
           </button>
           <button
             type="button"
+            disabled={connecting || disabled}
             onClick={() => {
+              if (disabled) return;
               clearWorkspaceAccessToken();
               toast('Koneksi sesi Google Workspace diputus.', 'info');
             }}
-            className="inline-flex h-7 items-center gap-1 rounded border border-emerald-300 bg-white px-2 text-[11px] font-medium text-zinc-700 hover:bg-zinc-50 dark:border-emerald-800 dark:bg-zinc-900 dark:text-zinc-200"
+            className="inline-flex h-7 items-center gap-1 rounded border border-emerald-300 bg-white px-2 text-[11px] font-medium text-zinc-700 hover:bg-zinc-50 disabled:cursor-not-allowed disabled:opacity-50 dark:border-emerald-800 dark:bg-zinc-900 dark:text-zinc-200"
           >
             <LogOut className="h-3 w-3" />
             <span>Putus Sesi</span>
@@ -104,7 +109,10 @@ export function GoogleWorkspaceConnectBanner({
       </div>
 
       {notice && (
-        <div className="rounded-lg border border-red-200 bg-red-50 px-3 py-2 text-xs text-red-700 dark:border-red-900/50 dark:bg-red-950/40 dark:text-red-300">
+        <div
+          role="alert"
+          className="rounded-lg border border-red-200 bg-red-50 px-3 py-2 text-xs text-red-700 dark:border-red-900/50 dark:bg-red-950/40 dark:text-red-300"
+        >
           {notice}
         </div>
       )}
@@ -112,7 +120,7 @@ export function GoogleWorkspaceConnectBanner({
       {/* Official Google Sign-In / Connect button style */}
       <button
         type="button"
-        disabled={connecting}
+        disabled={connecting || disabled}
         onClick={handleConnect}
         className="inline-flex h-10 w-full items-center justify-center gap-2.5 rounded-lg border border-[#747775] bg-white px-4 text-xs font-semibold text-[#1F1F1F] shadow-xs transition-colors hover:bg-[#F8FAFD] disabled:opacity-60 sm:w-auto dark:border-zinc-600 dark:bg-[#131314] dark:text-[#E3E3E3] dark:hover:bg-zinc-800"
       >

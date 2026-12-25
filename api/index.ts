@@ -12,6 +12,8 @@ import {
   handleMidtransWebhook,
   handleOgVerifyCard,
   handlePhotoBgQuota,
+  handlePrintAiAnalyze,
+  handlePrintAiQuota,
   handleSheetsFetchCsv,
   handleWhatsappEncrypt,
   handleWhatsappSend,
@@ -85,6 +87,12 @@ export default async function handler(req: ApiRequest, res: ApiResponse) {
       return;
     case 'photo/bg-quota':
       await handlePhotoBgQuota(req, res);
+      return;
+    case 'print-calculator/ai-quota':
+      await handlePrintAiQuota(req, res);
+      return;
+    case 'print-calculator/ai-analyze':
+      await handlePrintAiAnalyze(req, res);
       return;
     default: {
       const payload = { error: `Endpoint API tidak ditemukan: /api/${route}` };

@@ -9,6 +9,8 @@ import {
   Square,
   ShieldAlert,
   AlertTriangle,
+  ChevronLeft,
+  ChevronRight,
 } from 'lucide-react';
 import type { PrintProductionOptions, TemplateRecord } from '@/src/types/template';
 import {
@@ -34,6 +36,7 @@ import {
 import { GoogleWorkspaceConnectBanner } from './GoogleWorkspaceConnectBanner';
 import { Modal } from '@/src/components/ui/Modal';
 import { useUiStore } from '@/src/store/useThemeStore';
+import { useAccountStore } from '@/src/store/useAccountStore';
 
 interface GmailBulkSenderModalProps {
   open: boolean;
@@ -58,6 +61,8 @@ interface MailItemState {
   error?: string;
 }
 
+const ITEMS_PER_PAGE = 40;
+
 export function GmailBulkSenderModal({
   open,
   onClose,
@@ -67,7 +72,16 @@ export function GmailBulkSenderModal({
   filenamePattern,
   printOptions,
 }: GmailBulkSenderModalProps) {
-  const { toast } = useUiStore();
+  const toast = useUiStore((s) => s.toast);
+  const authReady = useAccountStore((s) => s.authReady);
+  const user = useAccountStore((s) => s.user);
+  const isAdmin = useAccountStore((s) => s.isAdmin);
+  const getEffectiveTier = useAccountStore((s) => s.getEffectiveTier);
+
+  const canUseGmail = Boolean(
+    authReady && user && user.emailVerified && (isAdmin || getEffectiveTier() === 'institution')
+  );
+
   const [snap, setSnap] = useState(() => getWorkspaceAuthSnapshot());
 
   const activeVarKeys = useMemo(
@@ -78,7 +92,7 @@ export function GmailBulkSenderModal({
     [template]
   );
 
-  // Also gather all raw column keys present in recipients (in case email wasn't placed on canvas!)
+  // Also gather all raw column keys present in recipients (in case email wasn't placed on canvas)
   const allCandidateKeys = useMemo(() => {
     const keys = new Set<string>(activeVarKeys);
     for (const rec of recipients.slice(0, 20)) {
@@ -114,7 +128,20 @@ export function GmailBulkSenderModal({
   const [items, setItems] = useState<MailItemState[]>([]);
   const [running, setRunning] = useState(false);
   const [globalError, setGlobalError] = useState<string | null>(null);
+  const [statusFilter, setStatusFilter] = useState<'all' | 'error' | 'skipped'>('all');
+  const [runPage, setRunPage] = useState(1);
+
   const cancelRef = useRef(false);
+  const mountedRef = useRef(true);
+  const wasOpenRef = useRef(false);
+
+  useEffect(() => {
+    mountedRef.current = true;
+    return () => {
+      mountedRef.current = false;
+      cancelRef.current = true;
+    };
+  }, []);
 
   useEffect(() => {
     return subscribeWorkspaceAuth(() => {
@@ -122,16 +149,36 @@ export function GmailBulkSenderModal({
     });
   }, []);
 
+  // Auto-close and cancel active sending if session or Instansi entitlement is revoked
   useEffect(() => {
-    if (open) {
+    if (open && authReady && !canUseGmail) {
+      cancelRef.current = true;
+      onClose();
+    }
+  }, [open, authReady, canUseGmail, onClose]);
+
+  // Transition-based open/close lifecycle so mid-run prop updates never wipe progress
+  useEffect(() => {
+    if (open && !wasOpenRef.current) {
       setEmailVarKey(defaultEmailKey);
       setManualFallbackEmail('');
       setStep('setup');
       setItems([]);
       setRunning(false);
       setGlobalError(null);
+      setStatusFilter('all');
+      setRunPage(1);
       cancelRef.current = false;
+    } else if (!open && wasOpenRef.current) {
+      cancelRef.current = true;
+      setStep('setup');
+      setItems([]);
+      setRunning(false);
+      setGlobalError(null);
+      setStatusFilter('all');
+      setRunPage(1);
     }
+    wasOpenRef.current = open;
   }, [open, defaultEmailKey]);
 
   const preparedItems = useMemo<MailItemState[]>(() => {
@@ -186,22 +233,25 @@ export function GmailBulkSenderModal({
   }, [validPrepared, template.name, subjectTpl, bodyTpl]);
 
   const runSendLoop = async (targetIndices?: number[]) => {
+    if (running) return;
+    if (!canUseGmail) {
+      setGlobalError('Kirim Massal Gmail khusus akun terverifikasi paket Instansi / Percetakan.');
+      return;
+    }
+    if (!subjectTpl.trim() || !bodyTpl.trim()) {
+      setGlobalError('Subjek dan isi pesan email wajib diisi sebelum mengirim.');
+      return;
+    }
     const token = getWorkspaceAuthSnapshot().accessToken;
     if (!token) {
       setGlobalError('Hubungkan akun Google Workspace terlebih dahulu.');
       return;
     }
 
-    cancelRef.current = false;
-    setRunning(true);
-    setGlobalError(null);
-    setStep('run');
-
     let workingItems =
       items.length === preparedItems.length && targetIndices
         ? [...items]
         : preparedItems.map((it) => ({ ...it }));
-    setItems(workingItems);
 
     const indicesToRun =
       targetIndices ??
@@ -209,9 +259,22 @@ export function GmailBulkSenderModal({
         .map((it, idx) => (it.status === 'pending' ? idx : -1))
         .filter((idx) => idx >= 0);
 
+    if (indicesToRun.length === 0) {
+      setGlobalError('Tidak ada alamat email valid untuk dikirim.');
+      return;
+    }
+
+    cancelRef.current = false;
+    setRunning(true);
+    setGlobalError(null);
+    setStatusFilter('all');
+    setRunPage(1);
+    setStep('run');
+    setItems(workingItems);
+
     try {
       for (let stepIdx = 0; stepIdx < indicesToRun.length; stepIdx++) {
-        if (cancelRef.current) break;
+        if (cancelRef.current || !mountedRef.current) break;
         const idx = indicesToRun[stepIdx];
         const rec = recipients[idx];
         const currentItem = workingItems[idx];
@@ -224,10 +287,12 @@ export function GmailBulkSenderModal({
 
         try {
           const rendered = await renderRecipientsBatch(template, [rec], dpi);
+          if (cancelRef.current || !mountedRef.current) break;
           if (rendered.length === 0) {
             throw new Error('Gagal merender PDF sertifikat.');
           }
           const pdfBlob = await buildDuplexPdfBlob(template.paper, rendered, printOptions);
+          if (cancelRef.current || !mountedRef.current) break;
 
           workingItems = workingItems.map((it, i) =>
             i === idx ? { ...it, status: 'sending' } : it
@@ -250,6 +315,7 @@ export function GmailBulkSenderModal({
             pdfFilename: currentItem.filename,
             pdfBlob,
           });
+          if (!mountedRef.current) break;
 
           workingItems = workingItems.map((it, i) =>
             i === idx
@@ -263,6 +329,7 @@ export function GmailBulkSenderModal({
           );
           setItems(workingItems);
         } catch (err) {
+          if (!mountedRef.current) break;
           if (err instanceof WorkspaceAuthError) {
             setGlobalError(err.message);
             workingItems = workingItems.map((it, i) =>
@@ -279,34 +346,54 @@ export function GmailBulkSenderModal({
         }
 
         // Jeda aman 450 ms antar-pengiriman untuk menjaga kuota rate-limit Gmail
-        if (stepIdx < indicesToRun.length - 1 && !cancelRef.current) {
+        if (stepIdx < indicesToRun.length - 1 && !cancelRef.current && mountedRef.current) {
           await new Promise((resolve) => setTimeout(resolve, 450));
         }
       }
 
-      const sentCount = workingItems.filter((it) => it.status === 'sent').length;
+      if (!mountedRef.current) return;
+      const sentCountNow = workingItems.filter((it) => it.status === 'sent').length;
       if (cancelRef.current) {
-        toast(`Pengiriman dihentikan. ${sentCount} email berhasil terkirim.`, 'info');
+        toast(`Pengiriman dihentikan. ${sentCountNow} email berhasil terkirim.`, 'info');
       } else {
-        toast(`Pengiriman selesai: ${sentCount} email sertifikat PDF berhasil dikirim via Gmail.`, 'success');
+        toast(`Pengiriman selesai: ${sentCountNow} email sertifikat PDF berhasil dikirim via Gmail.`, 'success');
       }
     } finally {
-      setRunning(false);
+      if (mountedRef.current) {
+        setRunning(false);
+      }
     }
   };
 
-  const sentCount = items.filter((it) => it.status === 'sent').length;
-  const failedIndices = items
-    .map((it, idx) => (it.status === 'error' ? idx : -1))
-    .filter((idx) => idx >= 0);
+  const sentCount = useMemo(() => items.filter((it) => it.status === 'sent').length, [items]);
+  const skippedCount = useMemo(() => items.filter((it) => it.status === 'skipped').length, [items]);
+  const failedIndices = useMemo(
+    () => items.map((it, idx) => (it.status === 'error' ? idx : -1)).filter((idx) => idx >= 0),
+    [items]
+  );
+
+  const filteredIndexedItems = useMemo(() => {
+    const all = items.map((item, idx) => ({ item, idx }));
+    if (statusFilter === 'error') return all.filter(({ item }) => item.status === 'error');
+    if (statusFilter === 'skipped') return all.filter(({ item }) => item.status === 'skipped');
+    return all;
+  }, [items, statusFilter]);
+
+  const totalRunPages = Math.max(1, Math.ceil(filteredIndexedItems.length / ITEMS_PER_PAGE));
+  const safeRunPage = Math.min(runPage, totalRunPages);
+  const pagedRunItems = useMemo(() => {
+    const start = (safeRunPage - 1) * ITEMS_PER_PAGE;
+    return filteredIndexedItems.slice(start, start + ITEMS_PER_PAGE);
+  }, [filteredIndexedItems, safeRunPage]);
 
   return (
     <Modal
-      open={open}
+      open={open && canUseGmail}
       onClose={() => {
         if (running) return;
         onClose();
       }}
+      disableClose={running}
       title="Kirim Massal Sertifikat PDF via Gmail"
       subtitle={`Kirim langsung PDF (${dpi} DPI) ke kotak masuk masing-masing peserta dengan pelacakan status pengiriman per penerima.`}
       maxWidthClass="max-w-3xl"
@@ -339,15 +426,17 @@ export function GmailBulkSenderModal({
           <>
             <button
               type="button"
+              disabled={running}
               onClick={() => setStep('setup')}
-              className="h-9 rounded-lg border border-zinc-200 px-4 text-xs font-medium text-zinc-700 hover:bg-zinc-50 dark:border-zinc-700 dark:text-zinc-300"
+              className="h-9 rounded-lg border border-zinc-200 px-4 text-xs font-medium text-zinc-700 hover:bg-zinc-50 disabled:opacity-50 dark:border-zinc-700 dark:text-zinc-300"
             >
               Kembali / Batal
             </button>
             <button
               type="button"
+              disabled={running}
               onClick={() => void runSendLoop()}
-              className="inline-flex h-9 items-center gap-1.5 rounded-lg bg-indigo-600 px-4 text-xs font-semibold text-white hover:bg-indigo-700"
+              className="inline-flex h-9 items-center gap-1.5 rounded-lg bg-indigo-600 px-4 text-xs font-semibold text-white hover:bg-indigo-700 disabled:opacity-50"
             >
               <Send className="h-3.5 w-3.5" />
               <span>Ya, Kirim {validPrepared.length} Email Sekarang</span>
@@ -357,7 +446,7 @@ export function GmailBulkSenderModal({
           <div className="flex w-full flex-wrap items-center justify-between gap-2">
             <div className="text-xs text-zinc-500 tabular-nums">
               Terkirim: <strong className="text-emerald-600">{sentCount}</strong> /{' '}
-              {items.filter((i) => i.status !== 'skipped').length}
+              {items.length - skippedCount}
               {failedIndices.length > 0 && (
                 <span className="ml-2 text-red-600">· Gagal: {failedIndices.length}</span>
               )}
@@ -404,11 +493,15 @@ export function GmailBulkSenderModal({
         <GoogleWorkspaceConnectBanner
           serviceLabel="Gmail"
           permissionSummary="Aplikasi hanya meminta izin mengirim email (gmail.send) atas konfirmasi eksplisit Anda dan tidak pernah membaca, mengubah, atau menghapus isi kotak masuk Gmail Anda."
+          disabled={running}
           onConnected={() => setGlobalError(null)}
         />
 
         {globalError && (
-          <div className="flex items-start gap-2 rounded-lg border border-red-200 bg-red-50 p-3 text-xs text-red-700 dark:border-red-900/50 dark:bg-red-950/40 dark:text-red-300">
+          <div
+            role="alert"
+            className="flex items-start gap-2 rounded-lg border border-red-200 bg-red-50 p-3 text-xs text-red-700 dark:border-red-900/50 dark:bg-red-950/40 dark:text-red-300"
+          >
             <AlertCircle className="mt-0.5 h-4 w-4 shrink-0" />
             <span>{globalError}</span>
           </div>
@@ -418,10 +511,14 @@ export function GmailBulkSenderModal({
           <div className="space-y-3.5">
             <div className="grid grid-cols-1 gap-3 sm:grid-cols-2">
               <div>
-                <label className="block text-xs font-semibold text-zinc-800 dark:text-zinc-200">
+                <label
+                  htmlFor="gmail-email-column"
+                  className="block text-xs font-semibold text-zinc-800 dark:text-zinc-200"
+                >
                   Kolom Alamat Email Penerima
                 </label>
                 <select
+                  id="gmail-email-column"
                   value={emailVarKey}
                   onChange={(e) => setEmailVarKey(e.target.value)}
                   className="mt-1 h-9 w-full rounded-lg border border-zinc-200 bg-white px-2.5 text-xs text-zinc-900 dark:border-zinc-700 dark:bg-zinc-950 dark:text-zinc-100"
@@ -441,11 +538,16 @@ export function GmailBulkSenderModal({
 
               {recipients.length === 1 && !emailVarKey ? (
                 <div>
-                  <label className="block text-xs font-semibold text-zinc-800 dark:text-zinc-200">
+                  <label
+                    htmlFor="gmail-manual-email"
+                    className="block text-xs font-semibold text-zinc-800 dark:text-zinc-200"
+                  >
                     Alamat Email Tujuan (Mode Satuan)
                   </label>
                   <input
+                    id="gmail-manual-email"
                     type="email"
+                    maxLength={254}
                     value={manualFallbackEmail}
                     onChange={(e) => setManualFallbackEmail(e.target.value)}
                     placeholder="peserta@contoh.id"
@@ -471,11 +573,16 @@ export function GmailBulkSenderModal({
             </div>
 
             <div>
-              <label className="block text-xs font-semibold text-zinc-800 dark:text-zinc-200">
+              <label
+                htmlFor="gmail-subject-input"
+                className="block text-xs font-semibold text-zinc-800 dark:text-zinc-200"
+              >
                 Subjek Email
               </label>
               <input
+                id="gmail-subject-input"
                 type="text"
+                maxLength={200}
                 value={subjectTpl}
                 onChange={(e) => setSubjectTpl(e.target.value)}
                 className="mt-1 h-9 w-full rounded-lg border border-zinc-200 bg-white px-3 text-xs text-zinc-900 focus:border-indigo-500 focus:outline-none dark:border-zinc-700 dark:bg-zinc-950 dark:text-zinc-100"
@@ -484,7 +591,10 @@ export function GmailBulkSenderModal({
 
             <div>
               <div className="flex flex-wrap items-center justify-between gap-2">
-                <label className="text-xs font-semibold text-zinc-800 dark:text-zinc-200">
+                <label
+                  htmlFor="gmail-body-input"
+                  className="text-xs font-semibold text-zinc-800 dark:text-zinc-200"
+                >
                   Isi Pesan Email
                 </label>
                 <div className="flex flex-wrap gap-1">
@@ -493,7 +603,7 @@ export function GmailBulkSenderModal({
                       <button
                         key={k}
                         type="button"
-                        onClick={() => setBodyTpl((b) => `${b} {{${k}}}`)}
+                        onClick={() => setBodyTpl((b) => `${b} {{${k}}}`.slice(0, 4000))}
                         className="rounded border border-zinc-200 px-1.5 py-0.5 font-mono text-[10px] text-zinc-600 hover:border-indigo-500 hover:text-indigo-600 dark:border-zinc-700 dark:text-zinc-300"
                       >
                         +{`{{${k}}}`}
@@ -503,7 +613,9 @@ export function GmailBulkSenderModal({
                 </div>
               </div>
               <textarea
+                id="gmail-body-input"
                 rows={4}
+                maxLength={4000}
                 value={bodyTpl}
                 onChange={(e) => setBodyTpl(e.target.value)}
                 className="mt-1.5 w-full rounded-lg border border-zinc-200 bg-white p-2.5 text-xs text-zinc-900 focus:border-indigo-500 focus:outline-none dark:border-zinc-700 dark:bg-zinc-950 dark:text-zinc-100"
@@ -523,7 +635,7 @@ export function GmailBulkSenderModal({
           </div>
         )}
 
-        {/* MANDATORY Explicit Confirmation Dialog before sending emails via Gmail */}
+        {/* Explicit Confirmation Dialog before sending emails via Gmail */}
         {step === 'confirm' && (
           <div className="space-y-3">
             <div className="rounded-xl border border-amber-200 bg-amber-50/70 p-4 text-xs dark:border-amber-900/50 dark:bg-amber-950/30">
@@ -534,8 +646,9 @@ export function GmailBulkSenderModal({
                     Konfirmasi Pengiriman Email Massal via Gmail
                   </h3>
                   <p className="text-zinc-700 dark:text-zinc-300">
-                    Anda akan mengirim <strong>{validPrepared.length} email</strong> masing-masing
-                    dengan 1 lampiran PDF ({dpi} DPI) menggunakan akun Gmail{' '}
+                    Anda akan mengirim{' '}
+                    <strong className="tabular-nums">{validPrepared.length} email</strong>{' '}
+                    masing-masing dengan 1 lampiran PDF ({dpi} DPI) menggunakan akun Gmail{' '}
                     <span className="font-mono font-semibold">
                       {snap.connectedEmail || 'Anda'}
                     </span>
@@ -553,7 +666,7 @@ export function GmailBulkSenderModal({
 
             {firstPreview && (
               <div className="rounded-xl border border-zinc-200 bg-zinc-50 p-3.5 text-xs dark:border-zinc-800 dark:bg-zinc-950">
-                <div className="text-[11px] font-semibold uppercase tracking-wide text-zinc-500">
+                <div className="text-xs font-semibold text-zinc-700 dark:text-zinc-300">
                   Pratinjau Email Pertama
                 </div>
                 <div className="mt-2 space-y-1">
@@ -583,7 +696,7 @@ export function GmailBulkSenderModal({
             )}
 
             <div className="max-h-36 overflow-y-auto rounded-lg border border-zinc-200 bg-white p-2.5 text-[11px] dark:border-zinc-800 dark:bg-zinc-900">
-              <div className="mb-1.5 font-semibold text-zinc-700 dark:text-zinc-300">
+              <div className="mb-1.5 font-semibold text-zinc-700 tabular-nums dark:text-zinc-300">
                 Daftar Penerima ({validPrepared.length} email):
               </div>
               <div className="space-y-1">
@@ -607,61 +720,145 @@ export function GmailBulkSenderModal({
 
         {/* Per-Recipient Delivery Status Tracker */}
         {step === 'run' && (
-          <div className="max-h-80 divide-y divide-zinc-200 overflow-y-auto rounded-xl border border-zinc-200 bg-white dark:divide-zinc-800 dark:border-zinc-800 dark:bg-zinc-900">
-            {items.map((it, idx) => (
-              <div
-                key={`${it.rowIndex}-${idx}`}
-                className="flex flex-col gap-1.5 px-3 py-2.5 text-xs sm:flex-row sm:items-center sm:justify-between"
-              >
-                <div className="min-w-0">
-                  <div className="flex items-center gap-2">
-                    <span className="font-mono text-[11px] text-zinc-400 tabular-nums">
-                      #{idx + 1}
-                    </span>
-                    <span className="truncate font-semibold text-zinc-900 dark:text-zinc-100">
-                      {it.recipientName}
-                    </span>
-                  </div>
-                  <div className="truncate font-mono text-[11px] text-zinc-500">
-                    {it.email || '(tanpa email)'} · {it.filename}
-                  </div>
-                  {it.error && (
-                    <div className="mt-0.5 text-[11px] text-red-600 dark:text-red-400">
-                      {it.error}
-                    </div>
-                  )}
-                </div>
+          <div className="space-y-3">
+            {(failedIndices.length > 0 || skippedCount > 0) && (
+              <div className="inline-flex flex-wrap rounded-lg border border-zinc-200 bg-zinc-50 p-0.5 dark:border-zinc-800 dark:bg-zinc-950">
+                <button
+                  type="button"
+                  aria-pressed={statusFilter === 'all'}
+                  onClick={() => {
+                    setStatusFilter('all');
+                    setRunPage(1);
+                  }}
+                  className={`rounded-md px-2.5 py-1 text-[11px] font-semibold transition-colors ${
+                    statusFilter === 'all'
+                      ? 'bg-white text-zinc-900 shadow-xs dark:bg-zinc-800 dark:text-zinc-100'
+                      : 'text-zinc-500 hover:text-zinc-800 dark:text-zinc-400'
+                  }`}
+                >
+                  Semua ({items.length})
+                </button>
+                {failedIndices.length > 0 && (
+                  <button
+                    type="button"
+                    aria-pressed={statusFilter === 'error'}
+                    onClick={() => {
+                      setStatusFilter('error');
+                      setRunPage(1);
+                    }}
+                    className={`rounded-md px-2.5 py-1 text-[11px] font-semibold transition-colors ${
+                      statusFilter === 'error'
+                        ? 'bg-white text-red-600 shadow-xs dark:bg-zinc-800 dark:text-red-400'
+                        : 'text-zinc-500 hover:text-zinc-800 dark:text-zinc-400'
+                    }`}
+                  >
+                    Gagal ({failedIndices.length})
+                  </button>
+                )}
+                {skippedCount > 0 && (
+                  <button
+                    type="button"
+                    aria-pressed={statusFilter === 'skipped'}
+                    onClick={() => {
+                      setStatusFilter('skipped');
+                      setRunPage(1);
+                    }}
+                    className={`rounded-md px-2.5 py-1 text-[11px] font-semibold transition-colors ${
+                      statusFilter === 'skipped'
+                        ? 'bg-white text-amber-700 shadow-xs dark:bg-zinc-800 dark:text-amber-400'
+                        : 'text-zinc-500 hover:text-zinc-800 dark:text-zinc-400'
+                    }`}
+                  >
+                    Dilewati ({skippedCount})
+                  </button>
+                )}
+              </div>
+            )}
 
-                <div className="shrink-0">
-                  {it.status === 'pending' && (
-                    <span className="text-[11px] text-zinc-400">Menunggu</span>
-                  )}
-                  {(it.status === 'rendering' || it.status === 'sending') && (
-                    <span className="inline-flex items-center gap-1 text-[11px] font-medium text-indigo-600 dark:text-indigo-400">
-                      <Loader2 className="h-3.5 w-3.5 animate-spin" />
-                      {it.status === 'rendering' ? 'Merender PDF...' : 'Mengirim Gmail...'}
-                    </span>
-                  )}
-                  {it.status === 'sent' && (
-                    <span className="inline-flex items-center gap-1 text-[11px] font-semibold text-emerald-600 dark:text-emerald-400">
-                      <CheckCircle2 className="h-3.5 w-3.5" />
-                      Terkirim
-                    </span>
-                  )}
-                  {it.status === 'skipped' && (
-                    <span className="text-[11px] font-medium text-amber-600 dark:text-amber-400">
-                      Dilewati
-                    </span>
-                  )}
-                  {it.status === 'error' && (
-                    <span className="inline-flex items-center gap-1 text-[11px] font-semibold text-red-600 dark:text-red-400">
-                      <AlertCircle className="h-3.5 w-3.5" />
-                      Gagal
-                    </span>
-                  )}
+            <div className="max-h-80 divide-y divide-zinc-200 overflow-y-auto rounded-xl border border-zinc-200 bg-white dark:divide-zinc-800 dark:border-zinc-800 dark:bg-zinc-900">
+              {pagedRunItems.map(({ item: it, idx }) => (
+                <div
+                  key={`${it.rowIndex}-${idx}`}
+                  className="flex flex-col gap-1.5 px-3 py-2.5 text-xs sm:flex-row sm:items-center sm:justify-between"
+                >
+                  <div className="min-w-0">
+                    <div className="flex items-center gap-2">
+                      <span className="font-mono text-[11px] text-zinc-400 tabular-nums">
+                        #{idx + 1}
+                      </span>
+                      <span className="truncate font-semibold text-zinc-900 dark:text-zinc-100">
+                        {it.recipientName}
+                      </span>
+                    </div>
+                    <div className="truncate font-mono text-[11px] text-zinc-500">
+                      {it.email || '(tanpa email)'} · {it.filename}
+                    </div>
+                    {it.error && (
+                      <div className="mt-0.5 text-[11px] text-red-600 dark:text-red-400">
+                        {it.error}
+                      </div>
+                    )}
+                  </div>
+
+                  <div className="shrink-0">
+                    {it.status === 'pending' && (
+                      <span className="text-[11px] text-zinc-400">Menunggu</span>
+                    )}
+                    {(it.status === 'rendering' || it.status === 'sending') && (
+                      <span className="inline-flex items-center gap-1 text-[11px] font-medium text-indigo-600 dark:text-indigo-400">
+                        <Loader2 className="h-3.5 w-3.5 animate-spin" />
+                        {it.status === 'rendering' ? 'Merender PDF...' : 'Mengirim Gmail...'}
+                      </span>
+                    )}
+                    {it.status === 'sent' && (
+                      <span className="inline-flex items-center gap-1 text-[11px] font-semibold text-emerald-600 dark:text-emerald-400">
+                        <CheckCircle2 className="h-3.5 w-3.5" />
+                        Terkirim
+                      </span>
+                    )}
+                    {it.status === 'skipped' && (
+                      <span className="text-[11px] font-medium text-amber-600 dark:text-amber-400">
+                        Dilewati
+                      </span>
+                    )}
+                    {it.status === 'error' && (
+                      <span className="inline-flex items-center gap-1 text-[11px] font-semibold text-red-600 dark:text-red-400">
+                        <AlertCircle className="h-3.5 w-3.5" />
+                        Gagal
+                      </span>
+                    )}
+                  </div>
+                </div>
+              ))}
+            </div>
+
+            {totalRunPages > 1 && (
+              <div className="flex items-center justify-between text-xs text-zinc-500 tabular-nums">
+                <span>
+                  Halaman {safeRunPage} dari {totalRunPages} ({filteredIndexedItems.length} penerima)
+                </span>
+                <div className="flex items-center gap-1.5">
+                  <button
+                    type="button"
+                    disabled={safeRunPage <= 1}
+                    onClick={() => setRunPage((p) => Math.max(1, p - 1))}
+                    className="inline-flex h-7 items-center gap-1 rounded border border-zinc-200 px-2 text-[11px] font-medium text-zinc-700 hover:bg-zinc-50 disabled:opacity-40 dark:border-zinc-700 dark:text-zinc-200"
+                  >
+                    <ChevronLeft className="h-3.5 w-3.5" />
+                    <span>Sebelumnya</span>
+                  </button>
+                  <button
+                    type="button"
+                    disabled={safeRunPage >= totalRunPages}
+                    onClick={() => setRunPage((p) => Math.min(totalRunPages, p + 1))}
+                    className="inline-flex h-7 items-center gap-1 rounded border border-zinc-200 px-2 text-[11px] font-medium text-zinc-700 hover:bg-zinc-50 disabled:opacity-40 dark:border-zinc-700 dark:text-zinc-200"
+                  >
+                    <span>Berikutnya</span>
+                    <ChevronRight className="h-3.5 w-3.5" />
+                  </button>
                 </div>
               </div>
-            ))}
+            )}
           </div>
         )}
       </div>

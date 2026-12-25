@@ -12,6 +12,8 @@ import {
   RotateCcw,
   Square,
   ShieldAlert,
+  ChevronLeft,
+  ChevronRight,
 } from 'lucide-react';
 import type { PrintProductionOptions, TemplateRecord } from '@/src/types/template';
 import {
@@ -44,6 +46,7 @@ import {
 import { GoogleWorkspaceConnectBanner } from './GoogleWorkspaceConnectBanner';
 import { Modal } from '@/src/components/ui/Modal';
 import { useUiStore } from '@/src/store/useThemeStore';
+import { useAccountStore } from '@/src/store/useAccountStore';
 
 interface GoogleDriveArchiveModalProps {
   open: boolean;
@@ -69,6 +72,12 @@ interface DriveItemState {
   error?: string;
 }
 
+const ITEMS_PER_PAGE = 40;
+
+function isSafeHttpsUrl(url?: string): boolean {
+  return typeof url === 'string' && /^https:\/\//i.test(url);
+}
+
 export function GoogleDriveArchiveModal({
   open,
   onClose,
@@ -78,7 +87,16 @@ export function GoogleDriveArchiveModal({
   filenamePattern,
   printOptions,
 }: GoogleDriveArchiveModalProps) {
-  const { toast } = useUiStore();
+  const toast = useUiStore((s) => s.toast);
+  const authReady = useAccountStore((s) => s.authReady);
+  const user = useAccountStore((s) => s.user);
+  const isAdmin = useAccountStore((s) => s.isAdmin);
+  const isPaidActive = useAccountStore((s) => s.isPaidActive);
+
+  const canUseDrive = Boolean(
+    authReady && user && user.emailVerified && (isAdmin || isPaidActive())
+  );
+
   const [snap, setSnap] = useState(() => getWorkspaceAuthSnapshot());
 
   const activeVarKeys = useMemo(
@@ -120,7 +138,20 @@ export function GoogleDriveArchiveModal({
   const [items, setItems] = useState<DriveItemState[]>([]);
   const [running, setRunning] = useState(false);
   const [globalError, setGlobalError] = useState<string | null>(null);
+  const [statusFilter, setStatusFilter] = useState<'all' | 'error'>('all');
+  const [runPage, setRunPage] = useState(1);
+
   const cancelRef = useRef(false);
+  const mountedRef = useRef(true);
+  const wasOpenRef = useRef(false);
+
+  useEffect(() => {
+    mountedRef.current = true;
+    return () => {
+      mountedRef.current = false;
+      cancelRef.current = true;
+    };
+  }, []);
 
   useEffect(() => {
     return subscribeWorkspaceAuth(() => {
@@ -128,18 +159,39 @@ export function GoogleDriveArchiveModal({
     });
   }, []);
 
+  // Auto-close and cancel active upload if session or entitlement is revoked
   useEffect(() => {
-    if (open) {
+    if (open && authReady && !canUseDrive) {
+      cancelRef.current = true;
+      onClose();
+    }
+  }, [open, authReady, canUseDrive, onClose]);
+
+  // Transition-based open/close lifecycle so mid-run prop updates never wipe progress
+  useEffect(() => {
+    if (open && !wasOpenRef.current) {
       const today = new Date().toISOString().slice(0, 10);
-      setFolderName(`${template.name} — Arsip Sertifikat (${today})`);
+      setFolderName(`${template.name} — Arsip Sertifikat (${today})`.slice(0, 120));
       setPhoneVarKey(defaultPhoneKey);
       setStep('setup');
       setFolder(null);
       setItems([]);
       setRunning(false);
       setGlobalError(null);
+      setStatusFilter('all');
+      setRunPage(1);
       cancelRef.current = false;
+    } else if (!open && wasOpenRef.current) {
+      cancelRef.current = true;
+      setStep('setup');
+      setFolder(null);
+      setItems([]);
+      setRunning(false);
+      setGlobalError(null);
+      setStatusFilter('all');
+      setRunPage(1);
     }
+    wasOpenRef.current = open;
   }, [open, template.name, defaultPhoneKey]);
 
   const preparedItems = useMemo<DriveItemState[]>(() => {
@@ -163,6 +215,20 @@ export function GoogleDriveArchiveModal({
   }, [recipients, template, nameVarKey, filenamePattern, phoneVarKey]);
 
   const runUploadLoop = async (targetIndices?: number[]) => {
+    if (running) return;
+    if (!canUseDrive) {
+      setGlobalError('Akses Arsip Google Drive memerlukan akun terverifikasi paket Pro atau Instansi.');
+      return;
+    }
+    const cleanFolder = folderName.trim().slice(0, 120);
+    if (!cleanFolder) {
+      setGlobalError('Nama folder Google Drive wajib diisi.');
+      return;
+    }
+    if (recipients.length === 0) {
+      setGlobalError('Belum ada data peserta untuk diunggah.');
+      return;
+    }
     const token = getWorkspaceAuthSnapshot().accessToken;
     if (!token) {
       setGlobalError('Hubungkan akun Google Workspace terlebih dahulu.');
@@ -172,6 +238,8 @@ export function GoogleDriveArchiveModal({
     cancelRef.current = false;
     setRunning(true);
     setGlobalError(null);
+    setStatusFilter('all');
+    setRunPage(1);
     setStep('run');
 
     let workingItems =
@@ -183,15 +251,15 @@ export function GoogleDriveArchiveModal({
     try {
       let activeFolder = folder;
       if (!activeFolder) {
-        activeFolder = await createDriveFolder(token, folderName);
+        activeFolder = await createDriveFolder(token, cleanFolder);
+        if (!mountedRef.current || cancelRef.current) return;
         setFolder(activeFolder);
       }
 
-      const indicesToRun =
-        targetIndices ?? workingItems.map((_, idx) => idx);
+      const indicesToRun = targetIndices ?? workingItems.map((_, idx) => idx);
 
       for (const idx of indicesToRun) {
-        if (cancelRef.current) break;
+        if (cancelRef.current || !mountedRef.current) break;
 
         const rec = recipients[idx];
         const currentItem = workingItems[idx];
@@ -204,10 +272,12 @@ export function GoogleDriveArchiveModal({
 
         try {
           const rendered = await renderRecipientsBatch(template, [rec], dpi);
+          if (cancelRef.current || !mountedRef.current) break;
           if (rendered.length === 0) {
             throw new Error('Gagal merender halaman PDF.');
           }
           const pdfBlob = await buildDuplexPdfBlob(template.paper, rendered, printOptions);
+          if (cancelRef.current || !mountedRef.current) break;
 
           workingItems = workingItems.map((it, i) =>
             i === idx ? { ...it, status: 'uploading' } : it
@@ -221,6 +291,7 @@ export function GoogleDriveArchiveModal({
             pdfBlob,
             makeAnyoneReader: makeShareable,
           });
+          if (!mountedRef.current) break;
 
           const msg = interpolateString(
             waTemplate,
@@ -246,6 +317,7 @@ export function GoogleDriveArchiveModal({
           );
           setItems(workingItems);
         } catch (err) {
+          if (!mountedRef.current) break;
           if (err instanceof WorkspaceAuthError) {
             setGlobalError(err.message);
             workingItems = workingItems.map((it, i) =>
@@ -262,6 +334,7 @@ export function GoogleDriveArchiveModal({
         }
       }
 
+      if (!mountedRef.current) return;
       const doneCount = workingItems.filter((it) => it.status === 'done').length;
       if (cancelRef.current) {
         toast(`Proses dihentikan. ${doneCount}/${workingItems.length} PDF telah tersimpan di Drive.`, 'info');
@@ -269,23 +342,42 @@ export function GoogleDriveArchiveModal({
         toast(`${doneCount}/${workingItems.length} sertifikat PDF selesai diarsipkan ke Google Drive.`, 'success');
       }
     } catch (err) {
+      if (!mountedRef.current) return;
       const msg = err instanceof Error ? err.message : 'Gagal membuat folder di Google Drive.';
       setGlobalError(msg);
       toast(msg, 'error');
     } finally {
-      setRunning(false);
+      if (mountedRef.current) {
+        setRunning(false);
+      }
     }
   };
 
-  const doneItems = items.filter((it) => it.status === 'done' && it.driveLink);
-  const failedIndices = items
-    .map((it, idx) => (it.status === 'error' ? idx : -1))
-    .filter((idx) => idx >= 0);
+  const doneItems = useMemo(
+    () => items.filter((it) => it.status === 'done' && it.driveLink),
+    [items]
+  );
+  const failedIndices = useMemo(
+    () => items.map((it, idx) => (it.status === 'error' ? idx : -1)).filter((idx) => idx >= 0),
+    [items]
+  );
+
+  const filteredIndexedItems = useMemo(() => {
+    const all = items.map((item, idx) => ({ item, idx }));
+    return statusFilter === 'error' ? all.filter(({ item }) => item.status === 'error') : all;
+  }, [items, statusFilter]);
+
+  const totalRunPages = Math.max(1, Math.ceil(filteredIndexedItems.length / ITEMS_PER_PAGE));
+  const safeRunPage = Math.min(runPage, totalRunPages);
+  const pagedRunItems = useMemo(() => {
+    const start = (safeRunPage - 1) * ITEMS_PER_PAGE;
+    return filteredIndexedItems.slice(start, start + ITEMS_PER_PAGE);
+  }, [filteredIndexedItems, safeRunPage]);
 
   const handleCopyAllForWhatsAppGroup = async () => {
     if (doneItems.length === 0) return;
     const header = `*Daftar Tautan Sertifikat — ${template.name}*\n${
-      folder ? `Folder Arsip: ${folder.webViewLink}\n` : ''
+      folder && isSafeHttpsUrl(folder.webViewLink) ? `Folder Arsip: ${folder.webViewLink}\n` : ''
     }\n`;
     const body = doneItems
       .map((it, idx) => `${idx + 1}. ${it.recipientName}\n   ${it.driveLink}`)
@@ -317,11 +409,12 @@ export function GoogleDriveArchiveModal({
 
   return (
     <Modal
-      open={open}
+      open={open && canUseDrive}
       onClose={() => {
         if (running) return;
         onClose();
       }}
+      disableClose={running}
       title="Arsip Google Drive & Daftar Tautan WhatsApp"
       subtitle={`Unggah ${recipients.length} sertifikat PDF (${dpi} DPI) ke folder khusus Google Drive dan buat tautan berbagi siap kirim ke WhatsApp.`}
       maxWidthClass="max-w-3xl"
@@ -349,15 +442,17 @@ export function GoogleDriveArchiveModal({
           <>
             <button
               type="button"
+              disabled={running}
               onClick={() => setStep('setup')}
-              className="h-9 rounded-lg border border-zinc-200 px-4 text-xs font-medium text-zinc-700 hover:bg-zinc-50 dark:border-zinc-700 dark:text-zinc-300"
+              className="h-9 rounded-lg border border-zinc-200 px-4 text-xs font-medium text-zinc-700 hover:bg-zinc-50 disabled:opacity-50 dark:border-zinc-700 dark:text-zinc-300"
             >
               Kembali
             </button>
             <button
               type="button"
+              disabled={running}
               onClick={() => void runUploadLoop()}
-              className="inline-flex h-9 items-center gap-1.5 rounded-lg bg-indigo-600 px-4 text-xs font-semibold text-white hover:bg-indigo-700"
+              className="inline-flex h-9 items-center gap-1.5 rounded-lg bg-indigo-600 px-4 text-xs font-semibold text-white hover:bg-indigo-700 disabled:opacity-50"
             >
               <HardDriveUpload className="h-3.5 w-3.5" />
               <span>Ya, Buat Folder &amp; Unggah {recipients.length} PDF</span>
@@ -414,11 +509,15 @@ export function GoogleDriveArchiveModal({
         <GoogleWorkspaceConnectBanner
           serviceLabel="Google Drive"
           permissionSummary="Aplikasi hanya mengakses folder dan file PDF sertifikat yang dibuat oleh myCertiCraft (izin drive.file) dan tidak melihat file pribadi Anda yang lain."
+          disabled={running}
           onConnected={() => setGlobalError(null)}
         />
 
         {globalError && (
-          <div className="flex items-start gap-2 rounded-lg border border-red-200 bg-red-50 p-3 text-xs text-red-700 dark:border-red-900/50 dark:bg-red-950/40 dark:text-red-300">
+          <div
+            role="alert"
+            className="flex items-start gap-2 rounded-lg border border-red-200 bg-red-50 p-3 text-xs text-red-700 dark:border-red-900/50 dark:bg-red-950/40 dark:text-red-300"
+          >
             <AlertCircle className="mt-0.5 h-4 w-4 shrink-0" />
             <span>{globalError}</span>
           </div>
@@ -427,11 +526,16 @@ export function GoogleDriveArchiveModal({
         {step === 'setup' && snap.accessToken && (
           <div className="space-y-3.5">
             <div>
-              <label className="block text-xs font-semibold text-zinc-800 dark:text-zinc-200">
+              <label
+                htmlFor="drive-folder-name"
+                className="block text-xs font-semibold text-zinc-800 dark:text-zinc-200"
+              >
                 Nama Folder Baru di Google Drive
               </label>
               <input
+                id="drive-folder-name"
                 type="text"
+                maxLength={120}
                 value={folderName}
                 onChange={(e) => setFolderName(e.target.value)}
                 className="mt-1 h-9 w-full rounded-lg border border-zinc-200 bg-white px-3 text-xs text-zinc-900 focus:border-indigo-500 focus:outline-none dark:border-zinc-700 dark:bg-zinc-950 dark:text-zinc-100"
@@ -458,10 +562,14 @@ export function GoogleDriveArchiveModal({
 
             <div className="grid grid-cols-1 gap-3 sm:grid-cols-2">
               <div>
-                <label className="block text-xs font-semibold text-zinc-800 dark:text-zinc-200">
+                <label
+                  htmlFor="drive-phone-column"
+                  className="block text-xs font-semibold text-zinc-800 dark:text-zinc-200"
+                >
                   Kolom Nomor WhatsApp (Opsional)
                 </label>
                 <select
+                  id="drive-phone-column"
                   value={phoneVarKey}
                   onChange={(e) => setPhoneVarKey(e.target.value)}
                   className="mt-1 h-9 w-full rounded-lg border border-zinc-200 bg-white px-2.5 text-xs text-zinc-900 dark:border-zinc-700 dark:bg-zinc-950 dark:text-zinc-100"
@@ -486,11 +594,16 @@ export function GoogleDriveArchiveModal({
             </div>
 
             <div>
-              <label className="block text-xs font-semibold text-zinc-800 dark:text-zinc-200">
+              <label
+                htmlFor="drive-wa-template"
+                className="block text-xs font-semibold text-zinc-800 dark:text-zinc-200"
+              >
                 Template Pesan WhatsApp per Peserta
               </label>
               <textarea
+                id="drive-wa-template"
                 rows={3}
+                maxLength={1000}
                 value={waTemplate}
                 onChange={(e) => setWaTemplate(e.target.value)}
                 className="mt-1 w-full rounded-lg border border-zinc-200 bg-white p-2.5 text-xs text-zinc-900 focus:border-indigo-500 focus:outline-none dark:border-zinc-700 dark:bg-zinc-950 dark:text-zinc-100"
@@ -499,7 +612,7 @@ export function GoogleDriveArchiveModal({
           </div>
         )}
 
-        {/* MANDATORY Explicit Confirmation Step before creating Drive folder & uploading files */}
+        {/* Explicit Confirmation Step before creating Drive folder & uploading files */}
         {step === 'confirm' && (
           <div className="space-y-3 rounded-xl border border-amber-200 bg-amber-50/70 p-4 text-xs dark:border-amber-900/50 dark:bg-amber-950/30">
             <div className="flex items-start gap-2.5">
@@ -510,12 +623,13 @@ export function GoogleDriveArchiveModal({
                 </h3>
                 <p className="text-zinc-700 dark:text-zinc-300">
                   Tindakan ini akan membuat 1 folder baru dan mengunggah{' '}
-                  <strong>{recipients.length} file PDF</strong> ke akun Google Drive{' '}
+                  <strong className="tabular-nums">{recipients.length} file PDF</strong> ke akun
+                  Google Drive{' '}
                   <span className="font-mono font-semibold">{snap.connectedEmail || 'Anda'}</span>:
                 </p>
                 <ul className="list-disc space-y-1 pl-4 text-zinc-700 dark:text-zinc-300">
                   <li>
-                    Folder tujuan: <strong>{folderName}</strong>
+                    Folder tujuan: <strong>{folderName.trim()}</strong>
                   </li>
                   <li>
                     Izin berbagi:{' '}
@@ -527,7 +641,9 @@ export function GoogleDriveArchiveModal({
                   </li>
                   <li>
                     Contoh file pertama:{' '}
-                    <code className="font-mono">{preparedItems[0]?.filename || 'sertifikat.pdf'}</code>
+                    <code className="font-mono">
+                      {preparedItems[0]?.filename || 'sertifikat.pdf'}
+                    </code>
                   </li>
                 </ul>
               </div>
@@ -547,15 +663,17 @@ export function GoogleDriveArchiveModal({
                   </span>
                 </div>
                 <div className="flex flex-wrap items-center gap-1.5">
-                  <a
-                    href={folder.webViewLink}
-                    target="_blank"
-                    rel="noopener noreferrer"
-                    className="inline-flex h-8 items-center gap-1 rounded-md border border-indigo-200 bg-white px-2.5 text-[11px] font-semibold text-indigo-700 hover:bg-indigo-50 dark:border-indigo-800 dark:bg-zinc-900 dark:text-indigo-300"
-                  >
-                    <ExternalLink className="h-3 w-3" />
-                    <span>Buka Folder Drive</span>
-                  </a>
+                  {isSafeHttpsUrl(folder.webViewLink) && (
+                    <a
+                      href={folder.webViewLink}
+                      target="_blank"
+                      rel="noopener noreferrer"
+                      className="inline-flex h-8 items-center gap-1 rounded-md border border-indigo-200 bg-white px-2.5 text-[11px] font-semibold text-indigo-700 hover:bg-indigo-50 dark:border-indigo-800 dark:bg-zinc-900 dark:text-indigo-300"
+                    >
+                      <ExternalLink className="h-3 w-3" />
+                      <span>Buka Folder Drive</span>
+                    </a>
+                  )}
                   {doneItems.length > 0 && (
                     <>
                       <button
@@ -580,8 +698,45 @@ export function GoogleDriveArchiveModal({
               </div>
             )}
 
+            {failedIndices.length > 0 && (
+              <div className="flex flex-wrap items-center justify-between gap-2 text-xs">
+                <div className="inline-flex rounded-lg border border-zinc-200 bg-zinc-50 p-0.5 dark:border-zinc-800 dark:bg-zinc-950">
+                  <button
+                    type="button"
+                    aria-pressed={statusFilter === 'all'}
+                    onClick={() => {
+                      setStatusFilter('all');
+                      setRunPage(1);
+                    }}
+                    className={`rounded-md px-2.5 py-1 text-[11px] font-semibold transition-colors ${
+                      statusFilter === 'all'
+                        ? 'bg-white text-zinc-900 shadow-xs dark:bg-zinc-800 dark:text-zinc-100'
+                        : 'text-zinc-500 hover:text-zinc-800 dark:text-zinc-400'
+                    }`}
+                  >
+                    Semua ({items.length})
+                  </button>
+                  <button
+                    type="button"
+                    aria-pressed={statusFilter === 'error'}
+                    onClick={() => {
+                      setStatusFilter('error');
+                      setRunPage(1);
+                    }}
+                    className={`rounded-md px-2.5 py-1 text-[11px] font-semibold transition-colors ${
+                      statusFilter === 'error'
+                        ? 'bg-white text-red-600 shadow-xs dark:bg-zinc-800 dark:text-red-400'
+                        : 'text-zinc-500 hover:text-zinc-800 dark:text-zinc-400'
+                    }`}
+                  >
+                    Gagal ({failedIndices.length})
+                  </button>
+                </div>
+              </div>
+            )}
+
             <div className="max-h-80 divide-y divide-zinc-200 overflow-y-auto rounded-xl border border-zinc-200 bg-white dark:divide-zinc-800 dark:border-zinc-800 dark:bg-zinc-900">
-              {items.map((it, idx) => (
+              {pagedRunItems.map(({ item: it, idx }) => (
                 <div
                   key={`${it.rowIndex}-${idx}`}
                   className="flex flex-col gap-2 px-3 py-2.5 text-xs sm:flex-row sm:items-center sm:justify-between"
@@ -621,7 +776,7 @@ export function GoogleDriveArchiveModal({
                         Gagal
                       </span>
                     )}
-                    {it.status === 'done' && it.driveLink && (
+                    {it.status === 'done' && isSafeHttpsUrl(it.driveLink) && (
                       <>
                         <span className="inline-flex items-center gap-1 text-[11px] font-semibold text-emerald-600 dark:text-emerald-400">
                           <CheckCircle2 className="h-3.5 w-3.5" />
@@ -644,7 +799,7 @@ export function GoogleDriveArchiveModal({
                         </button>
                         <a
                           href={buildWhatsAppShareHref(
-                            it.whatsappMessage || it.driveLink,
+                            it.whatsappMessage || it.driveLink || '',
                             it.phone
                           )}
                           target="_blank"
@@ -660,6 +815,34 @@ export function GoogleDriveArchiveModal({
                 </div>
               ))}
             </div>
+
+            {totalRunPages > 1 && (
+              <div className="flex items-center justify-between text-xs text-zinc-500 tabular-nums">
+                <span>
+                  Halaman {safeRunPage} dari {totalRunPages} ({filteredIndexedItems.length} item)
+                </span>
+                <div className="flex items-center gap-1.5">
+                  <button
+                    type="button"
+                    disabled={safeRunPage <= 1}
+                    onClick={() => setRunPage((p) => Math.max(1, p - 1))}
+                    className="inline-flex h-7 items-center gap-1 rounded border border-zinc-200 px-2 text-[11px] font-medium text-zinc-700 hover:bg-zinc-50 disabled:opacity-40 dark:border-zinc-700 dark:text-zinc-200"
+                  >
+                    <ChevronLeft className="h-3.5 w-3.5" />
+                    <span>Sebelumnya</span>
+                  </button>
+                  <button
+                    type="button"
+                    disabled={safeRunPage >= totalRunPages}
+                    onClick={() => setRunPage((p) => Math.min(totalRunPages, p + 1))}
+                    className="inline-flex h-7 items-center gap-1 rounded border border-zinc-200 px-2 text-[11px] font-medium text-zinc-700 hover:bg-zinc-50 disabled:opacity-40 dark:border-zinc-700 dark:text-zinc-200"
+                  >
+                    <span>Berikutnya</span>
+                    <ChevronRight className="h-3.5 w-3.5" />
+                  </button>
+                </div>
+              </div>
+            )}
           </div>
         )}
       </div>

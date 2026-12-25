@@ -89,10 +89,6 @@ export function buildVerifyUrl(code: string, customDomain?: string): string {
   return `${resolvePublicOrigin(customDomain)}/verify/${encodeURIComponent(code)}`;
 }
 
-export function buildPortalUrl(slug: string, customDomain?: string): string {
-  return `${resolvePublicOrigin(customDomain)}/portal/${encodeURIComponent(slug)}`;
-}
-
 export function buildClaimUrl(slug: string, customDomain?: string): string {
   return `${resolvePublicOrigin(customDomain)}/klaim/${encodeURIComponent(slug)}`;
 }

@@ -3,6 +3,7 @@ import dns from 'node:dns/promises';
 import fs from 'node:fs';
 import net from 'node:net';
 import path from 'node:path';
+import { GoogleGenAI } from '@google/genai';
 import nodemailer from 'nodemailer';
 
 export interface ApiRequest {
@@ -2509,4 +2510,869 @@ export async function handlePhotoBgQuota(req: ApiRequest, res: ApiResponse): Pro
     });
   }
 }
+
+// ============================================================================
+// PRINT CALCULATOR AI DOCUMENT ANALYSIS (Vercel Serverless + Express Unified)
+// ============================================================================
+
+const PRINT_AI_MODEL = 'gemini-helium';
+const PRINT_AI_ADDON_MAX_CAP = 300;
+const PRINT_AI_MAX_SAMPLED_PAGES = 10;
+const PRINT_AI_MAX_IMAGE_B64_CHARS = 180_000;
+const PRINT_AI_MAX_TOTAL_B64_CHARS = 1_500_000;
+
+let cachedGeminiClient: GoogleGenAI | null = null;
+
+function getServerGeminiClient(): GoogleGenAI | null {
+  const apiKey = (process.env.GEMINI_API_KEY || '').trim();
+  if (!apiKey) return null;
+  if (!cachedGeminiClient) {
+    cachedGeminiClient = new GoogleGenAI({
+      apiKey,
+      httpOptions: { headers: { 'User-Agent': 'aistudio-build' } },
+    });
+  }
+  return cachedGeminiClient;
+}
+
+interface ServerAiPrintQuotaState {
+  isAdmin: boolean;
+  isPaidActive: boolean;
+  effectiveTier: 'free' | 'pro' | 'institution';
+  dateKey: string;
+  periodKey: string;
+  dailyLimit: number;
+  dailyUsed: number;
+  monthlyLimit: number;
+  monthlyUsed: number;
+  addonBalance: number;
+  addonMaxCap: number;
+  canUseIncluded: boolean;
+  canUseAddon: boolean;
+  buildPayload: (dUsed: number, mUsed: number, aBal: number) => Record<string, unknown>;
+}
+
+async function resolveServerAiPrintQuotaState(
+  user: { uid: string; email: string; emailVerified: boolean },
+  bearerToken: string
+): Promise<ServerAiPrintQuotaState> {
+  const uidEncoded = encodeURIComponent(user.uid);
+  const [pricingDoc, subDoc, adminDoc] = await Promise.all([
+    fetchFirestoreDocWithToken('appConfig/pricing', bearerToken),
+    fetchFirestoreDocWithToken(`subscriptions/${uidEncoded}`, bearerToken),
+    fetchFirestoreDocWithToken(`admins/${uidEncoded}`, bearerToken),
+  ]);
+
+  const isAdmin =
+    adminDoc.exists ||
+    (user.emailVerified && user.email.toLowerCase() === BOOTSTRAP_ADMIN_EMAIL_SERVER);
+
+  const pFields = pricingDoc.fields;
+  const proDailyLimit = Math.max(0, Math.round(fsGetNumber(pFields, 'proDailyAiPrintQuota', 10)));
+  const proMonthlyLimit = Math.max(0, Math.round(fsGetNumber(pFields, 'proMonthlyAiPrintQuota', 150)));
+  const instDailyLimit = Math.max(0, Math.round(fsGetNumber(pFields, 'instDailyAiPrintQuota', 30)));
+  const instMonthlyLimit = Math.max(0, Math.round(fsGetNumber(pFields, 'instMonthlyAiPrintQuota', 500)));
+  const addonMaxCap = Math.max(
+    1,
+    Math.min(
+      PRINT_AI_ADDON_MAX_CAP,
+      Math.floor(fsGetNumber(pFields, 'aiPrintAddonMaxPurchaseQuota', PRINT_AI_ADDON_MAX_CAP))
+    )
+  );
+
+  const sFields = subDoc.fields;
+  const rawTier = fsGetString(sFields, 'tier', 'free');
+  const rawStatus = fsGetString(sFields, 'status', 'active');
+  const expiresAt = fsGetString(sFields, 'expiresAt', '');
+  const expiresMs = expiresAt ? Date.parse(expiresAt) : NaN;
+  const isPaidActive =
+    (rawTier === 'pro' || rawTier === 'institution') &&
+    rawStatus === 'active' &&
+    (!Number.isFinite(expiresMs) || expiresMs >= Date.now());
+
+  const effectiveTier: 'free' | 'pro' | 'institution' = isPaidActive
+    ? (rawTier as 'pro' | 'institution')
+    : isAdmin
+      ? 'institution'
+      : 'free';
+
+  const dailyLimit =
+    effectiveTier === 'institution'
+      ? instDailyLimit
+      : effectiveTier === 'pro'
+        ? proDailyLimit
+        : 0;
+  const monthlyLimit =
+    effectiveTier === 'institution'
+      ? instMonthlyLimit
+      : effectiveTier === 'pro'
+        ? proMonthlyLimit
+        : 0;
+
+  const { dateKey, periodKey } = getServerWibDateAndPeriod();
+  const existingDailyDate = fsGetString(sFields, 'aiPrintDailyUsedDate', '');
+  const existingMonthlyPeriod = fsGetString(sFields, 'aiPrintMonthlyUsedPeriod', '');
+  const dailyUsed =
+    existingDailyDate === dateKey
+      ? Math.max(0, Math.floor(fsGetNumber(sFields, 'aiPrintDailyUsedCount', 0)))
+      : 0;
+  const monthlyUsed =
+    existingMonthlyPeriod === periodKey
+      ? Math.max(0, Math.floor(fsGetNumber(sFields, 'aiPrintMonthlyUsedCount', 0)))
+      : 0;
+  const addonBalance = Math.max(
+    0,
+    Math.min(addonMaxCap, Math.floor(fsGetNumber(sFields, 'aiPrintAddonQuotaRemaining', 0)))
+  );
+
+  const buildPayload = (dUsed: number, mUsed: number, aBal: number) => {
+    const dRem = Math.max(0, dailyLimit - dUsed);
+    const mRem = Math.max(0, monthlyLimit - mUsed);
+    const canInc = (isPaidActive || isAdmin) && dRem > 0 && mRem > 0;
+    const canAdd = (isPaidActive || isAdmin) && aBal > 0;
+    return {
+      tier: effectiveTier,
+      isEligible: isPaidActive || isAdmin,
+      dateKey,
+      periodKey,
+      dailyLimit,
+      dailyUsed: dUsed,
+      dailyRemaining: dRem,
+      monthlyLimit,
+      monthlyUsed: mUsed,
+      monthlyRemaining: mRem,
+      addonBalance: aBal,
+      addonMaxCap,
+      maxPurchasableAddon: Math.max(0, addonMaxCap - aBal),
+      canUseIncluded: canInc,
+      canUseAddon: canAdd,
+      canUseNow: isAdmin || canInc || canAdd,
+      nextSource: canInc ? 'included' : canAdd ? 'addon' : isAdmin ? 'included' : 'none',
+    };
+  };
+
+  return {
+    isAdmin,
+    isPaidActive,
+    effectiveTier,
+    dateKey,
+    periodKey,
+    dailyLimit,
+    dailyUsed,
+    monthlyLimit,
+    monthlyUsed,
+    addonBalance,
+    addonMaxCap,
+    canUseIncluded: dailyUsed < dailyLimit && monthlyUsed < monthlyLimit,
+    canUseAddon: addonBalance > 0,
+    buildPayload,
+  };
+}
+
+export async function handlePrintAiQuota(req: ApiRequest, res: ApiResponse): Promise<void> {
+  setSecurityHeaders(res);
+  if (req.method && req.method !== 'POST') {
+    sendJson(res, 405, { error: 'Metode tidak diizinkan.' });
+    return;
+  }
+  if (!checkRateLimit(req, 40, 60_000)) {
+    sendJson(res, 429, { error: 'Terlalu banyak permintaan pengecekan kuota AI.' });
+    return;
+  }
+
+  const user = await authenticateRequest(req, res);
+  if (!user) return;
+
+  const authHeader = getHeaderString(req, 'authorization');
+  const tokenMatch = /^Bearer\s+(.+)$/i.exec(authHeader.trim());
+  const bearerToken = tokenMatch?.[1]?.trim() || '';
+  if (!bearerToken) {
+    sendJson(res, 401, { error: 'Token autentikasi tidak ditemukan.' });
+    return;
+  }
+
+  try {
+    const state = await resolveServerAiPrintQuotaState(user, bearerToken);
+    const quota = state.buildPayload(state.dailyUsed, state.monthlyUsed, state.addonBalance);
+    sendJson(res, 200, {
+      ok: true,
+      aiReady: getServerGeminiClient() !== null,
+      quota,
+    });
+  } catch {
+    sendJson(res, 500, {
+      ok: false,
+      code: 'server_error',
+      error: 'Gagal memeriksa status kuota Analisis AI di server.',
+    });
+  }
+}
+
+interface IncomingSampledPage {
+  pageNumber: number;
+  detectedColorPct: number;
+  inkDensityPct: number;
+  detectedTier: 'bw' | 'color_low' | 'color_mid' | 'color_high';
+  paperName: string;
+  orientation: 'Portrait' | 'Landscape';
+  imageBase64: string;
+}
+
+interface IncomingShopOption {
+  id: string;
+  name: string;
+  sizeLabel?: string;
+}
+
+const VALID_COLOR_TIERS = new Set(['bw', 'color_low', 'color_mid', 'color_high']);
+const VALID_SIDE_MODES = new Set(['simplex', 'duplex']);
+const VALID_QUALITIES = new Set(['standard', 'photo', 'borderless']);
+const VALID_NUPS = new Set(['1up', '2up', '4up', 'booklet']);
+const VALID_PREFLIGHT_CATEGORIES = new Set([
+  'blank_page',
+  'low_resolution',
+  'skew_orientation',
+  'tight_margin',
+  'scan_shadow',
+  'other',
+]);
+const VALID_SEVERITIES = new Set(['info', 'warning', 'critical']);
+
+const PRINT_AI_RESPONSE_SCHEMA = {
+  type: 'object',
+  properties: {
+    documentTypeLabel: {
+      type: 'string',
+      description: 'Short Indonesian label for document type, e.g. Skripsi / Makalah, Slide Presentasi, Brosur / Poster, Foto / Scan Dokumen, Modul / Buku.',
+    },
+    documentSummary: {
+      type: 'string',
+      description: 'Concise 1-2 sentence Indonesian summary of the document content and print characteristics.',
+    },
+    colorSuggestions: {
+      type: 'array',
+      description: 'Only include sampled pages where the local pixel color tier should be corrected (especially false positives from yellowed scans, camera shadows, faint watermarks, or tiny blue hyperlinks).',
+      items: {
+        type: 'object',
+        properties: {
+          pageNumber: { type: 'integer' },
+          suggestedTier: { type: 'string', enum: ['bw', 'color_low', 'color_mid', 'color_high'] },
+          reason: { type: 'string', description: 'Short Indonesian explanation (max 140 chars).' },
+          isFalsePositive: { type: 'boolean' },
+        },
+        required: ['pageNumber', 'suggestedTier', 'reason', 'isFalsePositive'],
+      },
+    },
+    blankPageNumbers: {
+      type: 'array',
+      description: 'Sampled page numbers that are visually blank or nearly blank (e.g. only stray page number or accidental empty page) and safe to exclude.',
+      items: { type: 'integer' },
+    },
+    preflightIssues: {
+      type: 'array',
+      description: 'Print quality & preflight risks detected visually (low resolution/blur, crooked/upside-down scan, tight margins prone to binding cut, dark photo shadow, blank page). Max 8 items.',
+      items: {
+        type: 'object',
+        properties: {
+          pageNumber: { type: 'integer', description: 'Page number, or 0 if document-wide.' },
+          category: {
+            type: 'string',
+            enum: ['blank_page', 'low_resolution', 'skew_orientation', 'tight_margin', 'scan_shadow', 'other'],
+          },
+          severity: { type: 'string', enum: ['info', 'warning', 'critical'] },
+          title: { type: 'string', description: 'Short Indonesian title (max 70 chars).' },
+          detail: { type: 'string', description: 'Actionable Indonesian detail (max 180 chars).' },
+        },
+        required: ['pageNumber', 'category', 'severity', 'title', 'detail'],
+      },
+    },
+    printRecommendation: {
+      type: 'object',
+      properties: {
+        paperTypeId: { type: 'string', description: 'Exact ID from available shop paperTypes, or empty string if current paper is already optimal.' },
+        sideMode: { type: 'string', enum: ['simplex', 'duplex'] },
+        printQualityId: { type: 'string', enum: ['standard', 'photo', 'borderless'] },
+        nupLayoutId: { type: 'string', enum: ['1up', '2up', '4up', 'booklet'] },
+        coverOptionId: { type: 'string', description: 'Exact ID from available shop coverOptions, or empty string if no cover needed.' },
+        finishingIds: {
+          type: 'array',
+          items: { type: 'string' },
+          description: 'Exact IDs from available shop finishingOptions (max 3).',
+        },
+        rationale: { type: 'string', description: 'Concise Indonesian rationale explaining why this print spec fits the document (max 220 chars).' },
+      },
+      required: ['paperTypeId', 'sideMode', 'printQualityId', 'nupLayoutId', 'coverOptionId', 'finishingIds', 'rationale'],
+    },
+    spkOperatorNote: {
+      type: 'string',
+      description: 'Concise actionable Indonesian production instruction for the print operator SPK (no prices, max 260 chars).',
+    },
+  },
+  required: [
+    'documentTypeLabel',
+    'documentSummary',
+    'colorSuggestions',
+    'blankPageNumbers',
+    'preflightIssues',
+    'printRecommendation',
+    'spkOperatorNote',
+  ],
+};
+
+function sanitizeShopOptionsList(raw: unknown, maxItems: number): IncomingShopOption[] {
+  if (!Array.isArray(raw)) return [];
+  const out: IncomingShopOption[] = [];
+  for (const entry of raw.slice(0, maxItems)) {
+    if (!entry || typeof entry !== 'object') continue;
+    const obj = entry as Record<string, unknown>;
+    const id = typeof obj.id === 'string' ? obj.id.trim().slice(0, 80) : '';
+    const name = typeof obj.name === 'string' ? obj.name.trim().slice(0, 100) : '';
+    const sizeLabel = typeof obj.sizeLabel === 'string' ? obj.sizeLabel.trim().slice(0, 40) : undefined;
+    if (id && name) {
+      out.push({ id, name, ...(sizeLabel ? { sizeLabel } : {}) });
+    }
+  }
+  return out;
+}
+
+export async function handlePrintAiAnalyze(req: ApiRequest, res: ApiResponse): Promise<void> {
+  setSecurityHeaders(res);
+  if (req.method && req.method !== 'POST') {
+    sendJson(res, 405, { error: 'Metode tidak diizinkan.' });
+    return;
+  }
+  if (!checkRateLimit(req, 20, 60_000)) {
+    sendJson(res, 429, {
+      ok: false,
+      code: 'rate_limited',
+      error: 'Terlalu banyak permintaan analisis AI. Tunggu sebentar lalu coba lagi.',
+    });
+    return;
+  }
+
+  const user = await authenticateRequest(req, res);
+  if (!user) return;
+
+  if (!checkUserRateLimit('print_ai_analyze', user.uid, 12, 60_000)) {
+    sendJson(res, 429, {
+      ok: false,
+      code: 'rate_limited',
+      error: 'Batas permintaan analisis AI per menit tercapai. Tunggu sebentar.',
+    });
+    return;
+  }
+
+  const authHeader = getHeaderString(req, 'authorization');
+  const tokenMatch = /^Bearer\s+(.+)$/i.exec(authHeader.trim());
+  const bearerToken = tokenMatch?.[1]?.trim() || '';
+  if (!bearerToken) {
+    sendJson(res, 401, { ok: false, error: 'Token autentikasi tidak ditemukan.' });
+    return;
+  }
+
+  const aiClient = getServerGeminiClient();
+  if (!aiClient) {
+    sendJson(res, 503, {
+      ok: false,
+      code: 'ai_not_configured',
+      error: 'Layanan AI server belum aktif (GEMINI_API_KEY belum dikonfigurasi di server/Vercel).',
+    });
+    return;
+  }
+
+  // 1. Validate tier & quota BEFORE invoking Gemini
+  let quotaState: ServerAiPrintQuotaState;
+  try {
+    quotaState = await resolveServerAiPrintQuotaState(user, bearerToken);
+  } catch {
+    sendJson(res, 500, {
+      ok: false,
+      code: 'server_error',
+      error: 'Gagal memverifikasi paket & kuota Analisis AI di server.',
+    });
+    return;
+  }
+
+  const currentQuota = quotaState.buildPayload(
+    quotaState.dailyUsed,
+    quotaState.monthlyUsed,
+    quotaState.addonBalance
+  );
+
+  if (!quotaState.isPaidActive && !quotaState.isAdmin) {
+    sendJson(res, 403, {
+      ok: false,
+      code: 'tier_locked',
+      error:
+        'Fitur Analisis & Optimasi Dokumen AI khusus untuk pelanggan aktif paket Pro dan Instansi/Percetakan.',
+      quota: currentQuota,
+    });
+    return;
+  }
+
+  if (!quotaState.isAdmin && !quotaState.canUseIncluded && !quotaState.canUseAddon) {
+    sendJson(res, 403, {
+      ok: false,
+      code: 'quota_exhausted',
+      error:
+        'Kuota Analisis AI harian/bulanan Anda sudah habis dan saldo Add-On kosong. Beli Add-On kuota permanen di halaman Paket.',
+      quota: currentQuota,
+    });
+    return;
+  }
+
+  // 2. Validate & sanitize payload
+  const body = parseJsonBody(req);
+  const fileName =
+    typeof body.fileName === 'string' ? body.fileName.trim().slice(0, 180) : 'Dokumen';
+  const fileTypeRaw = typeof body.fileType === 'string' ? body.fileType.trim().toLowerCase() : 'pdf';
+  const fileType = ['pdf', 'docx', 'pptx', 'image'].includes(fileTypeRaw) ? fileTypeRaw : 'pdf';
+  const totalPages = Math.max(1, Math.min(5000, Math.floor(Number(body.totalPages) || 1)));
+  const detectedPaperName =
+    typeof body.detectedPaperName === 'string' ? body.detectedPaperName.trim().slice(0, 40) : 'A4';
+
+  const rawPages = Array.isArray(body.pages) ? body.pages : [];
+  if (rawPages.length === 0 || rawPages.length > PRINT_AI_MAX_SAMPLED_PAGES) {
+    sendJson(res, 400, {
+      ok: false,
+      error: `Jumlah sampel halaman harus antara 1 hingga ${PRINT_AI_MAX_SAMPLED_PAGES} halaman.`,
+    });
+    return;
+  }
+
+  const sampledPages: IncomingSampledPage[] = [];
+  let totalB64Chars = 0;
+
+  for (const entry of rawPages) {
+    if (!entry || typeof entry !== 'object') continue;
+    const obj = entry as Record<string, unknown>;
+    const pageNumber = Math.floor(Number(obj.pageNumber));
+    if (!Number.isFinite(pageNumber) || pageNumber < 1 || pageNumber > totalPages) continue;
+    const rawB64 = typeof obj.imageBase64 === 'string' ? obj.imageBase64.trim() : '';
+    const cleanedB64 = rawB64.replace(/^data:image\/[a-zA-Z0-9.+-]+;base64,/, '');
+    if (
+      !cleanedB64 ||
+      cleanedB64.length > PRINT_AI_MAX_IMAGE_B64_CHARS ||
+      !/^[A-Za-z0-9+/=]+$/.test(cleanedB64)
+    ) {
+      sendJson(res, 400, {
+        ok: false,
+        error: `Gambar sampel halaman ${pageNumber} terlalu besar atau format tidak valid.`,
+      });
+      return;
+    }
+    totalB64Chars += cleanedB64.length;
+    if (totalB64Chars > PRINT_AI_MAX_TOTAL_B64_CHARS) {
+      sendJson(res, 413, {
+        ok: false,
+        error: 'Total ukuran sampel gambar melebihi batas aman server. Coba lagi.',
+      });
+      return;
+    }
+
+    const tierRaw = typeof obj.detectedTier === 'string' ? obj.detectedTier : 'bw';
+    const detectedTier = (
+      VALID_COLOR_TIERS.has(tierRaw) ? tierRaw : 'bw'
+    ) as IncomingSampledPage['detectedTier'];
+    const detectedColorPct = Math.max(
+      0,
+      Math.min(100, Math.round((Number(obj.detectedColorPct) || 0) * 100) / 100)
+    );
+    const inkDensityPct = Math.max(
+      0,
+      Math.min(100, Math.round((Number(obj.inkDensityPct) || 0) * 100) / 100)
+    );
+    const paperName =
+      typeof obj.paperName === 'string' ? obj.paperName.trim().slice(0, 40) : detectedPaperName;
+    const orientation = obj.orientation === 'Landscape' ? 'Landscape' : 'Portrait';
+
+    sampledPages.push({
+      pageNumber,
+      detectedColorPct,
+      inkDensityPct,
+      detectedTier,
+      paperName,
+      orientation,
+      imageBase64: cleanedB64,
+    });
+  }
+
+  if (sampledPages.length === 0) {
+    sendJson(res, 400, { ok: false, error: 'Tidak ada halaman valid yang dapat dianalisis.' });
+    return;
+  }
+
+  const rawShop =
+    body.shopOptions && typeof body.shopOptions === 'object'
+      ? (body.shopOptions as Record<string, unknown>)
+      : {};
+  const paperTypes = sanitizeShopOptionsList(rawShop.paperTypes, 25);
+  const coverOptions = sanitizeShopOptionsList(rawShop.coverOptions, 20);
+  const finishingOptions = sanitizeShopOptionsList(rawShop.finishingOptions, 30);
+
+  const paperMap = new Map(paperTypes.map((p) => [p.id, p]));
+  const coverMap = new Map(coverOptions.map((c) => [c.id, c]));
+  const finishingMap = new Map(finishingOptions.map((f) => [f.id, f]));
+  const sampledPageMap = new Map(sampledPages.map((p) => [p.pageNumber, p]));
+
+  // 3. Build multimodal Gemini prompt
+  const pageMetadataLines = sampledPages
+    .map(
+      (p) =>
+        `- Halaman ${p.pageNumber}: tier lokal="${p.detectedTier}", colorPct=${p.detectedColorPct}%, inkDensity=${p.inkDensityPct}%, kertas=${p.paperName} (${p.orientation})`
+    )
+    .join('\n');
+
+  const promptText = [
+    `Analisis dokumen percetakan berikut untuk meja kasir di Indonesia.`,
+    `Nama file: "${fileName}" (${fileType.toUpperCase()}), total halaman dokumen: ${totalPages}, kertas dominan terdeteksi: ${detectedPaperName}.`,
+    `Berikut data hasil pindai piksel lokal untuk ${sampledPages.length} halaman sampel (gambar dilampirkan berurutan):`,
+    pageMetadataLines,
+    ``,
+    `Daftar opsi layanan AKTIF di profil harga toko (HANYA gunakan ID persis dari daftar ini untuk printRecommendation):`,
+    `paperTypes: ${JSON.stringify(paperTypes)}`,
+    `coverOptions: ${JSON.stringify(coverOptions)}`,
+    `finishingOptions: ${JSON.stringify(finishingOptions)}`,
+    ``,
+    `Tugas wajib:`,
+    `1. Filter salah deteksi warna (colorSuggestions): Periksa tiap gambar sampel. Jika halaman sebenarnya dokumen hitam-putih (teks/tabel/scan), namun piksel lokal menandai warna karena kertas scan kekuningan, bayangan foto HP, watermark tipis, atau 1-2 tautan biru kecil, sarankan "bw" dengan isFalsePositive=true. Jika ada halaman warna yang tier lokalnya kurang tepat (misalnya foto penuh tapi masuk color_low), sarankan tier yang tepat. Jangan masukkan halaman yang tier lokalnya sudah benar.`,
+    `2. Halaman kosong (blankPageNumbers): Tandai nomor halaman sampel yang tampak kosong/hampir kosong dan aman dikecualikan dari cetak.`,
+    `3. Audit preflight cetak (preflightIssues): Laporkan masalah visual nyata seperti resolusi rendah/blur, miring/terbalik, margin terlalu mepet rawan terpotong jilid, atau bayangan gelap foto dokumen.`,
+    `4. Rekomendasi paket cetak (printRecommendation): Pilih jenis kertas, sideMode (simplex/duplex), printQualityId (standard/photo/borderless), nupLayoutId (1up/2up/4up/booklet), coverOptionId (jika dokumen banyak halaman seperti skripsi/makalah/modul), dan finishingIds yang paling masuk akal sesuai jenis dokumen dan jumlah halaman (${totalPages} hal). Gunakan ID persis dari daftar toko di atas.`,
+    `5. Catatan SPK Operator (spkOperatorNote): Buat 1 catatan produksi singkat bahasa Indonesia untuk operator printer (tanpa menyebut harga Rupiah).`,
+  ].join('\n');
+
+  const inputBlocks: Array<
+    | { type: 'text'; text: string }
+    | { type: 'image'; mime_type: 'image/jpeg'; data: string }
+  > = [{ type: 'text', text: promptText }];
+
+  for (const pg of sampledPages) {
+    inputBlocks.push({
+      type: 'text',
+      text: `[Gambar Halaman ${pg.pageNumber} — tier lokal: ${pg.detectedTier}, colorPct: ${pg.detectedColorPct}%, inkDensity: ${pg.inkDensityPct}%]`,
+    });
+    inputBlocks.push({
+      type: 'image',
+      mime_type: 'image/jpeg',
+      data: pg.imageBase64,
+    });
+  }
+
+  let rawOutputText = '';
+  try {
+    const runGeminiCall = async () => {
+      const interaction = await aiClient.interactions.create({
+        model: PRINT_AI_MODEL,
+        system_instruction:
+          'Anda adalah asisten preflight percetakan profesional di Indonesia. Berikan hasil analisis akurat, ringkas, objektif dalam bahasa Indonesia sesuai skema JSON yang diminta. Jangan mengarang nomor halaman di luar daftar sampel dan jangan mengarang ID opsi toko di luar daftar yang diberikan.',
+        input: inputBlocks,
+        generation_config: {
+          thinking_level: 'low',
+        },
+        response_format: {
+          type: 'text',
+          mime_type: 'application/json',
+          schema: PRINT_AI_RESPONSE_SCHEMA,
+        },
+        store: false,
+      });
+      return interaction.output_text?.trim() || '';
+    };
+
+    try {
+      rawOutputText = await withTimeout(runGeminiCall(), 24_000, '');
+    } catch (firstErr) {
+      const msg = firstErr instanceof Error ? firstErr.message : '';
+      if (/429|503|unavailable|timeout/i.test(msg)) {
+        await new Promise((r) => setTimeout(r, 900));
+        rawOutputText = await withTimeout(runGeminiCall(), 24_000, '');
+      } else {
+        throw firstErr;
+      }
+    }
+  } catch (err) {
+    const errMsg = err instanceof Error ? err.message : String(err);
+    if (/PERMISSION_DENIED|API_KEY_INVALID|403|401/i.test(errMsg)) {
+      sendJson(res, 502, {
+        ok: false,
+        code: 'ai_key_error',
+        error:
+          'Kunci API Gemini di server tidak valid atau tidak memiliki izin. Periksa pengaturan GEMINI_API_KEY di Secrets / Vercel.',
+      });
+      return;
+    }
+    if (/RESOURCE_EXHAUSTED|429/i.test(errMsg)) {
+      sendJson(res, 429, {
+        ok: false,
+        code: 'ai_rate_limited',
+        error: 'Layanan AI sedang sibuk (batas permintaan tercapai). Kuota Anda tidak dipotong; silakan coba lagi sebentar.',
+      });
+      return;
+    }
+    sendJson(res, 502, {
+      ok: false,
+      code: 'ai_upstream_error',
+      error: 'Gagal menganalisis dokumen dengan AI. Kuota Anda tidak dipotong; silakan coba lagi.',
+    });
+    return;
+  }
+
+  if (!rawOutputText) {
+    sendJson(res, 504, {
+      ok: false,
+      code: 'ai_timeout',
+      error: 'Respons AI melebihi batas waktu. Kuota Anda tidak dipotong; silakan coba lagi.',
+    });
+    return;
+  }
+
+  let parsed: Record<string, unknown>;
+  try {
+    const cleanedJson = rawOutputText
+      .replace(/^```json\s*/i, '')
+      .replace(/^```\s*/i, '')
+      .replace(/\s*```$/, '')
+      .trim();
+    parsed = JSON.parse(cleanedJson) as Record<string, unknown>;
+  } catch {
+    sendJson(res, 502, {
+      ok: false,
+      code: 'ai_parse_error',
+      error: 'Format hasil AI tidak dapat dibaca. Kuota Anda tidak dipotong; silakan coba ulang.',
+    });
+    return;
+  }
+
+  // 4. Sanitize structured AI response strictly against sampled pages & active shop options
+  const documentTypeLabel =
+    typeof parsed.documentTypeLabel === 'string' && parsed.documentTypeLabel.trim()
+      ? parsed.documentTypeLabel.trim().slice(0, 60)
+      : 'Dokumen Cetak';
+  const documentSummary =
+    typeof parsed.documentSummary === 'string' && parsed.documentSummary.trim()
+      ? parsed.documentSummary.trim().slice(0, 320)
+      : 'Analisis visual selesai dilakukan pada sampel halaman dokumen.';
+
+  const seenColorPages = new Set<number>();
+  const colorSuggestions = Array.isArray(parsed.colorSuggestions)
+    ? parsed.colorSuggestions
+        .map((item) => {
+          if (!item || typeof item !== 'object') return null;
+          const obj = item as Record<string, unknown>;
+          const pageNumber = Math.floor(Number(obj.pageNumber));
+          const sampled = sampledPageMap.get(pageNumber);
+          if (!sampled || seenColorPages.has(pageNumber)) return null;
+          const suggestedTier =
+            typeof obj.suggestedTier === 'string' && VALID_COLOR_TIERS.has(obj.suggestedTier)
+              ? (obj.suggestedTier as IncomingSampledPage['detectedTier'])
+              : null;
+          if (!suggestedTier || suggestedTier === sampled.detectedTier) return null;
+          seenColorPages.add(pageNumber);
+          return {
+            pageNumber,
+            currentTier: sampled.detectedTier,
+            suggestedTier,
+            reason:
+              typeof obj.reason === 'string' && obj.reason.trim()
+                ? obj.reason.trim().slice(0, 180)
+                : 'Penyesuaian kategori warna berdasarkan inspeksi visual AI.',
+            isFalsePositive: Boolean(obj.isFalsePositive),
+          };
+        })
+        .filter((x): x is NonNullable<typeof x> => x !== null)
+    : [];
+
+  const blankPageNumbers = Array.isArray(parsed.blankPageNumbers)
+    ? Array.from(
+        new Set(
+          parsed.blankPageNumbers
+            .map((n) => Math.floor(Number(n)))
+            .filter((n) => sampledPageMap.has(n))
+        )
+      ).sort((a, b) => a - b)
+    : [];
+
+  const preflightIssues = Array.isArray(parsed.preflightIssues)
+    ? parsed.preflightIssues
+        .slice(0, 8)
+        .map((item) => {
+          if (!item || typeof item !== 'object') return null;
+          const obj = item as Record<string, unknown>;
+          const rawPg = Math.floor(Number(obj.pageNumber));
+          const pageNumber = rawPg > 0 && sampledPageMap.has(rawPg) ? rawPg : null;
+          const category =
+            typeof obj.category === 'string' && VALID_PREFLIGHT_CATEGORIES.has(obj.category)
+              ? obj.category
+              : 'other';
+          const severity =
+            typeof obj.severity === 'string' && VALID_SEVERITIES.has(obj.severity)
+              ? obj.severity
+              : 'info';
+          const title =
+            typeof obj.title === 'string' && obj.title.trim()
+              ? obj.title.trim().slice(0, 90)
+              : 'Catatan Preflight';
+          const detail =
+            typeof obj.detail === 'string' && obj.detail.trim()
+              ? obj.detail.trim().slice(0, 220)
+              : '';
+          if (!detail) return null;
+          return { pageNumber, category, severity, title, detail };
+        })
+        .filter((x): x is NonNullable<typeof x> => x !== null)
+    : [];
+
+  const rawRec =
+    parsed.printRecommendation && typeof parsed.printRecommendation === 'object'
+      ? (parsed.printRecommendation as Record<string, unknown>)
+      : {};
+  const recPaperId =
+    typeof rawRec.paperTypeId === 'string' && paperMap.has(rawRec.paperTypeId.trim())
+      ? rawRec.paperTypeId.trim()
+      : null;
+  const recSideMode =
+    typeof rawRec.sideMode === 'string' && VALID_SIDE_MODES.has(rawRec.sideMode)
+      ? rawRec.sideMode
+      : null;
+  const recQualityId =
+    typeof rawRec.printQualityId === 'string' && VALID_QUALITIES.has(rawRec.printQualityId)
+      ? rawRec.printQualityId
+      : null;
+  const recNupId =
+    typeof rawRec.nupLayoutId === 'string' && VALID_NUPS.has(rawRec.nupLayoutId)
+      ? rawRec.nupLayoutId
+      : null;
+  const recCoverId =
+    typeof rawRec.coverOptionId === 'string' && coverMap.has(rawRec.coverOptionId.trim())
+      ? rawRec.coverOptionId.trim()
+      : null;
+  const recFinishingIds = Array.isArray(rawRec.finishingIds)
+    ? Array.from(
+        new Set(
+          rawRec.finishingIds
+            .map((id) => (typeof id === 'string' ? id.trim() : ''))
+            .filter((id) => finishingMap.has(id))
+        )
+      ).slice(0, 3)
+    : [];
+  const recRationale =
+    typeof rawRec.rationale === 'string' && rawRec.rationale.trim()
+      ? rawRec.rationale.trim().slice(0, 260)
+      : 'Rekomendasi disesuaikan dengan jenis dokumen dan daftar layanan aktif toko Anda.';
+
+  const spkOperatorNote =
+    typeof parsed.spkOperatorNote === 'string' && parsed.spkOperatorNote.trim()
+      ? parsed.spkOperatorNote.trim().slice(0, 280)
+      : `Jenis: ${documentTypeLabel} (${totalPages} hal). Periksa hasil pratinjau sebelum cetak massal.`;
+
+  const analysis = {
+    analyzedAt: new Date().toISOString(),
+    model: PRINT_AI_MODEL,
+    sampledPageNumbers: sampledPages.map((p) => p.pageNumber),
+    totalPages,
+    documentTypeLabel,
+    documentSummary,
+    colorSuggestions,
+    blankPageNumbers,
+    preflightIssues,
+    printRecommendation: {
+      paperTypeId: recPaperId,
+      paperLabel: recPaperId ? paperMap.get(recPaperId)?.name ?? null : null,
+      sideMode: recSideMode,
+      printQualityId: recQualityId,
+      nupLayoutId: recNupId,
+      coverOptionId: recCoverId,
+      coverLabel: recCoverId ? coverMap.get(recCoverId)?.name ?? null : null,
+      finishingIds: recFinishingIds,
+      finishingLabels: recFinishingIds
+        .map((id) => finishingMap.get(id)?.name)
+        .filter((n): n is string => Boolean(n)),
+      rationale: recRationale,
+    },
+    spkOperatorNote,
+  };
+
+  // 5. Deduct 1 quota ONLY AFTER Gemini succeeded
+  const uidEncoded = encodeURIComponent(user.uid);
+  const nowIso = new Date().toISOString();
+  let updatedQuota = currentQuota;
+  let quotaSource: 'included' | 'addon' | 'admin' = 'admin';
+
+  if (quotaState.isPaidActive) {
+    if (quotaState.canUseIncluded) {
+      const nextDailyUsed = quotaState.dailyUsed + 1;
+      const nextMonthlyUsed = quotaState.monthlyUsed + 1;
+      const patch = await patchFirestoreDocWithToken(
+        `subscriptions/${uidEncoded}`,
+        bearerToken,
+        {
+          aiPrintDailyUsedCount: { integerValue: String(nextDailyUsed) },
+          aiPrintDailyUsedDate: { stringValue: quotaState.dateKey },
+          aiPrintMonthlyUsedCount: { integerValue: String(nextMonthlyUsed) },
+          aiPrintMonthlyUsedPeriod: { stringValue: quotaState.periodKey },
+          updatedAt: { stringValue: nowIso },
+        },
+        [
+          'aiPrintDailyUsedCount',
+          'aiPrintDailyUsedDate',
+          'aiPrintMonthlyUsedCount',
+          'aiPrintMonthlyUsedPeriod',
+          'updatedAt',
+        ]
+      );
+      if (patch.ok) {
+        quotaSource = 'included';
+        updatedQuota = quotaState.buildPayload(
+          nextDailyUsed,
+          nextMonthlyUsed,
+          quotaState.addonBalance
+        );
+      } else if (!quotaState.isAdmin) {
+        sendJson(res, 409, {
+          ok: false,
+          code: 'quota_sync_failed',
+          error: 'Gagal mencatat pemakaian kuota Analisis AI. Muat ulang lalu coba lagi.',
+          quota: currentQuota,
+        });
+        return;
+      }
+    } else if (quotaState.canUseAddon) {
+      const nextAddon = Math.max(0, quotaState.addonBalance - 1);
+      const patch = await patchFirestoreDocWithToken(
+        `subscriptions/${uidEncoded}`,
+        bearerToken,
+        {
+          aiPrintAddonQuotaRemaining: { integerValue: String(nextAddon) },
+          updatedAt: { stringValue: nowIso },
+        },
+        ['aiPrintAddonQuotaRemaining', 'updatedAt']
+      );
+      if (patch.ok) {
+        quotaSource = 'addon';
+        updatedQuota = quotaState.buildPayload(
+          quotaState.dailyUsed,
+          quotaState.monthlyUsed,
+          nextAddon
+        );
+      } else if (!quotaState.isAdmin) {
+        sendJson(res, 409, {
+          ok: false,
+          code: 'quota_sync_failed',
+          error: 'Gagal memotong saldo Add-On Analisis AI. Muat ulang lalu coba lagi.',
+          quota: currentQuota,
+        });
+        return;
+      }
+    }
+  }
+
+  sendJson(res, 200, {
+    ok: true,
+    source: quotaSource,
+    quota: updatedQuota,
+    analysis,
+  });
+}
+
 

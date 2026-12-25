@@ -121,6 +121,13 @@ export const PRINT_UI_CONTROL_DEFINITIONS: PrintUiControlDefinition[] = [
     simpleDefault: true,
   },
   {
+    key: 'calc_ai_optimize',
+    category: 'calculator_files',
+    label: 'Tombol Optimalkan dengan AI',
+    description: 'Menampilkan tombol analisis dokumen AI (filter warna, preflight, rekomendasi cetak, catatan SPK).',
+    simpleDefault: true,
+  },
+  {
     key: 'calc_smart_split',
     category: 'calculator_files',
     label: 'Smart Split PDF & Salin Rentang Halaman',

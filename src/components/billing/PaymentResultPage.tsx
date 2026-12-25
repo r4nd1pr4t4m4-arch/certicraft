@@ -43,6 +43,9 @@ function getOrderKindLabel(order: PaymentRequestRecord): string {
   if (order.kind === 'bg_quota_addon') {
     return `Add-On Kuota Hapus Background (+${order.addonBgQuota ?? 0} Kuota)`;
   }
+  if (order.kind === 'ai_print_quota_addon') {
+    return `Add-On Kuota Analisis Dokumen AI (+${order.addonAiPrintQuota ?? 0} Analisis)`;
+  }
   if (order.kind === 'wallet_topup') {
     return 'Top-Up Saldo Akun myCertiCraft';
   }

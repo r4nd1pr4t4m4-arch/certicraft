@@ -25,7 +25,8 @@ export type PrintFeatureKey =
   | 'analytics_report'
   | 'analytics_profit_export'
   | 'ui_mode_full'
-  | 'ui_mode_custom';
+  | 'ui_mode_custom'
+  | 'ai_document_analysis';
 
 export interface PrintCalculatorEntitlements {
   tier: SubscriptionTier;
@@ -58,6 +59,7 @@ export interface PrintCalculatorEntitlements {
   canExportAnalytics: boolean;
   canUseFullUiMode: boolean;
   canUseCustomUiMode: boolean;
+  canUseAiDocumentAnalysis: boolean;
 }
 
 export interface PrintConversionUsageRecord {
@@ -142,6 +144,7 @@ export function resolvePrintCalculatorEntitlements(
       canExportAnalytics: true,
       canUseFullUiMode: true,
       canUseCustomUiMode: true,
+      canUseAiDocumentAnalysis: true,
     };
   }
 
@@ -175,6 +178,7 @@ export function resolvePrintCalculatorEntitlements(
       canExportAnalytics: false,
       canUseFullUiMode: true,
       canUseCustomUiMode: false,
+      canUseAiDocumentAnalysis: true,
     };
   }
 
@@ -207,6 +211,7 @@ export function resolvePrintCalculatorEntitlements(
     canExportAnalytics: false,
     canUseFullUiMode: false,
     canUseCustomUiMode: false,
+    canUseAiDocumentAnalysis: false,
   };
 }
 
@@ -590,5 +595,19 @@ export const PRINT_FEATURE_META: Record<PrintFeatureKey, PrintFeatureUpgradeMeta
       'Opsi kunci PIN Pemilik agar konfigurasi tampilan tidak diubah secara tidak sengaja.',
     ],
     ctaLabel: 'Upgrade ke Instansi / Percetakan',
+  },
+  ai_document_analysis: {
+    key: 'ai_document_analysis',
+    requiredTier: 'pro',
+    title: 'Analisis & Optimasi Dokumen AI',
+    subtitle: 'Khusus pelanggan aktif paket Pro dan Instansi/Percetakan (termasuk kuota harian/bulanan & opsi Add-On permanen).',
+    mechanismSummary:
+      'AI memeriksa halaman dokumen Anda untuk menyaring salah deteksi warna akibat kertas scan/bayangan foto, mendeteksi halaman kosong & masalah preflight, merekomendasikan paket cetak sesuai profil harga toko, serta menyusun catatan SPK operator.',
+    benefits: [
+      'Filter salah deteksi warna (scan kekuningan, bayangan foto HP, watermark tipis) dengan koreksi 1-klik.',
+      'Audit preflight otomatis (halaman kosong, blur, margin mepet) & rekomendasi kertas/jilid dari tarif toko Anda.',
+      'Kuota bawaan Pro & Instansi + diskon eksklusif 5% (Pro) dan 10% (Instansi) saat membeli Add-On kuota permanen.',
+    ],
+    ctaLabel: 'Upgrade ke Paket Pro / Instansi',
   },
 };

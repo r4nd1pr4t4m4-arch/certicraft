@@ -4,6 +4,7 @@ import type {
   CalendarConfig,
   CalendarDayCell,
   CalendarImageAsset,
+  CalendarLogoAsset,
   CalendarMarginMode,
   CalendarMarginsMm,
   CalendarMediaConfig,
@@ -219,7 +220,42 @@ function clampPageMediaLayout(
   };
 }
 
-export function normalizeCalendarImageAsset(
+const SAFE_CALENDAR_IMAGE_DATA_URL_RE =
+  /^data:image\/(?:png|jpeg|jpg|webp|gif);base64,[A-Za-z0-9+/=]+$/i;
+
+export function isSafeCalendarImageSrc(src: unknown): src is string {
+  if (typeof src !== 'string') return false;
+  const trimmed = src.trim();
+  if (!trimmed) return false;
+  if (SAFE_CALENDAR_IMAGE_DATA_URL_RE.test(trimmed)) return true;
+  if (trimmed.startsWith('blob:') || trimmed.startsWith('https://')) return true;
+  return false;
+}
+
+function normalizeCalendarLogoAsset(
+  raw: CalendarLogoAsset | null | undefined,
+  position: 'left' | 'right'
+): CalendarLogoAsset | null {
+  if (!raw || !isSafeCalendarImageSrc(raw.srcDataUrl)) return null;
+  const rawScale = Number(raw.scalePct);
+  const scalePct = Number.isFinite(rawScale)
+    ? Math.max(50, Math.min(130, Math.round(rawScale)))
+    : 85;
+  return {
+    srcDataUrl: raw.srcDataUrl.trim(),
+    name:
+      (typeof raw.name === 'string' ? raw.name.replace(/[\x00-\x1F\x7F]/g, '').trim() : '').slice(
+        0,
+        80
+      ) || (position === 'left' ? 'Logo Kiri' : 'Logo Kanan'),
+    naturalWidth: Math.max(1, Math.round(Number(raw.naturalWidth) || 1)),
+    naturalHeight: Math.max(1, Math.round(Number(raw.naturalHeight) || 1)),
+    position,
+    scalePct,
+  };
+}
+
+function normalizeCalendarImageAsset(
   raw: CalendarImageAsset,
   fallbackStyle: CalendarPageMediaLayout,
   indexHint = 0
@@ -234,11 +270,16 @@ export function normalizeCalendarImageAsset(
     raw.borderRadiusMm !== undefined && Number.isFinite(rawRadius)
       ? Math.max(0, Math.min(12, Math.round(rawRadius * 10) / 10))
       : defaultRadius;
+  const safeName =
+    (typeof raw.name === 'string' ? raw.name.replace(/[\x00-\x1F\x7F]/g, '').trim() : '').slice(
+      0,
+      80
+    ) || `Foto ${indexHint + 1}`;
 
   return {
-    id: raw.id || `cal_img_${indexHint}_${(raw.name || 'photo').slice(0, 16)}`,
-    srcDataUrl: raw.srcDataUrl,
-    name: raw.name || `Foto ${indexHint + 1}`,
+    id: raw.id || `cal_img_${indexHint}_${safeName.slice(0, 16)}`,
+    srcDataUrl: raw.srcDataUrl.trim(),
+    name: safeName,
     naturalWidth: Math.max(1, Number(raw.naturalWidth) || 1),
     naturalHeight: Math.max(1, Number(raw.naturalHeight) || 1),
     zoom: Math.max(1, Math.min(3, Number(raw.zoom) || 1)),
@@ -279,17 +320,13 @@ export function getEffectiveCalendarMedia(config: Partial<CalendarConfig>): Cale
     };
   }
 
-  // Migrate legacy single logo positioned on 'right' cleanly to secondaryLogo
-  let leftLogo = raw.logo ? { ...raw.logo } : null;
-  let rightLogo = raw.secondaryLogo ? { ...raw.secondaryLogo } : null;
-  if (leftLogo && leftLogo.position === 'right' && !rightLogo) {
-    rightLogo = { ...leftLogo, position: 'right' };
-    leftLogo = null;
-  } else if (leftLogo) {
-    leftLogo = { ...leftLogo, position: 'left' };
-  }
-  if (rightLogo) {
-    rightLogo = { ...rightLogo, position: 'right' };
+  // Migrate legacy single logo positioned on 'right' cleanly to secondaryLogo with strict URI/field validation
+  let leftLogo: CalendarLogoAsset | null = null;
+  let rightLogo: CalendarLogoAsset | null = normalizeCalendarLogoAsset(raw.secondaryLogo, 'right');
+  if (raw.logo && raw.logo.position === 'right' && !rightLogo) {
+    rightLogo = normalizeCalendarLogoAsset(raw.logo, 'right');
+  } else {
+    leftLogo = normalizeCalendarLogoAsset(raw.logo, 'left');
   }
 
   const baseLayout: CalendarPageMediaLayout = clampPageMediaLayout(raw, {
@@ -316,10 +353,10 @@ export function getEffectiveCalendarMedia(config: Partial<CalendarConfig>): Cale
   let sharedImages: CalendarImageAsset[] = [];
   if (Array.isArray(raw.sharedImages)) {
     sharedImages = raw.sharedImages
-      .filter((img): img is CalendarImageAsset => Boolean(img?.srcDataUrl))
+      .filter((img): img is CalendarImageAsset => isSafeCalendarImageSrc(img?.srcDataUrl))
       .slice(0, MAX_CALENDAR_PAGE_IMAGES)
       .map((img, i) => normalizeCalendarImageAsset(img, baseLayout, i));
-  } else if (raw.sharedImage?.srcDataUrl) {
+  } else if (raw.sharedImage && isSafeCalendarImageSrc(raw.sharedImage.srcDataUrl)) {
     sharedImages = [normalizeCalendarImageAsset(raw.sharedImage, baseLayout, 0)];
   }
 
@@ -331,7 +368,7 @@ export function getEffectiveCalendarMedia(config: Partial<CalendarConfig>): Cale
       if (Number.isInteger(idx) && idx >= 0 && Array.isArray(list)) {
         const pStyle = pageLayouts[idx] ?? baseLayout;
         const cleaned = list
-          .filter((img): img is CalendarImageAsset => Boolean(img?.srcDataUrl))
+          .filter((img): img is CalendarImageAsset => isSafeCalendarImageSrc(img?.srcDataUrl))
           .slice(0, MAX_CALENDAR_PAGE_IMAGES)
           .map((img, i) => normalizeCalendarImageAsset(img, pStyle, i));
         if (cleaned.length > 0) {
@@ -346,7 +383,8 @@ export function getEffectiveCalendarMedia(config: Partial<CalendarConfig>): Cale
       if (
         Number.isInteger(idx) &&
         idx >= 0 &&
-        legacyImg?.srcDataUrl &&
+        legacyImg &&
+        isSafeCalendarImageSrc(legacyImg.srcDataUrl) &&
         !pageImageSets[idx]
       ) {
         const pStyle = pageLayouts[idx] ?? baseLayout;
@@ -406,20 +444,22 @@ export function getStoredPageImages(
     const set = media.pageImageSets?.[pageIndex];
     if (Array.isArray(set)) {
       return set
-        .filter((img): img is CalendarImageAsset => Boolean(img?.srcDataUrl))
+        .filter((img): img is CalendarImageAsset => isSafeCalendarImageSrc(img?.srcDataUrl))
         .slice(0, MAX_CALENDAR_PAGE_IMAGES)
         .map((img, i) => normalizeCalendarImageAsset(img, style, i));
     }
     const legacy = media.pageImages?.[pageIndex];
-    return legacy?.srcDataUrl ? [normalizeCalendarImageAsset(legacy, style, 0)] : [];
+    return legacy && isSafeCalendarImageSrc(legacy.srcDataUrl)
+      ? [normalizeCalendarImageAsset(legacy, style, 0)]
+      : [];
   }
   if (Array.isArray(media.sharedImages)) {
     return media.sharedImages
-      .filter((img): img is CalendarImageAsset => Boolean(img?.srcDataUrl))
+      .filter((img): img is CalendarImageAsset => isSafeCalendarImageSrc(img?.srcDataUrl))
       .slice(0, MAX_CALENDAR_PAGE_IMAGES)
       .map((img, i) => normalizeCalendarImageAsset(img, style, i));
   }
-  return media.sharedImage?.srcDataUrl
+  return media.sharedImage && isSafeCalendarImageSrc(media.sharedImage.srcDataUrl)
     ? [normalizeCalendarImageAsset(media.sharedImage, style, 0)]
     : [];
 }
@@ -546,28 +586,24 @@ export function buildHolidayPresetNotes(
   if (preset === 'none') return {};
   const map: Record<string, DateNoteRecord> = {};
 
-  const put = (iso: string, label: string, color = '#DC2626') => {
+  const put = (iso: string, label: string, color = '#DC2626', isHoliday = true) => {
     map[iso] = {
       dateIso: iso,
       label,
       category: 'national',
       color,
-      isHoliday: true,
+      isHoliday,
     };
   };
 
   for (let y = startYear; y <= endYear; y++) {
     if (preset === 'global') {
       put(`${y}-01-01`, "New Year's Day");
-      put(`${y}-02-14`, "Valentine's Day", '#DB2777');
-      map[`${y}-02-14`].isHoliday = false;
-      put(`${y}-03-08`, "International Women's Day", '#7C3AED');
-      map[`${y}-03-08`].isHoliday = false;
-      put(`${y}-04-22`, 'Earth Day', '#059669');
-      map[`${y}-04-22`].isHoliday = false;
+      put(`${y}-02-14`, "Valentine's Day", '#DB2777', false);
+      put(`${y}-03-08`, "International Women's Day", '#7C3AED', false);
+      put(`${y}-04-22`, 'Earth Day', '#059669', false);
       put(`${y}-05-01`, 'Labour Day');
-      put(`${y}-10-24`, 'UN Day', '#2563EB');
-      map[`${y}-10-24`].isHoliday = false;
+      put(`${y}-10-24`, 'UN Day', '#2563EB', false);
       put(`${y}-12-25`, 'Christmas Day');
       continue;
     }
@@ -839,6 +875,80 @@ export function buildMonthGrid(
   };
 }
 
+const STRICT_ISO_DATE_RE = /^(\d{4})-(\d{2})-(\d{2})$/;
+const STRICT_HEX_COLOR_RE = /^#[0-9A-Fa-f]{6}$/;
+const MAX_CUSTOM_NOTES_COUNT = 500;
+
+export function isValidIsoDate(raw: unknown): raw is string {
+  if (typeof raw !== 'string') return false;
+  const m = STRICT_ISO_DATE_RE.exec(raw);
+  if (!m) return false;
+  const y = parseInt(m[1], 10);
+  const mo = parseInt(m[2], 10);
+  const d = parseInt(m[3], 10);
+  if (y < 1970 || y > 2100 || mo < 1 || mo > 12 || d < 1 || d > 31) return false;
+  const probe = new Date(Date.UTC(y, mo - 1, d));
+  return (
+    probe.getUTCFullYear() === y &&
+    probe.getUTCMonth() + 1 === mo &&
+    probe.getUTCDate() === d
+  );
+}
+
+export function sanitizeCustomNotes(raw: unknown): Record<string, DateNoteRecord> {
+  if (!raw || typeof raw !== 'object' || Array.isArray(raw)) return {};
+  const out: Record<string, DateNoteRecord> = {};
+  let count = 0;
+
+  for (const [key, value] of Object.entries(raw as Record<string, unknown>)) {
+    if (count >= MAX_CUSTOM_NOTES_COUNT) break;
+    if (!value || typeof value !== 'object') continue;
+    const item = value as Partial<DateNoteRecord>;
+    const iso = isValidIsoDate(item.dateIso) ? item.dateIso : isValidIsoDate(key) ? key : null;
+    if (!iso) continue;
+
+    const label = typeof item.label === 'string' ? item.label.trim().slice(0, 80) : '';
+    if (!label) continue;
+
+    const note =
+      typeof item.note === 'string' && item.note.trim()
+        ? item.note.trim().slice(0, 300)
+        : undefined;
+    const category: DateNoteRecord['category'] =
+      item.category === 'national' || item.category === 'school' || item.category === 'personal'
+        ? item.category
+        : 'personal';
+    const color =
+      typeof item.color === 'string' && STRICT_HEX_COLOR_RE.test(item.color)
+        ? item.color
+        : '#2563EB';
+
+    out[iso] = {
+      dateIso: iso,
+      label,
+      note,
+      category,
+      color,
+      isHoliday: Boolean(item.isHoliday),
+    };
+    count += 1;
+  }
+
+  return out;
+}
+
+export function sanitizeDisabledPresetDates(raw: unknown): string[] {
+  if (!Array.isArray(raw)) return [];
+  const seen = new Set<string>();
+  for (const item of raw) {
+    if (isValidIsoDate(item)) {
+      seen.add(item);
+      if (seen.size >= MAX_CUSTOM_NOTES_COUNT) break;
+    }
+  }
+  return Array.from(seen);
+}
+
 export function mergeDateNotes(
   presetNotes: Record<string, DateNoteRecord>,
   customNotes: Record<string, DateNoteRecord>,
@@ -851,9 +961,17 @@ export function mergeDateNotes(
     map[iso] = [rec];
   }
   for (const [iso, rec] of Object.entries(customNotes)) {
+    if (!rec || typeof rec.label !== 'string' || !rec.label.trim()) continue;
     if (!map[iso]) map[iso] = [];
-    // Custom note replaces same-category preset if same label, otherwise appends
-    map[iso].push(rec);
+    const normalizedCustomLabel = rec.label.trim().toLowerCase();
+    const dupIdx = map[iso].findIndex(
+      (existing) => existing.label.trim().toLowerCase() === normalizedCustomLabel
+    );
+    if (dupIdx !== -1) {
+      map[iso][dupIdx] = rec;
+    } else {
+      map[iso].push(rec);
+    }
   }
   return map;
 }

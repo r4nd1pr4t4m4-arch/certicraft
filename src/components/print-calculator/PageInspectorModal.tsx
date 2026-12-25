@@ -13,6 +13,7 @@ import {
   Palette,
   Loader2,
   Lock,
+  Sparkles,
 } from 'lucide-react';
 import { Modal } from '@/src/components/ui/Modal';
 import {
@@ -601,6 +602,62 @@ export function PageInspectorModal({
                 </div>
               );
             })()}
+
+            {/* AI Insights for Zoomed Page (if AI analysis was run on this file) */}
+            {file.aiAnalysis && (() => {
+              const aiColor = file.aiAnalysis.colorSuggestions.find(
+                (s) => s.pageNumber === zoomedPage.pageNumber
+              );
+              const aiIsBlank = file.aiAnalysis.blankPageNumbers.includes(zoomedPage.pageNumber);
+              const aiIssues = file.aiAnalysis.preflightIssues.filter(
+                (i) => i.pageNumber === zoomedPage.pageNumber
+              );
+              if (!aiColor && !aiIsBlank && aiIssues.length === 0) return null;
+              return (
+                <div className="space-y-1.5 rounded-xl border border-indigo-200 bg-indigo-50/50 px-3.5 py-2.5 text-xs dark:border-indigo-900/60 dark:bg-indigo-950/25">
+                  <div className="flex items-center gap-1.5 font-semibold text-indigo-800 dark:text-indigo-300">
+                    <Sparkles className="h-3.5 w-3.5" />
+                    <span>Catatan AI untuk Halaman {zoomedPage.pageNumber}</span>
+                  </div>
+                  {aiColor && (
+                    <div className="flex flex-wrap items-center justify-between gap-2 text-[11px] text-zinc-700 dark:text-zinc-300">
+                      <span>
+                        Saran warna: <strong>{COLOR_TIER_META[aiColor.suggestedTier].label}</strong> —{' '}
+                        {aiColor.reason}
+                      </span>
+                      <button
+                        type="button"
+                        onClick={() =>
+                          onUpdatePageTier(file.id, zoomedPage.pageNumber, aiColor.suggestedTier)
+                        }
+                        className="inline-flex h-6 items-center rounded-md bg-indigo-600 px-2 text-[11px] font-semibold text-white hover:bg-indigo-700"
+                      >
+                        Terapkan Saran Warna
+                      </button>
+                    </div>
+                  )}
+                  {aiIsBlank && (
+                    <div className="flex flex-wrap items-center justify-between gap-2 text-[11px] text-amber-800 dark:text-amber-300">
+                      <span>AI mendeteksi halaman ini kosong/hampir kosong.</span>
+                      {zoomedPage.included && (
+                        <button
+                          type="button"
+                          onClick={() => onTogglePageIncluded(file.id, zoomedPage.pageNumber)}
+                          className="inline-flex h-6 items-center rounded-md border border-amber-300 bg-amber-50 px-2 text-[11px] font-semibold text-amber-900 hover:bg-amber-100 dark:border-amber-800 dark:bg-amber-950/40 dark:text-amber-200"
+                        >
+                          Kecualikan (Skip)
+                        </button>
+                      )}
+                    </div>
+                  )}
+                  {aiIssues.map((iss, idx) => (
+                    <p key={idx} className="text-[11px] text-zinc-700 dark:text-zinc-300">
+                      <strong>{iss.title}:</strong> {iss.detail}
+                    </p>
+                  ))}
+                </div>
+              );
+            })()}
           </div>
         ) : (
           <>
@@ -750,6 +807,27 @@ export function PageInspectorModal({
                           Tinta {page.inkDensityPct.toFixed(0)}%
                         </span>
                       </div>
+
+                      {/* Subtle AI Hint per grid page */}
+                      {file.aiAnalysis && (() => {
+                        const aiColor = file.aiAnalysis.colorSuggestions.find(
+                          (s) => s.pageNumber === page.pageNumber
+                        );
+                        const aiBlank = file.aiAnalysis.blankPageNumbers.includes(page.pageNumber);
+                        if (!aiColor && !aiBlank) return null;
+                        return (
+                          <div className="mb-1.5 flex items-center gap-1 truncate text-[10.5px] font-medium text-indigo-700 dark:text-indigo-300">
+                            <Sparkles className="h-3 w-3 shrink-0" />
+                            <span className="truncate">
+                              {aiBlank
+                                ? 'AI: Halaman kosong'
+                                : aiColor
+                                  ? `AI: Saran ${COLOR_TIER_META[aiColor.suggestedTier].shortLabel}`
+                                  : ''}
+                            </span>
+                          </div>
+                        );
+                      })()}
 
                       {/* Manual Tier Override Selector */}
                       <select

@@ -40,7 +40,19 @@ import { AppFooter } from '@/src/components/layout/AppFooter';
 import { Modal } from '@/src/components/ui/Modal';
 import { useAccountStore } from '@/src/store/useAccountStore';
 import { useUiStore } from '@/src/store/useThemeStore';
-import { formatIdr } from '@/src/lib/cloud/pricing-engine';
+import { formatIdr, getAiPrintQuotaStatus } from '@/src/lib/cloud/pricing-engine';
+import {
+  applyAllAiSuggestions,
+  applyAllColorSuggestions,
+  applyBlankPageExclusions,
+  applyPrintRecommendation,
+  applySpkOperatorNote,
+  fetchPrintAiQuota,
+  requestPrintAiAnalysis,
+  revertAiChanges,
+  toggleColorSuggestionForPage,
+  type ServerAiPrintQuota,
+} from '@/src/lib/print-calculator/ai-analysis-service';
 import { formatBytes } from '@/src/lib/storage';
 import { triggerBlobDownload } from '@/src/lib/export/filename';
 import { createId } from '@/src/lib/utils/id';
@@ -134,6 +146,7 @@ import { OwnerPinModal, type OwnerPinModalMode } from './OwnerPinModal';
 import { ThermalReceiptModal } from './ThermalReceiptModal';
 import { PrintFeatureUpgradeModal } from './PrintFeatureUpgradeModal';
 import { PrintUiModeCustomModal } from './PrintUiModeCustomModal';
+import { AiAnalysisPanel } from './AiAnalysisPanel';
 import {
   buildPrintCalculatorRoute,
   type AppNavigate,
@@ -152,7 +165,8 @@ export function PrintCalculatorPage({
   routeSettingsSection,
   onNavigate,
 }: PrintCalculatorPageProps) {
-  const { user, subscription, isAdmin, getEffectiveTier } = useAccountStore();
+  const { user, subscription, pricing, isAdmin, getEffectiveTier, refreshAccount } =
+    useAccountStore();
   const { toast } = useUiStore();
 
   const effectiveTier = getEffectiveTier();
@@ -160,6 +174,61 @@ export function PrintCalculatorPage({
     () => resolvePrintCalculatorEntitlements(effectiveTier, isAdmin),
     [effectiveTier, isAdmin]
   );
+
+  // Server-synced AI Document Analysis quota & active analysis state
+  const [aiQuotaOverride, setAiQuotaOverride] = useState<ServerAiPrintQuota | null>(null);
+  const [analyzingAiFileId, setAnalyzingAiFileId] = useState<string | null>(null);
+  const [aiQuotaExhaustedModalOpen, setAiQuotaExhaustedModalOpen] = useState(false);
+
+  const localAiQuota = useMemo(
+    () => getAiPrintQuotaStatus(subscription, pricing, isAdmin),
+    [subscription, pricing, isAdmin]
+  );
+
+  const aiQuota = useMemo(() => {
+    if (aiQuotaOverride) return aiQuotaOverride;
+    return {
+      tier: localAiQuota.tier,
+      isEligible: localAiQuota.isEligible,
+      dateKey: localAiQuota.dateKey,
+      periodKey: localAiQuota.periodKey,
+      dailyLimit: localAiQuota.dailyLimit,
+      dailyUsed: localAiQuota.dailyUsed,
+      dailyRemaining: localAiQuota.dailyRemaining,
+      monthlyLimit: localAiQuota.monthlyLimit,
+      monthlyUsed: localAiQuota.monthlyUsed,
+      monthlyRemaining: localAiQuota.monthlyRemaining,
+      addonBalance: localAiQuota.addonBalance,
+      addonMaxCap: localAiQuota.addonMaxCap,
+      maxPurchasableAddon: localAiQuota.maxPurchasableAddon,
+      canUseIncluded: localAiQuota.canUseIncluded,
+      canUseAddon: localAiQuota.canUseAddon,
+      canUseNow: localAiQuota.canUseNow,
+      nextSource: localAiQuota.nextSource,
+    };
+  }, [aiQuotaOverride, localAiQuota]);
+
+  useEffect(() => {
+    let cancelled = false;
+    if (!user || !entitlements.canUseAiDocumentAnalysis) {
+      setAiQuotaOverride(null);
+      return;
+    }
+    void user
+      .getIdToken()
+      .then((token) => fetchPrintAiQuota(token))
+      .then((res) => {
+        if (!cancelled && res.ok && res.quota) {
+          setAiQuotaOverride(res.quota);
+        }
+      })
+      .catch(() => {
+        // Fallback smoothly to local Firestore snapshot quota
+      });
+    return () => {
+      cancelled = true;
+    };
+  }, [user, entitlements.canUseAiDocumentAnalysis, subscription?.updatedAt]);
 
   // Feature Upgrade Preview Modal state
   const [upgradeFeatureKey, setUpgradeFeatureKey] = useState<PrintFeatureKey | null>(null);
@@ -1042,6 +1111,12 @@ export function PrintCalculatorPage({
     const estimatedFinishAt = estimatedFinishInput
       ? new Date(estimatedFinishInput).toISOString()
       : '';
+    const aiOperatorNoteByFileId: Record<string, string> = {};
+    for (const f of cartFiles) {
+      if (f.aiOperatorNote?.trim()) {
+        aiOperatorNoteByFileId[f.id] = f.aiOperatorNote.trim();
+      }
+    }
     return buildQuoteRecordFromCart({
       ownerId: user.uid,
       profile: activeProfile,
@@ -1055,12 +1130,13 @@ export function PrintCalculatorPage({
       paymentMethod,
       paidAmountIdr: paidAmount,
       estimatedFinishAt,
+      aiOperatorNoteByFileId,
     });
   }, [
     user?.uid,
     activeProfile,
     calc,
-    cartFiles.length,
+    cartFiles,
     orderExtras.length,
     selectedCustomerId,
     customerType,
@@ -1072,6 +1148,165 @@ export function PrintCalculatorPage({
     dpAmountInput,
     estimatedFinishInput,
   ]);
+
+  // AI Document Analysis handlers (manual per-file trigger + selective apply/undo)
+  const handleAnalyzeFileWithAi = useCallback(
+    async (file: CartFileItem) => {
+      if (!entitlements.canUseAiDocumentAnalysis) {
+        openUpgradeModal('ai_document_analysis');
+        return;
+      }
+      if (!user || !activeProfile) {
+        toast('Silakan masuk akun terlebih dahulu untuk menggunakan Analisis AI.', 'info');
+        return;
+      }
+      if (analyzingAiFileId) {
+        toast('Analisis AI untuk file lain sedang berjalan. Tunggu sebentar.', 'info');
+        return;
+      }
+      if (!isAdmin && !aiQuota.canUseNow) {
+        setAiQuotaExhaustedModalOpen(true);
+        return;
+      }
+
+      setAnalyzingAiFileId(file.id);
+      try {
+        const idToken = await user.getIdToken();
+        const result = await requestPrintAiAnalysis({
+          idToken,
+          file,
+          activeProfile,
+        });
+
+        if (result.quota) {
+          setAiQuotaOverride(result.quota);
+        }
+
+        if (!result.ok || !result.analysis) {
+          if (result.code === 'tier_locked') {
+            openUpgradeModal('ai_document_analysis');
+            return;
+          }
+          if (result.code === 'quota_exhausted') {
+            setAiQuotaExhaustedModalOpen(true);
+            return;
+          }
+          toast(result.error || 'Analisis AI gagal diproses.', 'error');
+          return;
+        }
+
+        const analysis = result.analysis;
+        setCartFiles((prev) =>
+          prev.map((item) =>
+            item.id === file.id
+              ? {
+                  ...item,
+                  aiAnalysis: analysis,
+                  aiAppliedSnapshot: undefined,
+                  aiAppliedFlags: undefined,
+                }
+              : item
+          )
+        );
+        void refreshAccount();
+        const sourceNote =
+          result.source === 'addon'
+            ? ' (1 saldo Add-On terpakai)'
+            : result.source === 'included'
+              ? ' (1 kuota paket terpakai)'
+              : '';
+        toast(
+          `Analisis AI selesai (${analysis.documentTypeLabel})${sourceNote}. Tinjau saran pada kartu file.`,
+          'success'
+        );
+      } catch {
+        toast('Terjadi kendala saat menghubungi layanan Analisis AI.', 'error');
+      } finally {
+        setAnalyzingAiFileId(null);
+      }
+    },
+    [
+      entitlements.canUseAiDocumentAnalysis,
+      openUpgradeModal,
+      user,
+      activeProfile,
+      analyzingAiFileId,
+      isAdmin,
+      aiQuota.canUseNow,
+      toast,
+      refreshAccount,
+    ]
+  );
+
+  const handleApplyAllAi = useCallback(
+    (fileId: string) => {
+      if (!activeProfile) return;
+      setCartFiles((prev) =>
+        prev.map((f) => (f.id === fileId ? applyAllAiSuggestions(f, activeProfile) : f))
+      );
+      toast('Semua saran AI diterapkan ke file dan estimasi harga diperbarui.', 'success');
+    },
+    [activeProfile, toast]
+  );
+
+  const handleRevertAi = useCallback(
+    (fileId: string) => {
+      setCartFiles((prev) => prev.map((f) => (f.id === fileId ? revertAiChanges(f) : f)));
+      toast('Perubahan dari AI dibatalkan; konfigurasi file kembali ke semula.', 'info');
+    },
+    [toast]
+  );
+
+  const handleToggleAiColor = useCallback((fileId: string, pageNumber: number) => {
+    setCartFiles((prev) =>
+      prev.map((f) => (f.id === fileId ? toggleColorSuggestionForPage(f, pageNumber) : f))
+    );
+  }, []);
+
+  const handleApplyAllAiColors = useCallback(
+    (fileId: string) => {
+      setCartFiles((prev) => prev.map((f) => (f.id === fileId ? applyAllColorSuggestions(f) : f)));
+      toast('Semua koreksi warna dari AI diterapkan.', 'success');
+    },
+    [toast]
+  );
+
+  const handleApplyAiBlanks = useCallback(
+    (fileId: string) => {
+      setCartFiles((prev) => prev.map((f) => (f.id === fileId ? applyBlankPageExclusions(f) : f)));
+      toast('Halaman kosong dari AI dikecualikan dari cetakan.', 'success');
+    },
+    [toast]
+  );
+
+  const handleApplyAiRec = useCallback(
+    (fileId: string) => {
+      if (!activeProfile) return;
+      setCartFiles((prev) =>
+        prev.map((f) => (f.id === fileId ? applyPrintRecommendation(f, activeProfile) : f))
+      );
+      toast('Rekomendasi paket cetak AI diterapkan pada file.', 'success');
+    },
+    [activeProfile, toast]
+  );
+
+  const handleApplyAiSpkNote = useCallback(
+    (fileId: string) => {
+      setCartFiles((prev) => prev.map((f) => (f.id === fileId ? applySpkOperatorNote(f) : f)));
+      toast('Catatan produksi AI disisipkan untuk SPK Operator.', 'success');
+    },
+    [toast]
+  );
+
+  const handleCopyAiSpkNote = useCallback(
+    (note: string) => {
+      void navigator.clipboard
+        ?.writeText(note)
+        .then(() => toast('Catatan SPK Operator disalin ke clipboard.', 'success'))
+        .catch(() => toast('Gagal menyalin catatan SPK.', 'error'));
+    },
+    [toast]
+  );
 
   const handleSaveToHistory = async () => {
     if (!user?.uid) return;
@@ -1652,6 +1887,47 @@ export function PrintCalculatorPage({
                       {officeQuota.dailyRemaining}/{officeQuota.dailyLimit}
                     </strong>{' '}
                     hari ini ({officeQuota.monthlyRemaining}/{officeQuota.monthlyLimit} bulan ini)
+                  </span>
+                </>
+              )}
+              {entitlements.canUseAiDocumentAnalysis && (
+                <>
+                  <span aria-hidden="true">·</span>
+                  <span className="inline-flex items-center gap-1">
+                    <Sparkles className="h-3 w-3 text-indigo-600 dark:text-indigo-400" />
+                    <span>
+                      Analisis AI:{' '}
+                      <strong
+                        className={
+                          !isAdmin && !aiQuota.canUseNow
+                            ? 'text-rose-600 dark:text-rose-400'
+                            : 'text-zinc-800 dark:text-zinc-200'
+                        }
+                      >
+                        {isAdmin
+                          ? 'Tak Terbatas'
+                          : `${aiQuota.dailyRemaining}/${aiQuota.dailyLimit} hr`}
+                      </strong>
+                      {!isAdmin && (
+                        <>
+                          {' '}
+                          ({aiQuota.monthlyRemaining}/{aiQuota.monthlyLimit} bln · Add-On{' '}
+                          <strong className="text-zinc-800 dark:text-zinc-200">
+                            {aiQuota.addonBalance}
+                          </strong>
+                          )
+                        </>
+                      )}
+                    </span>
+                    {!isAdmin && (!aiQuota.canUseIncluded || aiQuota.dailyRemaining <= 2) && (
+                      <button
+                        type="button"
+                        onClick={() => onNavigate('/paket')}
+                        className="ml-1 font-semibold text-indigo-600 hover:underline dark:text-indigo-400"
+                      >
+                        + Add-On
+                      </button>
+                    )}
                   </span>
                 </>
               )}
@@ -2371,6 +2647,42 @@ export function PrintCalculatorPage({
                                 <span>Unduh PDF</span>
                               </button>
                             )}
+                            {uiVisibility.calc_ai_optimize && (
+                              <button
+                                type="button"
+                                disabled={Boolean(analyzingAiFileId)}
+                                onClick={() => void handleAnalyzeFileWithAi(item)}
+                                title={
+                                  entitlements.canUseAiDocumentAnalysis
+                                    ? 'Pindai dokumen dengan AI untuk filter salah warna, cek halaman kosong, rekomendasi cetak, dan catatan SPK'
+                                    : 'Fitur Analisis AI khusus Paket Pro & Instansi'
+                                }
+                                className={`inline-flex h-8 items-center gap-1.5 rounded-lg border px-2.5 text-xs font-semibold whitespace-nowrap transition-colors disabled:opacity-60 ${
+                                  entitlements.canUseAiDocumentAnalysis
+                                    ? 'border-indigo-300 bg-indigo-50/80 text-indigo-700 hover:bg-indigo-100 dark:border-indigo-800 dark:bg-indigo-950/40 dark:text-indigo-300 dark:hover:bg-indigo-950/70'
+                                    : 'border-zinc-200 bg-white text-zinc-700 hover:bg-zinc-100 dark:border-zinc-700 dark:bg-zinc-900 dark:text-zinc-200 dark:hover:bg-zinc-800'
+                                }`}
+                              >
+                                {analyzingAiFileId === item.id ? (
+                                  <>
+                                    <Loader2 className="h-3.5 w-3.5 animate-spin" />
+                                    <span>Menganalisis AI...</span>
+                                  </>
+                                ) : entitlements.canUseAiDocumentAnalysis ? (
+                                  <>
+                                    <Sparkles className="h-3.5 w-3.5" />
+                                    <span>
+                                      {item.aiAnalysis ? 'Analisis Ulang AI' : 'Optimalkan dengan AI'}
+                                    </span>
+                                  </>
+                                ) : (
+                                  <>
+                                    <Lock className="h-3 w-3 text-indigo-600 dark:text-indigo-400" />
+                                    <span>Optimalkan AI (Pro)</span>
+                                  </>
+                                )}
+                              </button>
+                            )}
                             {uiVisibility.calc_page_inspector && (
                               <button
                                 type="button"
@@ -2557,6 +2869,22 @@ export function PrintCalculatorPage({
                               </div>
                             )}
                           </div>
+                        )}
+
+                        {/* Expandable AI Document Analysis Summary Panel */}
+                        {item.aiAnalysis && activeProfile && (
+                          <AiAnalysisPanel
+                            file={item}
+                            profile={activeProfile}
+                            onApplyAll={handleApplyAllAi}
+                            onRevertAll={handleRevertAi}
+                            onToggleColorSuggestion={handleToggleAiColor}
+                            onApplyAllColors={handleApplyAllAiColors}
+                            onApplyBlankExclusions={handleApplyAiBlanks}
+                            onApplyRecommendation={handleApplyAiRec}
+                            onApplySpkNote={handleApplyAiSpkNote}
+                            onCopySpkNote={handleCopyAiSpkNote}
+                          />
                         )}
 
                         {/* Core Print Controls Grid */}
@@ -3906,6 +4234,67 @@ export function PrintCalculatorPage({
         }}
         onNavigatePricing={() => onNavigate('/paket')}
       />
+
+      {/* AI Quota Exhausted Modal for Active Pro / Instansi Users */}
+      <Modal
+        open={aiQuotaExhaustedModalOpen}
+        onClose={() => setAiQuotaExhaustedModalOpen(false)}
+        title="Kuota Analisis Dokumen AI Habis"
+        subtitle="Kuota bawaan paket Anda hari ini/bulan ini telah terpakai habis dan saldo Add-On kosong."
+        maxWidthClass="max-w-md"
+        footer={
+          <div className="flex w-full items-center justify-end gap-2">
+            <button
+              type="button"
+              onClick={() => setAiQuotaExhaustedModalOpen(false)}
+              className="inline-flex h-9 items-center justify-center rounded-lg border border-zinc-200 px-3.5 text-xs font-semibold text-zinc-700 transition-colors hover:bg-zinc-100 dark:border-zinc-700 dark:text-zinc-200 dark:hover:bg-zinc-800"
+            >
+              Tutup
+            </button>
+            <button
+              type="button"
+              onClick={() => {
+                setAiQuotaExhaustedModalOpen(false);
+                onNavigate('/paket');
+              }}
+              className="inline-flex h-9 items-center justify-center gap-1.5 rounded-lg bg-indigo-600 px-4 text-xs font-semibold text-white transition-colors hover:bg-indigo-700"
+            >
+              <Sparkles className="h-3.5 w-3.5" />
+              <span>Beli Add-On Kuota AI</span>
+            </button>
+          </div>
+        }
+      >
+        <div className="space-y-3 text-xs text-zinc-600 dark:text-zinc-300">
+          <div className="grid grid-cols-3 gap-2 rounded-lg border border-zinc-200 bg-zinc-50 p-3 text-center tabular-nums dark:border-zinc-800 dark:bg-zinc-950">
+            <div>
+              <div className="text-[11px] text-zinc-500 dark:text-zinc-400">Harian (WIB)</div>
+              <div className="mt-0.5 font-mono text-sm font-bold text-zinc-900 dark:text-zinc-100">
+                {aiQuota.dailyRemaining}/{aiQuota.dailyLimit}
+              </div>
+            </div>
+            <div>
+              <div className="text-[11px] text-zinc-500 dark:text-zinc-400">Bulanan</div>
+              <div className="mt-0.5 font-mono text-sm font-bold text-zinc-900 dark:text-zinc-100">
+                {aiQuota.monthlyRemaining}/{aiQuota.monthlyLimit}
+              </div>
+            </div>
+            <div>
+              <div className="text-[11px] text-zinc-500 dark:text-zinc-400">Add-On</div>
+              <div className="mt-0.5 font-mono text-sm font-bold text-indigo-700 dark:text-indigo-400">
+                {aiQuota.addonBalance}/{aiQuota.addonMaxCap}
+              </div>
+            </div>
+          </div>
+          <p className="leading-relaxed">
+            Tambahkan <strong>Add-On Kuota Analisis AI Permanen</strong> (tidak hangus, otomatis
+            terpakai saat kuota bawaan habis). Pelanggan aktif{' '}
+            <strong>Pro mendapat diskon {pricing.aiPrintAddonProDiscountPct ?? 5}%</strong> dan{' '}
+            <strong>Instansi mendapat diskon {pricing.aiPrintAddonInstDiscountPct ?? 10}%</strong>{' '}
+            untuk paket hemat maupun pembelian satuan.
+          </p>
+        </div>
+      </Modal>
 
       {/* Explicit Confirmation Modal for Cleaning Temporary Google Drive Files */}
       <Modal

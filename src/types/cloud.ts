@@ -78,6 +78,18 @@ export interface PricingConfig {
   bgAddonBlock50Idr?: number;
   bgAddonBlock100Idr?: number;
   bgAddonMaxPurchaseQuota?: number;
+  // Fitur Analisis Dokumen AI Kalkulator Cetak & Add-On Kuota Permanen
+  proDailyAiPrintQuota?: number;
+  proMonthlyAiPrintQuota?: number;
+  instDailyAiPrintQuota?: number;
+  instMonthlyAiPrintQuota?: number;
+  aiPrintAddonPricePerQuotaIdr?: number;
+  aiPrintAddonBlock20Idr?: number;
+  aiPrintAddonBlock50Idr?: number;
+  aiPrintAddonBlock150Idr?: number;
+  aiPrintAddonMaxPurchaseQuota?: number;
+  aiPrintAddonProDiscountPct?: number;
+  aiPrintAddonInstDiscountPct?: number;
   updatedAt: string;
 }
 
@@ -148,6 +160,17 @@ export const DEFAULT_PRICING_CONFIG: PricingConfig = {
   bgAddonBlock50Idr: 40000,
   bgAddonBlock100Idr: 85000,
   bgAddonMaxPurchaseQuota: 150,
+  proDailyAiPrintQuota: 10,
+  proMonthlyAiPrintQuota: 150,
+  instDailyAiPrintQuota: 30,
+  instMonthlyAiPrintQuota: 500,
+  aiPrintAddonPricePerQuotaIdr: 1045,
+  aiPrintAddonBlock20Idr: 16500,
+  aiPrintAddonBlock50Idr: 34375,
+  aiPrintAddonBlock150Idr: 82500,
+  aiPrintAddonMaxPurchaseQuota: 300,
+  aiPrintAddonProDiscountPct: 5,
+  aiPrintAddonInstDiscountPct: 10,
   updatedAt: new Date().toISOString(),
 };
 
@@ -202,6 +225,12 @@ export interface SubscriptionRecord {
   bgDailyUsedDate?: string; // YYYY-MM-DD (WIB UTC+7)
   bgMonthlyUsedCount?: number;
   bgMonthlyUsedPeriod?: string; // YYYY-MM (WIB UTC+7)
+  // Kuota Analisis Dokumen AI Kalkulator Cetak (Pro / Instansi + Add-On Permanen maks 300)
+  aiPrintAddonQuotaRemaining?: number;
+  aiPrintDailyUsedCount?: number;
+  aiPrintDailyUsedDate?: string; // YYYY-MM-DD (WIB UTC+7)
+  aiPrintMonthlyUsedCount?: number;
+  aiPrintMonthlyUsedPeriod?: string; // YYYY-MM (WIB UTC+7)
   activatedVia: 'free' | 'voucher' | 'wallet' | 'manual_admin' | 'midtrans';
   lastVoucherCode?: string;
   updatedAt: string;
@@ -288,6 +317,7 @@ export type PaymentOrderKind =
   | 'subscription'
   | 'storage_addon'
   | 'bg_quota_addon'
+  | 'ai_print_quota_addon'
   | 'wallet_topup'
   | 'template_purchase';
 
@@ -301,6 +331,7 @@ export interface PaymentRequestRecord {
   billingCycle?: BillingCycle;
   addonMb?: number;
   addonBgQuota?: number;
+  addonAiPrintQuota?: number;
   publicTemplateId?: string;
   publicTemplateTitle?: string;
   creatorUid?: string;
